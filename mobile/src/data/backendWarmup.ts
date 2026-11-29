@@ -2,11 +2,21 @@
 import { callable } from '../lib/firebase';
 
 /** The Cloud Functions whose cold start the rider would otherwise wait on first. */
-type WarmedFunction = 'findNearbyTransit' | 'getRouteGeometry' | 'getWalkingPath';
+type WarmedFunction = 'findNearbyTransit' | 'getRouteGeometry' | 'getWalkingPath' | 'searchTransitStops' | 'planTrip';
 const WARMED_FUNCTIONS: readonly WarmedFunction[] = ['findNearbyTransit', 'getRouteGeometry', 'getWalkingPath'];
 
 /** How long a first real request waits for its warm-up before going out anyway. */
 export const WARMUP_WAIT_CAP_MS = 8_000;
+
+/** What a rider needs next once search is open: its own stops, then a trip to the place they pick. */
+const SEARCH_WARMED_FUNCTIONS: readonly WarmedFunction[] = ['searchTransitStops', 'planTrip'];
+/** An idle server is shut down after a while, so opening search again this much later warms anew. */
+export const SEARCH_REWARM_MS = 10 * 60_000;
+/** The trip planner loads every timetable first; a plan sent sooner would start a second server doing the same. */
+export const PLANNER_WARMUP_WAIT_CAP_MS = 25_000;
+
+/** How long the planner's own warm-up call may run. */
+const PLANNER_WARMUP_TIMEOUT_MS = 120_000;
 
 let warmedUid: string | null = null;
 // Warm-ups still in flight. An entry is removed once it settles or its wait cap passes, so later
@@ -21,16 +31,29 @@ const pending = new Map<WarmedFunction, Promise<void>>();
 export function warmBackend(uid: string): void {
   if (warmedUid === uid) return;
   warmedUid = uid;
-  for (const name of WARMED_FUNCTIONS) {
-    const warmup: Promise<void> = callable(name)({ warmup: true }).then(
-      () => undefined,
-      () => undefined,
-    );
-    pending.set(name, warmup);
-    void warmup.then(() => {
-      if (pending.get(name) === warmup) pending.delete(name);
-    });
-  }
+  WARMED_FUNCTIONS.forEach(warm);
+}
+
+let searchWarmedAt: number | null = null;
+
+/** Starts stop search and the trip planner as the search page opens, while the rider is still typing. A failure is ignored. */
+export function warmTripSearch(now = Date.now()): void {
+  if (searchWarmedAt !== null && now - searchWarmedAt < SEARCH_REWARM_MS) return;
+  searchWarmedAt = now;
+  SEARCH_WARMED_FUNCTIONS.forEach(warm);
+}
+
+function warm(name: WarmedFunction): void {
+  // The planner's first load can outlast the client's usual wait.
+  const call = name === 'planTrip' ? callable(name, undefined, PLANNER_WARMUP_TIMEOUT_MS) : callable(name);
+  const warmup: Promise<void> = call({ warmup: true }).then(
+    () => undefined,
+    () => undefined,
+  );
+  pending.set(name, warmup);
+  void warmup.then(() => {
+    if (pending.get(name) === warmup) pending.delete(name);
+  });
 }
 
 /**
@@ -55,5 +78,6 @@ export function whenWarm(name: WarmedFunction, capMs = WARMUP_WAIT_CAP_MS): Prom
 /** Test isolation only. */
 export function resetBackendWarmupForTests(): void {
   warmedUid = null;
+  searchWarmedAt = null;
   pending.clear();
 }

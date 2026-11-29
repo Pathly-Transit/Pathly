@@ -38,9 +38,9 @@ import { sendSavedRouteAlerts } from './routeAlerts';
 import { parsePushInstallationRequest, updatePushInstallation as savePushInstallation } from './pushInstallations';
 import { getRouteStatus } from './gtfsStatus';
 import { isInServiceArea } from './serviceArea';
-import { lookupStations, searchStops, type StationLookup } from './stopSearch';
+import { lookupStations, prepareStopSearch, saveStopSearchIndex, searchStops, type StationLookup } from './stopSearch';
 import { createFareEstimator } from './tripFares';
-import { planTransitTrip, recoveryCoverageFor } from './tripPlanner';
+import { planTransitTrip, recoveryCoverageFor, warmTripPlanner } from './tripPlanner';
 import type { RecoveryCoverage } from './tripRecoveryNetwork';
 import {
   MAX_WALK_ONLY_MINUTES,
@@ -167,6 +167,7 @@ export const refreshGtfsStaticData = onSchedule(
       // Even after one agency failed: the others' new lines still belong in the list.
       await saveCurrentLineIndex();
       await saveCurrentNearbyIndex();
+      await saveCurrentStopSearchIndex();
     }
   },
 );
@@ -201,6 +202,21 @@ export async function saveCurrentNearbyIndex(): Promise<void> {
     logger.info('Saved the nearby index', { event: 'nearby_index_saved', agencies: saved, bytes, ms: Date.now() - startedAt });
   } catch (error) {
     logger.warn('Could not save the nearby index', { event: 'nearby_index_failed', reason: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+/**
+ * Builds the stop search index (stopSearch.ts) from every agency's current snapshot and saves it,
+ * so a cold search reads one small file instead of every timetable. A failure is only logged:
+ * searches then keep the previous index, or read the timetables.
+ */
+export async function saveCurrentStopSearchIndex(): Promise<void> {
+  try {
+    await prepareAllAgencyStaticData({ tolerant: true });
+    const { stops, bytes } = await saveStopSearchIndex();
+    logger.info('Saved the stop search index', { event: 'stop_search_index_saved', stops, bytes });
+  } catch (error) {
+    logger.warn('Could not save the stop search index', { event: 'stop_search_index_failed', reason: error instanceof Error ? error.message : String(error) });
   }
 }
 
@@ -851,9 +867,10 @@ export function setTransitPlannerForTests(planner: typeof planTransitTrip | unde
  * costs no outside request.
  * Each leg is then checked against the agencies' live feeds (tripLive.ts). An empty list means no
  * transit trip gets there.
- * Client call: httpsCallable(functions, 'planTrip')({ origin, destination, time, preference, modes, ferry?, lessWalking?, walkOnlyMaxMinutes? }).
+ * Client call: httpsCallable(functions, 'planTrip')({ origin, destination, time, preference, modes, ferry?, lessWalking?, walkOnlyMaxMinutes? }),
+ * or ({ warmup: true }).
  */
-export const planTrip = onCall<PlanTripRequest, Promise<{ itineraries: Itinerary[]; recoveryCoverage?: RecoveryCoverage }>>(
+export const planTrip = onCall<PlanTripRequest & WarmupRequest, Promise<{ itineraries: Itinerary[]; recoveryCoverage?: RecoveryCoverage } | { warmed: true }>>(
   // The bus feeds' keys for the live check (NYC, Suffolk, and NICE buses, tripLive.ts); the Maps key
   // only locates a place sent without coordinates. Every agency's timetable is held for planning.
   // A new instance first loads every timetable and builds the network, which took over a minute on
@@ -862,6 +879,12 @@ export const planTrip = onCall<PlanTripRequest, Promise<{ itineraries: Itinerary
   { ...protectedCallableOptions, cpu: 2, memory: '4GiB', secrets: [googleMapsApiKey, ...liveFeedSecrets], timeoutSeconds: 300 },
   async (request) => {
     await enforceCallableSecurity(request, 'planTrip', RATE_LIMITS.planTrip);
+    // Opening search warms an instance, so it's loading while the rider picks a destination.
+    if (request.data?.warmup === true) {
+      await Promise.all([prepareAgencyStaticData('lirr'), warmTripPlanner()]);
+      loadAgencyStaticData('lirr');
+      return { warmed: true };
+    }
     const nowMs = Date.now();
     const trip = requiredPlanTripRequest(request.data, nowMs);
     const [origin, destination] = await Promise.all([endpointLocation(trip.origin), endpointLocation(trip.destination)]);
@@ -980,7 +1003,7 @@ export const getBackendStatus = onCall({ ...protectedCallableOptions, secrets: l
   return { checkedAt: new Date().toISOString(), agencies, myRateLimits };
 });
 
-type SearchTransitStopsRequest = { query?: string; near?: { lat: number; lng: number }; stations?: StationLookup[] };
+type SearchTransitStopsRequest = { query?: string; near?: { lat: number; lng: number }; stations?: StationLookup[] } & WarmupRequest;
 
 const MAX_STATION_LOOKUPS = 8;
 const STATION_KINDS = new Set(['subway', 'rail', 'bus', 'ferry']);
@@ -1000,10 +1023,15 @@ function requiredStations(value: unknown): StationLookup[] {
  * Pathly's own stops whose names match a search query, each with the lines serving it, for the
  * destination search screen (Google's suggestions don't say which lines stop at a station). With
  * `stations` instead, finds the Pathly stop for each of Google's station suggestions.
- * Client call: httpsCallable(functions, 'searchTransitStops')({ query, near? } | { stations, near? }).
+ * Client call: httpsCallable(functions, 'searchTransitStops')({ query, near? } | { stations, near? }), or ({ warmup: true }).
  */
 export const searchTransitStops = onCall<SearchTransitStopsRequest>(protectedCallableOptions, async (request) => {
   await enforceCallableSecurity(request, 'searchTransitStops', RATE_LIMITS.searchTransitStops);
+  // Opening search warms an instance, so the first words typed don't wait on a cold start.
+  if (request.data?.warmup === true) {
+    await prepareStopSearch(prepareAllAgencyStaticData);
+    return { warmed: true };
+  }
   const stations = request.data?.stations === undefined ? undefined : requiredStations(request.data.stations);
   const query = stations ? undefined : requiredString(request.data?.query, 'query', 80);
   const near = request.data?.near;
@@ -1011,7 +1039,8 @@ export const searchTransitStops = onCall<SearchTransitStopsRequest>(protectedCal
     const { lat, lon } = requiredCoordinates(near?.lat, near?.lng);
     return { lat, lng: lon };
   })();
-  await prepareAllAgencyStaticData();
+  // The index the daily refresh saved: a cold instance doesn't wait on every agency's timetables.
+  await prepareStopSearch(prepareAllAgencyStaticData);
   if (stations) return { stations: await lookupStations(stations, point) };
   return { stops: await searchStops(query!, point) };
 });

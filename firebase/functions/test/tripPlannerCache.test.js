@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const staticData = require('../lib/gtfsStaticData');
 const { encodeRoutingTimetable } = require('../lib/routingTimetable');
-const { planTransitTrip, resetTripPlannerForTests } = require('../lib/tripPlanner');
+const { planTransitTrip, resetTripPlannerForTests, warmTripPlanner } = require('../lib/tripPlanner');
 const { buildTimetable, busFeed, subwayFeed, wednesdayAt } = require('./helpers/routingFeeds');
 
 let files;
@@ -60,6 +60,14 @@ test('keeps the last good agency during a failed newer snapshot, then adopts its
   assert.deepEqual(fixture.reads, { subway: 1, nice: 3 });
   await fixture.plan();
   assert.deepEqual(fixture.reads, { subway: 1, nice: 3 });
+});
+
+test('a warm-up loads the network the first plan then uses', async (t) => {
+  const fixture = setup(t);
+  await warmTripPlanner();
+  assert.deepEqual(fixture.reads, { subway: 1, nice: 1 });
+  assert.ok((await fixture.plan()).length > 0);
+  assert.deepEqual(fixture.reads, { subway: 1, nice: 1 });
 });
 
 test('coalesces simultaneous cold network requests', async (t) => {

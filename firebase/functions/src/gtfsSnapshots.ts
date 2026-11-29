@@ -1597,6 +1597,25 @@ export function readLineIndex(format: number, nowMs = Date.now()): Promise<unkno
   return lines;
 }
 
+// Every searchable stop with its lines (stopSearch.ts), saved by each daily refresh so a cold
+// search reads one small file instead of downloading every agency's timetables.
+const STOP_SEARCH_INDEX_OBJECT = `${SNAPSHOT_ROOT}/stops.json`;
+
+export async function saveStopSearchIndexObject(body: string): Promise<void> {
+  await bucket().file(STOP_SEARCH_INDEX_OBJECT).save(body, { contentType: 'application/json', resumable: false });
+}
+
+/** The saved stop search index's text, or null when there is none or it can't be read. */
+export function readStopSearchIndexObject(): Promise<string | null> {
+  if (!remoteSnapshotsEnabled()) return Promise.resolve(null);
+  return withTimeout(bucket().file(STOP_SEARCH_INDEX_OBJECT).download(), SNAPSHOT_CHECK_TIMEOUT_MS, 'stop search index read timed out')
+    .then(([data]) => data.toString('utf8'))
+    .catch((error: unknown) => {
+      if (!isNotFound(error)) logger.warn('Could not read the stop search index', { reason: error instanceof Error ? error.message : String(error) });
+      return null;
+    });
+}
+
 // The nearby index (gtfsNearbyIndex.ts): per agency, what a nearby search reads, saved by each
 // daily refresh so a search reads a small file instead of downloading the agency's timetables.
 const NEARBY_INDEX_ROOT = `${SNAPSHOT_ROOT}/nearby`;

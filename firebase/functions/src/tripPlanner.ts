@@ -158,6 +158,11 @@ async function currentNetwork(): Promise<LoadedNetwork | null> {
   return result;
 }
 
+/** Loads every timetable and builds the network, so this instance's first plan doesn't wait for it. */
+export async function warmTripPlanner(): Promise<void> {
+  await currentNetwork();
+}
+
 // ---------------------------------------------------------------------------------------------
 // Service days: the planner's clock is seconds after the base day's GTFS midnight in New York.
 

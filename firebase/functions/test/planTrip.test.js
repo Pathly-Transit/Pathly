@@ -56,6 +56,12 @@ test.afterEach(() => {
   setSharedRateLimitConsumerForTests(undefined);
 });
 
+test('a warm-up readies the planner without planning a trip, for signed-in riders only', async () => {
+  assert.deepEqual(await run({ warmup: true }), { warmed: true });
+  assert.equal(planned.length, 0);
+  await assert.rejects(run({ warmup: true }, null), { code: 'unauthenticated' });
+});
+
 /** Answers Google Places' place-details request with `location` (and records it). */
 function stubPlace(location, status = 200) {
   global.fetch = async (url, init) => {

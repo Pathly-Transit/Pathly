@@ -68,6 +68,72 @@ test('a one-character query returns nothing', async () => {
   assert.deepEqual(await searchStops(' - '), []);
 });
 
+const { resetStopSearchForTests, prepareStopSearch, saveStopSearchIndex } = require('../lib/stopSearch');
+const { setGtfsSnapshotBucketForTests, resetGtfsSnapshotStateForTests } = require('../lib/gtfsSnapshots');
+
+/** A bucket holding `objects`, for the saved index. */
+function memoryBucket(objects) {
+  return {
+    file: (name) => ({
+      save: async (data) => { objects.set(name, Buffer.from(data)); },
+      download: async () => {
+        if (!objects.has(name)) throw Object.assign(new Error('not found'), { code: 404 });
+        return [objects.get(name)];
+      },
+    }),
+  };
+}
+
+test('the saved index answers exactly as the timetables do, without preparing any', async (t) => {
+  const queries = [['jamaica', STONY_BROOK], ['times sq', MIDTOWN], ['nicolls rd', STONY_BROOK], ['34 st', MIDTOWN], ['main st', undefined]];
+  const lookups = [{ name: 'Grand Central', kind: 'subway' }, { name: 'World Trade Center PATH', kind: 'subway' }, { name: 'Jamaica Station', kind: 'rail' }];
+  const answers = async () => [await Promise.all(queries.map(([query, near]) => searchStops(query, near))), await lookupStations(lookups, MIDTOWN)];
+  const expected = await answers();
+
+  const objects = new Map();
+  process.env.GTFS_USE_CLOUD_STORAGE = 'true';
+  setGtfsSnapshotBucketForTests(memoryBucket(objects));
+  t.after(() => {
+    delete process.env.GTFS_USE_CLOUD_STORAGE;
+    resetGtfsSnapshotStateForTests();
+    resetStopSearchForTests();
+  });
+  let prepared = 0;
+  const prepare = async () => { prepared += 1; };
+
+  // None saved yet: the timetables are prepared.
+  await prepareStopSearch(prepare, 0);
+  assert.equal(prepared, 1);
+
+  const { stops, bytes } = await saveStopSearchIndex();
+  t.diagnostic(`${stops} stops, ${bytes} bytes`);
+  resetStopSearchForTests();
+  await prepareStopSearch(prepare, 0);
+  assert.equal(prepared, 1);
+  assert.deepEqual(await answers(), expected);
+
+  // A later read that fails, or finds another format, keeps the index in hand.
+  const saved = objects.get('gtfs/v1/stops.json');
+  objects.clear();
+  await prepareStopSearch(prepare, 2 * 3_600_000);
+  objects.set('gtfs/v1/stops.json', Buffer.from('{"format":0,"agencies":{"lirr":{"routes":[],"stops":[]}}}'));
+  await prepareStopSearch(prepare, 4 * 3_600_000);
+  assert.equal(prepared, 1);
+  assert.deepEqual(await answers(), expected);
+
+  // An instance that has none falls back for an index it can't use.
+  resetStopSearchForTests();
+  await prepareStopSearch(prepare, 0);
+  assert.equal(prepared, 2);
+
+  // An agency that couldn't be read tonight keeps its stops from the last index.
+  const previous = JSON.parse(saved.toString());
+  previous.agencies.bx = { routes: [['Bx1', '#00AEEF']], stops: [['1', 'Last Known Stop', 40.8, -73.9, [0]]] };
+  objects.set('gtfs/v1/stops.json', Buffer.from(JSON.stringify(previous)));
+  await saveStopSearchIndex();
+  assert.ok(JSON.parse(objects.get('gtfs/v1/stops.json').toString()).agencies.bx.stops.length > 0);
+});
+
 const { resetCallableSecurityForTests, setSharedRateLimitConsumerForTests } = require('../lib/callableSecurity');
 const { searchTransitStops } = require('../lib');
 

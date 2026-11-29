@@ -2,6 +2,7 @@
 import type { Coordinates, LocationStatus } from '../hooks/useCurrentLocation';
 import { badgeLabel, type TransitMode } from '../components/RouteBadge';
 import { auth, callable } from '../lib/firebase';
+import { PLANNER_WARMUP_WAIT_CAP_MS, whenWarm } from './backendWarmup';
 import { isPathAgency, pathHeadsign, pathLineCode } from './pathLines';
 import type { SearchPlace } from './placesSearch';
 import { appNow, isMockClock } from '../debug/clock';
@@ -430,6 +431,7 @@ export async function planTrip({ endpoints, location, time, preference, modes, f
 
   let result: TripPlanResult;
   try {
+    await whenWarm('planTrip', PLANNER_WARMUP_WAIT_CAP_MS);
     const { data } = await planTripCallable(request);
     result = { ok: true, itineraries: data.itineraries, fetchedAt: now.getTime(), resumeRequest };
   } catch (error) {

@@ -13,6 +13,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useAuth } from '../auth/AuthContext';
 import type { BeanMood } from '../avatars/beanAvatar';
+import { warmTripSearch } from '../data/backendWarmup';
 import { searchLineIndex, useLineIndex, type IndexedLine } from '../data/lineIndex';
 import { onePathLinePerColor } from '../data/pathLines';
 import { searchTransitRoutes, warmLineSearch } from '../data/nearbyTransit';
@@ -332,6 +333,11 @@ export function SearchView({ initialQuery = '', near, onAddSavedPlace, onCancel,
   const isSearching = status !== 'idle';
   // A guest has no favorites and can't add any, so the row of them isn't drawn.
   const hasFavoritesStrip = savedPlaces.length > 0;
+  // Searching for a trip's endpoint (not a place to save): the planner is next.
+  const plansTrip = onChooseOnMap != null;
+  useEffect(() => {
+    if (plansTrip) warmTripSearch();
+  }, [plansTrip]);
   const lines = useLineSearch(query, near, onSelectLine != null);
   // While typing, recent searches that match come first, as in Google Maps.
   // Saved places that match come before everything else, with their own icon and color.
