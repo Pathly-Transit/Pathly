@@ -57,6 +57,11 @@ describe('search warm-up', () => {
     expect(warmupCalls('describeTransitRoute').length).toBeGreaterThan(0);
   });
 
+  it('says where the rider is, to read the streets a trip starts on', () => {
+    warmTripSearch(0, STONY_BROOK);
+    expect(warmupCalls('planTrip')).toEqual([[{ warmup: true, lat: STONY_BROOK.latitude, lng: STONY_BROOK.longitude }]]);
+  });
+
   it('sends a tapped line to the server being warmed, and keeps the answer', async () => {
     const describe = callableNamed('describeTransitRoute');
     let finish = () => {};
@@ -90,6 +95,21 @@ describe('search warm-up', () => {
 });
 
 describe('backend warm-up', () => {
+  it('warms the planner as the app opens, and again once its server may have shut down', async () => {
+    resetBackendWarmupForTests();
+    callableNamed('planTrip').mockClear();
+    warmBackend('test-uid', 0);
+    warmBackend('test-uid', SEARCH_REWARM_MS - 1);
+    expect(warmupCalls('planTrip')).toEqual([[{ warmup: true, rehearse: true }]]);
+    await flush();
+    warmBackend('test-uid', SEARCH_REWARM_MS);
+    expect(warmupCalls('planTrip')).toHaveLength(2);
+    await flush();
+    resetBackendWarmupForTests();
+    callableNamed('findNearbyTransit').mockClear();
+    callableNamed('getRouteGeometry').mockClear();
+  });
+
   it('warms both backends once per signed-in rider per session', () => {
     render(
       <AuthProvider>

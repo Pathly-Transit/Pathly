@@ -1,5 +1,6 @@
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { AppState } from 'react-native';
 
 import { warmBackend } from '../data/backendWarmup';
 import { auth } from '../lib/firebase';
@@ -57,6 +58,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const uid = user?.uid;
+  // Back in the app after a while, the servers may have shut down.
+  useEffect(() => {
+    if (!uid) return undefined;
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') warmBackend(uid);
+    });
+    return () => subscription.remove();
+  }, [uid]);
   useEffect(() => {
     if (!uid) return;
     let active = true;

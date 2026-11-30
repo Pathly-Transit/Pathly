@@ -14,8 +14,13 @@ import { loadedStations, type StationSource } from './stationEntrances';
  * isn't used; the other agencies' lines in it are as of the last refresh.
  */
 
-/** Bumped whenever the files' format or what's built into them changes; older files are then ignored. */
+/** Bumped whenever the files' format or what's built into them changes; the next refresh saves them again. */
 export const ROUTE_SHAPES_FORMAT = 3;
+/**
+ * The oldest format still served until the next refresh saves the current one: a deploy that only
+ * changes which transfers are listed mustn't send every line page back to the timetables.
+ */
+export const ROUTE_SHAPES_OLDEST_FORMAT = 2;
 /** Names the snapshots an agency's files were all saved from (every agency's, for the transfers); written last. */
 const SAVED_MARKER = 'saved';
 const SAVE_CONCURRENCY = 12;
@@ -80,7 +85,7 @@ export async function saveRouteShapes(agencyIds: readonly AgencyId[]): Promise<{
 export async function readRouteShape(agencyId: AgencyId, routeId: string, directionId: 0 | 1): Promise<{ geometry: RouteGeometry; transfers: Transfers; stations: StationSource } | null> {
   const [version, text] = await Promise.all([currentSnapshotVersion(agencyId), readRouteShapeObject(agencyId, routeId)]);
   const file = parsed<SavedShapes>(text);
-  if (!version || file?.format !== ROUTE_SHAPES_FORMAT || file.snapshotVersion !== version) return null;
+  if (!version || !file?.format || file.format < ROUTE_SHAPES_OLDEST_FORMAT || file.format > ROUTE_SHAPES_FORMAT || file.snapshotVersion !== version) return null;
   const geometry = file.directions?.[directionId];
   const { stations = {}, transfers } = file;
   if (!geometry || !transfers) return null;

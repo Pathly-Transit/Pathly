@@ -100,7 +100,9 @@ let manifest: { tiles: Set<string> } | null | undefined;
 const EMPTY_TILE: WalkingTile = { lat: new Int32Array(0), lon: new Int32Array(0), edgeStart: new Uint32Array(1), edgeTarget: new Float64Array(0), edgeMeters: new Uint16Array(0), edgeCost: new Uint16Array(0) };
 // Bounded so an instance serving riders all over the area doesn't keep the whole region in memory.
 const MAX_CACHED_TILES = 96;
-const tileCache = new Map<string, WalkingTile>();
+const tileCache = new Map<number, WalkingTile>();
+// The tile just read, which the next read usually wants too (a search stays in one for a while).
+let lastTile: { key: number; tile: WalkingTile } | null = null;
 
 function loadManifest(): { tiles: Set<string> } | null {
   if (manifest !== undefined) return manifest;
@@ -120,19 +122,46 @@ export function hasWalkingData(): boolean {
 }
 
 function loadTile(x: number, y: number): WalkingTile {
-  const key = tileKey(x, y);
+  const key = x * LAT_TILES + y;
+  if (lastTile?.key === key) return lastTile.tile;
   const cached = tileCache.get(key);
   if (cached) {
     tileCache.delete(key);
     tileCache.set(key, cached);
+    lastTile = { key, tile: cached };
     return cached;
   }
   // A tile the manifest doesn't list has no walkable nodes (open water, mostly).
-  const tile = loadManifest()?.tiles.has(key) ? decodeWalkingTile(readFileSync(join(dataRoot, `${key}.bin.gz`))) : EMPTY_TILE;
+  const name = tileKey(x, y);
+  const tile = loadManifest()?.tiles.has(name) ? decodeWalkingTile(readFileSync(join(dataRoot, `${name}.bin.gz`))) : EMPTY_TILE;
   tileCache.set(key, tile);
+  lastTile = { key, tile };
   // Cached snaps and searches may point into an evicted tile; it simply reloads when reached.
   if (tileCache.size > MAX_CACHED_TILES) tileCache.delete(tileCache.keys().next().value!);
   return tile;
+}
+
+// A tile's nodes by where they are in it, in squares of CELL_DEGREES, so a point looks at those near it alone.
+const CELLS = 8;
+const CELL_DEGREES = WALKING_TILE_DEGREES / CELLS;
+type TileCells = { start: Uint32Array; nodes: Uint32Array };
+const cellsByTile = new WeakMap<WalkingTile, TileCells>();
+
+function tileCells(tile: WalkingTile, x: number, y: number): TileCells {
+  const known = cellsByTile.get(tile);
+  if (known) return known;
+  const within = (value: number) => Math.max(0, Math.min(CELLS - 1, Math.floor(value * CELLS)));
+  const cellOf = (index: number) => within((tile.lon[index]! / 1e6 + 180) / WALKING_TILE_DEGREES - x) * CELLS
+    + within((tile.lat[index]! / 1e6 + 90) / WALKING_TILE_DEGREES - y);
+  const start = new Uint32Array(CELLS * CELLS + 1);
+  for (let index = 0; index < tile.lat.length; index += 1) start[cellOf(index) + 1]! += 1;
+  for (let cell = 0; cell < CELLS * CELLS; cell += 1) start[cell + 1]! += start[cell]!;
+  const next = start.slice();
+  const nodes = new Uint32Array(tile.lat.length);
+  for (let index = 0; index < tile.lat.length; index += 1) nodes[next[cellOf(index)]!++] = index;
+  const cells = { start, nodes };
+  cellsByTile.set(tile, cells);
+  return cells;
 }
 
 // A point joins the graph on the nearest stretch of street or path (an edge, drawn straight
@@ -168,6 +197,13 @@ function snap(lat: number, lon: number): Snap | null {
   return result;
 }
 
+/** The squares of tile `tile` (along one axis) within `reach` degrees of a point; none when the last is before the first. */
+function cellRange(degrees: number, tile: number, reach: number): [number, number] {
+  const at = degrees / CELL_DEGREES - tile * CELLS;
+  const span = reach / CELL_DEGREES;
+  return [Math.max(0, Math.floor(at - span)), Math.min(CELLS - 1, Math.floor(at + span))];
+}
+
 function snapUncached(lat: number, lon: number): Snap | null {
   const [cx, cy] = tileXY(lat, lon);
   const kx = 111_320 * Math.cos((lat * Math.PI) / 180);
@@ -177,7 +213,13 @@ function snapUncached(lat: number, lon: number): Snap | null {
   for (let x = cx - 1; x <= cx + 1; x += 1) {
     for (let y = cy - 1; y <= cy + 1; y += 1) {
       const tile = loadTile(x, y);
-      for (let index = 0; index < tile.lat.length; index += 1) {
+      if (tile.lat.length === 0) continue;
+      const cells = tileCells(tile, x, y);
+      const [firstX, lastX] = cellRange(lon + 180, x, reach / kx);
+      const [firstY, lastY] = cellRange(lat + 90, y, reach / ky);
+      if (lastY < firstY) continue;
+      for (let cellX = firstX; cellX <= lastX; cellX += 1) for (let at = cells.start[cellX * CELLS + firstY]!, end = cells.start[cellX * CELLS + lastY + 1]!; at < end; at += 1) {
+        const index = cells.nodes[at]!;
         const ay = (tile.lat[index]! / 1e6 - lat) * ky;
         if (Math.abs(ay) > reach) continue;
         const ax = (tile.lon[index]! / 1e6 - lon) * kx;
@@ -239,8 +281,9 @@ class NodeHeap {
     this.ids[index] = id;
     this.keys[index] = key;
   }
-  pop(): { id: number; key: number } {
-    const top = { id: this.ids[0]!, key: this.keys[0]! };
+  /** Takes the node with the least key (peekKey's). */
+  pop(): number {
+    const top = this.ids[0]!;
     const lastId = this.ids.pop()!;
     const lastKey = this.keys.pop()!;
     if (this.ids.length > 0) {
@@ -269,12 +312,14 @@ class NodeHeap {
  * same rider location) shares one search.
  */
 class WalkingSearch {
-  // Settled and tentative nodes' costs (what the search minimizes), and the real meters of each one's walk.
-  private readonly settled = new Map<number, number>();
-  private readonly best = new Map<number, number>();
-  private readonly meters = new Map<number, number>();
-  // Each reached node's previous node on its shortest walk (-1 for where the walk starts), for paths.
-  private readonly previous = new Map<number, number>();
+  // Each reached node's place in the lists below: its cost so far (what the search minimizes) and
+  // whether that's final, the real meters of its walk, and the previous node on it (-1 for where
+  // the walk starts), for paths.
+  private readonly reached = new Map<number, number>();
+  private readonly cost: number[] = [];
+  private readonly settled: boolean[] = [];
+  private readonly meters: number[] = [];
+  private readonly previous: number[] = [];
   private readonly heap = new NodeHeap();
 
   /** Where the walk joins the graph (null when the origin is off it). */
@@ -286,22 +331,29 @@ class WalkingSearch {
   }
 
   private relax(id: number, cost: number, meters: number, from: number): void {
-    if (this.settled.has(id) || cost >= (this.best.get(id) ?? Infinity)) return;
-    this.best.set(id, cost);
-    this.meters.set(id, meters);
-    this.previous.set(id, from);
+    let at = this.reached.get(id);
+    if (at === undefined) {
+      at = this.cost.length;
+      this.reached.set(id, at);
+      this.settled.push(false);
+    } else if (this.settled[at] || cost >= this.cost[at]!) return;
+    this.cost[at] = cost;
+    this.meters[at] = meters;
+    this.previous[at] = from;
     this.heap.push(id, cost);
   }
 
   /** Expands until every node costing less than `cost` is settled. */
   private expandTo(cost: number): void {
     while (this.heap.size > 0 && this.heap.peekKey() <= cost) {
-      const { id, key } = this.heap.pop();
-      if (this.settled.has(id)) continue;
-      this.settled.set(id, key);
+      const key = this.heap.peekKey();
+      const id = this.heap.pop();
+      const at = this.reached.get(id)!;
+      if (this.settled[at]) continue;
+      this.settled[at] = true;
       const { x, y, localIndex } = splitNodeId(id);
       const tile = loadTile(x, y);
-      const meters = this.meters.get(id)!;
+      const meters = this.meters[at]!;
       for (let edge = tile.edgeStart[localIndex]!; edge < tile.edgeStart[localIndex + 1]!; edge += 1) {
         this.relax(tile.edgeTarget[edge]!, key + tile.edgeCost[edge]!, meters + tile.edgeMeters[edge]!, id);
       }
@@ -322,7 +374,7 @@ class WalkingSearch {
   /** The graph nodes of a settled node's shortest walk, from where it starts to `endId` (none for -1: a walk along one edge). */
   nodesTo(endId: number): number[] {
     const nodes: number[] = [];
-    for (let id = endId; id !== -1; id = this.previous.get(id) ?? -1) nodes.push(id);
+    for (let id = endId; id !== -1; id = this.previous[this.reached.get(id) ?? -1] ?? -1) nodes.push(id);
     return nodes.reverse();
   }
 
@@ -346,9 +398,11 @@ class WalkingSearch {
       reach = Math.min(limitCost, reach + 400);
       this.expandTo(reach);
       for (const end of ends) {
-        const cost = this.settled.get(end.id);
-        if (cost !== undefined && (!best || cost + end.cost + arrival.offMeters < best.cost)) {
-          best = { cost: cost + end.cost + arrival.offMeters, meters: this.meters.get(end.id)! + end.meters + arrival.offMeters, endId: end.id };
+        const at = this.reached.get(end.id);
+        if (at === undefined || !this.settled[at]) continue;
+        const cost = this.cost[at]!;
+        if (!best || cost + end.cost + arrival.offMeters < best.cost) {
+          best = { cost: cost + end.cost + arrival.offMeters, meters: this.meters[at]! + end.meters + arrival.offMeters, endId: end.id };
         }
       }
       if ((best && best.cost <= reach) || reach >= limitCost) break;
@@ -364,8 +418,8 @@ function nodeLatLon(id: number): { lat: number; lon: number } {
 }
 
 // Searches by origin rounded to about 10 m: a rider standing still (and every route in one
-// request) reuses one search; a few recent origins stay around for the next refresh.
-const MAX_CACHED_SEARCHES = 8;
+// request) reuses one search; a planned trip's two ends stay through its walks between stops.
+const MAX_CACHED_SEARCHES = 32;
 const searchCache = new Map<string, WalkingSearch>();
 
 function searchFrom(lat: number, lon: number): WalkingSearch {
@@ -422,6 +476,7 @@ export function setWalkingDataForTests(root: string | null): void {
   dataRoot = root ?? join(__dirname, '../static_data/walking');
   manifest = undefined;
   tileCache.clear();
+  lastTile = null;
   snapCache.clear();
   searchCache.clear();
 }

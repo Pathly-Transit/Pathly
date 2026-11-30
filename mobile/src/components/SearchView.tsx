@@ -331,8 +331,9 @@ export function SearchView({ initialQuery = '', near, onAddSavedPlace, onCancel,
   const hasFavoritesStrip = savedPlaces.length > 0;
   // Searching for a trip's endpoint (not a place to save): the planner is next.
   const plansTrip = onChooseOnMap != null;
+  const startWarming = useEffectEvent(() => warmTripSearch(Date.now(), near));
   useEffect(() => {
-    if (plansTrip) warmTripSearch();
+    if (plansTrip) startWarming();
   }, [plansTrip]);
   const lines = useLineSearch(query, near, onSelectLine != null);
   // While typing, recent searches that match come first, as in Google Maps.

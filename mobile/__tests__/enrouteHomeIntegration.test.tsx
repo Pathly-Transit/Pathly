@@ -228,12 +228,12 @@ describe('Home active-trip MVP integration', () => {
       .not.toBe(createTripSelectionIdentity(plannedRailTrip).departureTime);
     expect(startedDocument.active?.selection.fingerprint).toBe(exactSelection.fingerprint);
 
-    // GO keeps the rider on Trip Details: the same trip, now with END, and its departure fixed.
+    // GO keeps the rider on Trip Details: the same trip, now with END, and other departures still to pick.
     expect(screen.getByTestId('search-trip-end')).toBeTruthy();
     expect(screen.queryByTestId('search-trip-go')).toBeNull();
     expect(screen.queryByTestId('route-results-view')).toBeNull();
     expect(screen.getByTestId('search-trip-leave-time')).toBeTruthy();
-    expect(screen.queryByTestId(`search-trip-departure-0-${alternateFirstDeparture}`)).toBeNull();
+    expect(screen.getByTestId(`search-trip-departure-0-${alternateFirstDeparture}`).props.accessibilityState.selected).toBe(true);
 
     fireEvent.press(screen.getByTestId('search-trip-back'));
     const row = await screen.findByTestId('home-under-search');

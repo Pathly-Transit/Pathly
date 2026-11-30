@@ -39,6 +39,7 @@ import { parseRideSnapshot } from '../data/rideSnapshot';
 import { parseNativeSnapshot } from '../data/nativeSnapshot';
 import type { TripRecoveryPlan } from '../data/tripRecovery';
 import { enrichRideGuideItinerary } from '../data/rideGuide';
+import { clearDepartures, saveDepartures, withSavedDepartures } from '../data/tripDepartureMenus';
 import { parseRideRunSeed, rideRunSeedKey } from '../data/tripRunRef';
 
 export type StartActiveTripInput = StartTripInput & {
@@ -96,21 +97,21 @@ function endpointPoint(endpoint: TripEndpointReference) {
   return endpoint.kind === 'coordinate' ? endpoint.point : null;
 }
 
-/** Runtime itineraries keep the selected trip, but not mutable alternative-departure menus. */
+/** The running trip's own copy of what was selected, with each ride's other departures to switch to. What's saved leaves those out (tripDepartureMenus keeps them). */
 function freezeSelectedItinerary(itinerary: Itinerary): Itinerary {
   return {
     ...itinerary,
     steps: itinerary.steps.map((step) => {
       if (step.kind === 'walk') return { ...step, path: [...step.path] };
-      const { departures: _departures, ...selected } = step;
       return {
-        ...selected,
+        ...step,
         agency: { ...step.agency },
         line: { ...step.line },
         from: { ...step.from, location: { ...step.from.location } },
         to: { ...step.to, location: { ...step.to.location } },
         path: [...step.path],
         ...(step.stops ? { stops: step.stops.map((stop) => ({ ...stop, location: { ...stop.location } })) } : {}),
+        ...(step.departures ? { departures: step.departures.map((option) => ({ ...option })) } : {}),
       };
     }),
   };
@@ -392,7 +393,7 @@ export function useActiveTrip(uid: string | undefined): ActiveTripCoordinator {
     const isCurrent = () => generationRef.current === generation && stateRef.current.uid === resume.uid;
     const snapshot = resume.nativeSnapshot ?? resume.rideSnapshot;
     const result = snapshot
-      ? { ok: true as const, itinerary: snapshot.itinerary }
+      ? { ok: true as const, itinerary: await withSavedDepartures(resume.uid, resume.sessionId, snapshot.itinerary) }
       : await planTripForResume(resume.request, resume.selection, { isCurrent });
     // UID alone can match again after A -> B -> A. Only the owning mounted account epoch may
     // publish a runtime or migrate its saved metadata after a pending network/storage request.
@@ -500,6 +501,17 @@ export function useActiveTrip(uid: string | undefined): ActiveTripCoordinator {
       generationRef.current += 1;
     };
   }, [commit, normalizedUid, recover]);
+
+  // Each ride's other departures, kept for a restart; gone with the trip.
+  const runningSession = state.active?.sessionId;
+  const runningItinerary = state.active?.itinerary;
+  const tripUid = state.uid;
+  const noTrip = state.status === 'idle';
+  useEffect(() => {
+    if (!tripUid) return;
+    if (runningSession && runningItinerary) void saveDepartures(tripUid, runningSession, runningItinerary);
+    else if (noTrip) void clearDepartures(tripUid);
+  }, [noTrip, runningItinerary, runningSession, tripUid]);
 
   const install = useCallback(async (accountUid: string, input: StartActiveTripInput, now = Date.now()): Promise<boolean> => {
     const generation = generationRef.current;

@@ -24,12 +24,32 @@ export type TransferResolver = {
   resolve: (stop: number, direction: 'forward' | 'backward') => readonly { stop: number; seconds: number }[];
   validate: (journeys: readonly Journey[], maxChecks?: number) => { changed: boolean; checks: number };
   isValidated: (journey: Journey) => boolean;
+  /** Whether a journey's changes on foot still take what they did when it was found. */
+  stillHolds: (journey: Journey) => boolean;
 };
 
 const walkKey = (from: number, to: number) => `${from}>${to}`;
 // Baseline, recovery, and concurrent request resolvers can share one physical cache. Their
-// resolved edge lists must all observe a measurement or eviction made by any of those owners.
-const physicalGenerations = new WeakMap<Map<string, TransferWalk>, number>();
+// resolved edge lists must all observe a measurement or eviction made by any of those owners. A
+// measurement changes only the lists of the two stops it joins.
+const physicalGenerations = new WeakMap<Map<string, TransferWalk>, Map<number, number>>();
+
+type ResolverCache = {
+  candidates: Map<number, readonly { stop: number; meters: number }[]>;
+  resolved: Map<string, { generation: number; edges: readonly { stop: number; seconds: number }[] }>;
+};
+// What's found for a network and its measured walks stays for the next request, for each walking limit.
+const resolverCaches = new WeakMap<TransitNetwork, WeakMap<Map<string, TransferWalk>, Map<number, ResolverCache>>>();
+
+function resolverCache(network: TransitNetwork, walks: Map<string, TransferWalk>, budget: number): ResolverCache {
+  let byWalks = resolverCaches.get(network);
+  if (!byWalks) resolverCaches.set(network, byWalks = new WeakMap());
+  let byBudget = byWalks.get(walks);
+  if (!byBudget) byWalks.set(walks, byBudget = new Map());
+  let cache = byBudget.get(budget);
+  if (!cache) byBudget.set(budget, cache = { candidates: new Map(), resolved: new Map() });
+  return cache;
+}
 
 /**
  * Discover walks only at stops a search reaches. Unknown street walks use a lower-bound time
@@ -43,8 +63,10 @@ export function createWalkingTransfers(
 ): TransferResolver {
   const budget = lessWalking ? LESS_WALKING_TRANSFER_METERS : TRANSFER_WALK_METERS;
   const graph = hasWalkingData();
-  const candidates = new Map<number, readonly { stop: number; meters: number }[]>();
-  const resolved = new Map<string, { generation: number; edges: readonly { stop: number; seconds: number }[] }>();
+  const generations = physicalGenerations.get(walks) ?? new Map<number, number>();
+  physicalGenerations.set(walks, generations);
+  const changedAt = (stop: number) => generations.set(stop, (generations.get(stop) ?? 0) + 1);
+  const { candidates, resolved } = resolverCache(network, walks, budget);
   const served = (stop: number) => stop >= 0 && stop < network.stopCount
     && network.stopPatternStart[stop]! < network.stopPatternStart[stop + 1]!;
   const sameStation = (from: number, to: number) => network.stopParent[from]! >= 0
@@ -70,9 +92,14 @@ export function createWalkingTransfers(
       const oldest = walks.keys().next().value!;
       walks.delete(oldest);
       const separator = oldest.indexOf('>');
-      if (separator >= 0) walks.delete(`${oldest.slice(separator + 1)}>${oldest.slice(0, separator)}`);
+      if (separator < 0) continue;
+      const [evictedFrom, evictedTo] = [oldest.slice(0, separator), oldest.slice(separator + 1)];
+      walks.delete(`${evictedTo}>${evictedFrom}`);
+      changedAt(Number(evictedFrom));
+      changedAt(Number(evictedTo));
     }
-    physicalGenerations.set(walks, (physicalGenerations.get(walks) ?? 0) + 1);
+    changedAt(from);
+    changedAt(to);
   }
 
   function cost(from: number, to: number, straight = metersBetween(from, to)): { seconds: number; validated: boolean } | null {
@@ -99,7 +126,7 @@ export function createWalkingTransfers(
   function resolve(stop: number, direction: 'forward' | 'backward'): readonly { stop: number; seconds: number }[] {
     if (!served(stop)) return [];
     const key = `${stop}:${direction}`;
-    const generation = physicalGenerations.get(walks) ?? 0;
+    const generation = generations.get(stop) ?? 0;
     const cached = resolved.get(key);
     if (cached?.generation === generation) return cached.edges;
     let nearby = candidates.get(stop);
@@ -154,5 +181,10 @@ export function createWalkingTransfers(
     });
   }
 
-  return { resolve, validate, isValidated };
+  function stillHolds(journey: Journey): boolean {
+    return journey.legs.every((leg) => leg.kind !== 'walk' || leg.from === null || leg.to === null
+      || cost(leg.from, leg.to)?.seconds === leg.seconds);
+  }
+
+  return { resolve, validate, isValidated, stillHolds };
 }

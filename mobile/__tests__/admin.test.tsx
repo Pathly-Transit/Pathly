@@ -14,6 +14,7 @@ jest.mock('@expo-google-fonts/nunito/useFonts', () => ({ useFonts: () => [true] 
 const mockWarmTripSearch = jest.fn();
 jest.mock('../src/data/backendWarmup', () => ({
   ...jest.requireActual('../src/data/backendWarmup'),
+  warmBackend: () => undefined,
   warmTripSearch: () => mockWarmTripSearch(),
 }));
 

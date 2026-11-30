@@ -92,7 +92,9 @@ export function RideGuideView({ follow: followTrip = null, live = null, timing =
   const followingSelection = Boolean(live && (!edited || (candidate && sameRide(candidate, live.itinerary))));
   const itinerary = followingSelection ? live!.itinerary : candidate;
   const departureBase = followingSelection ? live!.itinerary : planned;
-  const departures = useMemo(() => (departureBase ? legDepartureOptions(departureBase, choices, now) : []), [choices, now, departureBase]);
+  // On board (or there already), no other departure is left to take.
+  const boarded = followingSelection && (live!.guidance.phase === 'riding' || live!.guidance.phase === 'arrived');
+  const departures = useMemo(() => (departureBase && !boarded ? legDepartureOptions(departureBase, choices, now) : []), [boarded, choices, now, departureBase]);
   const projection = useMemo(() => itinerary ? (followingSelection && timing ? timing : projectTripTiming(itinerary, null, clock)) : null, [clock, followingSelection, itinerary, timing]);
   const { vehicles, approachLines } = useTripVehicles(itinerary, colors.primary);
   // Once the ride is under way the map follows the rider, as Trip Details does.

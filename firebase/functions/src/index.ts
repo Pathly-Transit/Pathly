@@ -36,6 +36,7 @@ import { readLineIndex, readMapLines, refreshAllGtfsSnapshots, saveLineIndex, sa
 import { availableAgencyIds, isAgencyAvailable, loadAgencyStaticData, loadGlobalStopRouteIndex, prepareAgencyStaticData } from './gtfsStaticData';
 import { nearbyIndexSource, saveNearbyIndex } from './gtfsNearbyIndex';
 import { readRouteShape, saveRouteShapes } from './gtfsRouteShapes';
+import { isKeepWarmCall, keepWarm, pingFunctions } from './keepWarm';
 import { getLineAlerts, getRouteAlerts } from './gtfsAlerts';
 import { sendSavedRouteAlerts } from './routeAlerts';
 import { parsePushInstallationRequest, updatePushInstallation as savePushInstallation } from './pushInstallations';
@@ -573,6 +574,26 @@ export const getStopDepartures = onCall<StopDeparturesRequest>({ ...liveStatusCa
 /** Sent once by the app when it opens; see warmTransitInstance. */
 type WarmupRequest = { warmup?: boolean };
 
+/** The functions a rider waits on, which keepServersWarm keeps a server of (each answers isKeepWarmCall). */
+const KEPT_WARM = ['findNearbyTransit', 'getRouteGeometry', 'getWalkingPath', 'searchTransitStops', 'describeTransitRoute', 'planTrip'] as const;
+
+/** Keeps a server of each ready, so a rider doesn't wait while one starts (keepWarm.ts). Not overnight. */
+export const keepServersWarm = onSchedule(
+  {
+    maxInstances: 1,
+    memory: '256MiB',
+    retryCount: 0,
+    schedule: '*/5 5-23,0 * * *',
+    serviceAccount: CALLABLE_RUNTIME_SERVICE_ACCOUNT,
+    timeZone: 'America/New_York',
+    timeoutSeconds: 180,
+  },
+  async () => {
+    await pingFunctions(KEPT_WARM, `https://us-central1-${process.env.GCLOUD_PROJECT}.cloudfunctions.net`);
+  },
+);
+const calledToKeepWarm = (request: { data: unknown }) => isKeepWarmCall(request.data, CALLABLE_RUNTIME_SERVICE_ACCOUNT);
+
 /**
  * How many agencies' timetables a cold instance downloads at once. One at a time took ~15 s for
  * all twelve; every agency at once could buffer too many ZIPs for a 1 GiB instance.
@@ -627,6 +648,7 @@ type FindNearbyTransitRequest = { lat: number; lon: number } & WarmupRequest;
  */
 // minInstances 0 stated outright, so a deploy clears the earlier always-on setting (it billed while idle).
 export const findNearbyTransit = onCall<FindNearbyTransitRequest>({ ...protectedCallableOptions, minInstances: 0 }, async (request) => {
+  if (await calledToKeepWarm(request)) return keepWarm(warmNearbySearch);
   await enforceCallableSecurity(request, 'findNearbyTransit', RATE_LIMITS.findNearbyTransit);
   if (request.data?.warmup === true) return warmNearbySearch();
   const { lat, lon } = requiredCoordinates(request.data?.lat, request.data?.lon);
@@ -684,6 +706,7 @@ type WalkingPathRequest = { agencyId: AgencyId; stopId: string; lat: number; lon
  * Client call: httpsCallable(functions, 'getWalkingPath')({ agencyId, stopId, lat, lon, stopLat?, stopLon? }), or ({ warmup: true }).
  */
 export const getWalkingPath = onCall<WalkingPathRequest>(protectedCallableOptions, async (request) => {
+  if (await calledToKeepWarm(request)) return { warmed: true };
   await enforceCallableSecurity(request, 'getWalkingPath', RATE_LIMITS.getWalkingPath);
   // Starting the instance is the whole cold start once no timetable is read.
   if (request.data?.warmup === true) return { warmed: true };
@@ -709,6 +732,7 @@ type RouteGeometryRequest = { agencyId: AgencyId; routeId: string; directionId: 
  * Client call: httpsCallable(functions, 'getRouteGeometry')({ agencyId, routeId, directionId }), or ({ warmup: true }).
  */
 export const getRouteGeometry = onCall<RouteGeometryRequest>(protectedCallableOptions, async (request) => {
+  if (await calledToKeepWarm(request)) return keepWarm(warmNearbySearch);
   await enforceCallableSecurity(request, 'getRouteGeometry', RATE_LIMITS.getRouteGeometry);
   if (request.data?.warmup === true) return warmNearbySearch();
   const data = request.data ?? ({} as RouteGeometryRequest);
@@ -814,6 +838,7 @@ type DescribeTransitRouteRequest = { agencyId?: unknown; routeId?: unknown; lat?
  * Client call: httpsCallable(functions, 'describeTransitRoute')({ agencyId, routeId, lat, lon }).
  */
 export const describeTransitRoute = onCall<DescribeTransitRouteRequest>(protectedCallableOptions, async (request) => {
+  if (await calledToKeepWarm(request)) return keepWarm(warmNearbySearch);
   await enforceCallableSecurity(request, 'describeTransitRoute', RATE_LIMITS.describeTransitRoute);
   // Search warms one as it opens, so a tapped line opens without a cold start.
   if (request.data?.warmup === true) return warmNearbySearch();
@@ -937,6 +962,13 @@ async function endpointLocation(endpoint: TripEndpoint): Promise<LatLng> {
   return { lat: location.latitude, lng: location.longitude };
 }
 
+type PlannerWarmupRequest = WarmupRequest & { lat?: unknown; lng?: unknown; rehearse?: unknown };
+
+/** Where a warm-up says the rider is; none when it doesn't, or it's somewhere no trip starts. */
+function warmupOrigin({ lat, lng }: PlannerWarmupRequest): LatLng | undefined {
+  return typeof lat === 'number' && typeof lng === 'number' && isInServiceArea(lat, lng) ? { lat, lng } : undefined;
+}
+
 /** Trips answered at most: the planner's own, plus walking the whole way. */
 const MAX_TRIP_RESULTS = 8;
 
@@ -953,9 +985,9 @@ export function setTransitPlannerForTests(planner: typeof planTransitTrip | unde
  * Each leg is then checked against the agencies' live feeds (tripLive.ts). An empty list means no
  * transit trip gets there.
  * Client call: httpsCallable(functions, 'planTrip')({ origin, destination, time, preference, modes, ferry?, lessWalking?, walkOnlyMaxMinutes? }),
- * or ({ warmup: true }).
+ * or ({ warmup: true, lat?, lng?, rehearse? }): where the rider is, and whether to plan a trip or two for practice.
  */
-export const planTrip = onCall<PlanTripRequest & WarmupRequest, Promise<{ itineraries: Itinerary[]; recoveryCoverage?: RecoveryCoverage } | { warmed: true }>>(
+export const planTrip = onCall<PlanTripRequest & PlannerWarmupRequest, Promise<{ itineraries: Itinerary[]; recoveryCoverage?: RecoveryCoverage } | { warmed: true }>>(
   // The bus feeds' keys for the live check (NYC, Suffolk, and NICE buses, tripLive.ts); the Maps key
   // only locates a place sent without coordinates. Every agency's timetable is held for planning.
   // A new instance first loads every timetable and builds the network, which took over a minute on
@@ -963,10 +995,11 @@ export const planTrip = onCall<PlanTripRequest & WarmupRequest, Promise<{ itiner
   // CPUs (which need at least 4 GiB here) and room to finish that first load let it warm up.
   { ...protectedCallableOptions, cpu: 2, memory: '4GiB', secrets: [googleMapsApiKey, ...liveFeedSecrets], timeoutSeconds: 300 },
   async (request) => {
+    if (await calledToKeepWarm(request)) return keepWarm(() => Promise.all([lirrStops(), warmTripPlanner({ rehearse: true })]));
     await enforceCallableSecurity(request, 'planTrip', RATE_LIMITS.planTrip);
     // Opening search warms an instance, so it's loading while the rider picks a destination.
     if (request.data?.warmup === true) {
-      await Promise.all([lirrStops(), warmTripPlanner()]);
+      await Promise.all([lirrStops(), warmTripPlanner({ origin: warmupOrigin(request.data), rehearse: request.data.rehearse === true })]);
       return { warmed: true };
     }
     const nowMs = Date.now();
@@ -1123,6 +1156,7 @@ function requiredStations(value: unknown): StationLookup[] {
  * Client call: httpsCallable(functions, 'searchTransitStops')({ query, near? } | { stations, near? }), or ({ warmup: true }).
  */
 export const searchTransitStops = onCall<SearchTransitStopsRequest>(protectedCallableOptions, async (request) => {
+  if (await calledToKeepWarm(request)) return keepWarm(() => prepareStopSearch(prepareAllAgencyStaticData));
   await enforceCallableSecurity(request, 'searchTransitStops', RATE_LIMITS.searchTransitStops);
   // Opening search warms an instance, so the first words typed don't wait on a cold start.
   if (request.data?.warmup === true) {

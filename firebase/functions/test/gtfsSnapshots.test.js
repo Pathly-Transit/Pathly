@@ -1631,7 +1631,7 @@ test('the nearby index is read only while it matches the published snapshot', as
 
 test('saved route shapes are read only while they match the published snapshot', async () => {
   const { saveRouteShapeObject } = require('../lib/gtfsSnapshots');
-  const { readRouteShape, ROUTE_SHAPES_FORMAT } = require('../lib/gtfsRouteShapes');
+  const { readRouteShape, ROUTE_SHAPES_FORMAT, ROUTE_SHAPES_OLDEST_FORMAT } = require('../lib/gtfsRouteShapes');
   const fakeBucket = new FakeBucket();
   setGtfsSnapshotBucketForTests(fakeBucket);
   const bytes = archive(currentLirrFiles());
@@ -1657,6 +1657,10 @@ test('saved route shapes are read only while they match the published snapshot',
     await save('an-older-version');
     assert.equal(await readRouteShape('lirr', 'a/b', 0), null);
     await save(version, ROUTE_SHAPES_FORMAT + 1);
+    assert.equal(await readRouteShape('lirr', 'a/b', 0), null);
+    await save(version, ROUTE_SHAPES_OLDEST_FORMAT);
+    assert.ok(await readRouteShape('lirr', 'a/b', 0), 'the last format is served until the next refresh');
+    await save(version, ROUTE_SHAPES_OLDEST_FORMAT - 1);
     assert.equal(await readRouteShape('lirr', 'a/b', 0), null);
   } finally {
     global.fetch = originalFetch;

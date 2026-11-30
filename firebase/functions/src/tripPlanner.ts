@@ -199,9 +199,28 @@ async function currentNetwork(): Promise<LoadedNetwork | null> {
 }
 
 /** Loads every timetable and builds the network, so this instance's first plan doesn't wait for it. */
-export async function warmTripPlanner(): Promise<void> {
-  await currentNetwork();
+export async function warmTripPlanner({ origin, rehearse = false }: { origin?: LatLng; rehearse?: boolean } = {}, nowMs = Date.now()): Promise<void> {
+  const current = await currentNetwork();
+  if (!current) return;
+  if (rehearse && !rehearsed) {
+    rehearsed = true;
+    for (const [from, to] of REHEARSALS) {
+      const request: PlanTripRequest = { origin: { label: 'a', ...from }, destination: { label: 'b', ...to }, time: { mode: 'now' }, preference: 'fastest', modes: ['subway', 'bus', 'rail'] };
+      await planTransitTrip({ request, origin: from, destination: to, nowMs }).catch(() => undefined);
+    }
+  }
+  // The streets and stops around the rider, where the trip they're about to ask for starts.
+  if (origin) walkableStops(current.network, origin, false);
 }
+/**
+ * Trips planned for nobody as a server starts: the first plans on one run several times slower,
+ * until its code is compiled and the city's streets are read.
+ */
+const REHEARSALS: readonly (readonly [LatLng, LatLng])[] = [
+  [{ lat: 40.7003, lng: -73.8077 }, { lat: 40.7506, lng: -73.9935 }],
+  [{ lat: 40.8116, lng: -73.9465 }, { lat: 40.6843, lng: -73.9777 }],
+];
+let rehearsed = false;
 
 // ---------------------------------------------------------------------------------------------
 // Service days: the planner's clock is seconds after the base day's GTFS midnight in New York.
@@ -245,6 +264,10 @@ type PlanContext = {
   recovery?: RecoveryNetwork;
   /** How late (arriving by a time, how early) a stop is still useful, for trips up to `limit`. */
   bounds?: { network: TransitNetwork; limit: number; stops: Int32Array };
+  /** Searches already made, by what was asked (see remembered). */
+  searches: Map<string, Journey[]>;
+  /** How planning went, for its log. */
+  work: { searches: number; reused: number; searchMs: number };
 };
 
 const walkSecondsFor = (network: TransitNetwork, stop: number, meters: number) => (
@@ -303,10 +326,34 @@ function searchOptions(context: PlanContext, extra: Partial<SearchOptions> = {})
 function search(context: PlanContext, time: number, extra: Partial<SearchOptions> = {}): Journey[] {
   if (context.incomingRide) context.access = incomingAccess(context.network, context.transfers, context.incomingRide.stop);
   const options = searchOptions(context, extra);
-  const journeys = context.arriveBy
-    ? context.router.backward(time, context.access, context.egress, options, context.active)
-    : context.router.forward(time, context.access, context.egress, options, context.active);
+  const journeys = remembered(context, context.arriveBy ? 'backward' : 'forward', time, options);
   return journeys.map((journey) => boardWhereClosest(context, journey));
+}
+
+/**
+ * A search's journeys. Walks between stops are estimated at their shortest, then measured, and
+ * everything is searched again; a search whose journeys use no walk that came out longer would only
+ * find them again, so its last answer is used.
+ */
+function remembered(context: PlanContext, direction: 'forward' | 'backward', time: number, options: SearchOptions): Journey[] {
+  const run = () => {
+    const started = performance.now();
+    const journeys = context.router[direction](time, context.access, context.egress, options, context.active);
+    context.work.searches += 1;
+    context.work.searchMs += performance.now() - started;
+    return journeys;
+  };
+  if (context.incomingRide || context.firstRoutes) return run();
+  const key = [direction, time, options.everyLine ?? false, options.bounds ? context.bounds!.limit : '', options.maxRounds, options.horizonSeconds,
+    [...(options.bannedRoutes ?? [])].sort((a, b) => a - b)].join('|');
+  const known = context.searches.get(key);
+  if (known?.every((journey) => context.transfers.stillHolds(journey))) {
+    context.work.reused += 1;
+    return known;
+  }
+  const journeys = run();
+  context.searches.set(key, journeys);
+  return journeys;
 }
 
 const rides = (journey: Journey) => journey.legs.filter((leg): leg is RideLeg => leg.kind === 'ride');
@@ -405,9 +452,7 @@ function runSearches(context: PlanContext): Journey[] {
     const window = alternativeWindow(best);
     const from = arriveBy ? best.departs - window : best.arrives + window;
     const options = searchOptions(context, { everyLine: true, maxRounds, horizonSeconds: Math.abs(from - context.time) });
-    const journeys = arriveBy
-      ? context.router.forward(from, context.access, context.egress, options, context.active)
-      : context.router.backward(from, context.access, context.egress, options, context.active);
+    const journeys = remembered(context, arriveBy ? 'forward' : 'backward', from, options);
     all.push(...journeys.filter((journey) => (arriveBy ? journey.arrives <= context.time : journey.departs >= context.time))
       .map((journey) => boardWhereClosest(context, journey)));
   }
@@ -866,8 +911,10 @@ export async function planTransitTrip({ request, origin, destination, nowMs, est
     incomingDate = date;
     incomingRide = { trip, stop, heldTrips: (network.timedTransfers.get(trip) ?? []).filter(([target, atStop]) => atStop === stop && active[day]![network.tripService[target]!] === 1).map(([target]) => target) };
   }
+  const walkingStarted = performance.now();
   const access = incomingRide ? incomingAccess(network, transfers, incomingRide.stop) : walkableStops(network, origin, lessWalking);
   const egress = walkableStops(network, destination, lessWalking);
+  const accessMs = performance.now() - walkingStarted;
   if ((access.length === 0 && !incomingRide) || egress.length === 0) return [];
   let context: PlanContext = {
     network,
@@ -884,6 +931,8 @@ export async function planTransitTrip({ request, origin, destination, nowMs, est
     egress,
     arriveBy,
     time: Math.round((atMs - baseStartMs) / 1000),
+    searches: new Map(),
+    work: { searches: 0, reused: 0, searchMs: 0 },
     ...(incomingRide ? { incomingRide, incomingDate } : {}),
   };
 
@@ -898,7 +947,7 @@ export async function planTransitTrip({ request, origin, destination, nowMs, est
     const baseline = context;
     const preferred = request.recovery.preferredRoute;
     const preferredRoutes = preferred ? new Set(recovery.network.routes.flatMap((route, index) => route.agencyId === preferred.agencyId && route.routeId === preferred.routeId ? [index] : [])) : undefined;
-    context = { ...context, network: recovery.network, router: new TransitRouter(recovery.network, MAX_ROUNDS), transfers: createWalkingTransfers(recovery.network, walks, lessWalking), active: recovery.network.activeServices(days), bannedRuns: recovery.bannedRuns, baseline, recovery, bounds: undefined, ...(preferredRoutes?.size ? { firstRoutes: preferredRoutes } : {}) };
+    context = { ...context, network: recovery.network, router: new TransitRouter(recovery.network, MAX_ROUNDS), transfers: createWalkingTransfers(recovery.network, walks, lessWalking), active: recovery.network.activeServices(days), bannedRuns: recovery.bannedRuns, baseline, recovery, bounds: undefined, searches: new Map(), ...(preferredRoutes?.size ? { firstRoutes: preferredRoutes } : {}) };
     if (incomingRide && incomingDate !== undefined) {
       const fromPart = network.parts.find((part) => incomingRide.trip >= part.tripOffset && incomingRide.trip < part.tripOffset + part.timetable.tripIds.length)!;
       const intoPart = recovery.network.parts.find((part) => part.agencyId === fromPart.agencyId)!;
@@ -917,6 +966,8 @@ export async function planTransitTrip({ request, origin, destination, nowMs, est
   let journeys: Journey[] = [];
   const settled: Journey[] = [];
   let checkedWalks = 0;
+  let passes = 0;
+  let walksMs = 0;
   let rejectedBaseline = false;
   const reachableJourneys = () => runSearches(context).filter((journey) => {
     const valid = hasBaselineInterval(context, journey);
@@ -924,6 +975,7 @@ export async function planTransitTrip({ request, origin, destination, nowMs, est
     return valid;
   });
   for (let pass = 0; pass < MAX_WALK_CHECK_PASSES; pass += 1) {
+    passes += 1;
     let reachable = reachableJourneys();
     // Measured walking can invalidate the previously feasible preferred line. Try other lines
     // again after that correction, including when only incompatible baseline candidates remain.
@@ -932,6 +984,7 @@ export async function planTransitTrip({ request, origin, destination, nowMs, est
       reachable = reachableJourneys();
     }
     journeys = chooseJourneys(reachable, arriveBy, context.time, lineKeyOf(context.network));
+    const validating = performance.now();
     const validation = context.transfers.validate(journeys.map((journey) => transferJourney(context, journey)), MAX_TRANSFER_WALK_CHECKS - checkedWalks);
     checkedWalks += validation.checks;
     // Likely replacements at the same time, so fewer passes are needed.
@@ -939,6 +992,7 @@ export async function planTransitTrip({ request, origin, destination, nowMs, est
       const likely = [...reachable].sort((a, b) => (arriveBy ? b.departs - a.departs : a.arrives - b.arrives));
       checkedWalks += context.transfers.validate(likely.map((journey) => transferJourney(context, journey)), Math.min(AHEAD_WALK_CHECKS, MAX_TRANSFER_WALK_CHECKS - checkedWalks)).checks;
     }
+    walksMs += performance.now() - validating;
     settled.push(...journeys.filter((journey) => context.transfers.isValidated(transferJourney(context, journey))));
     if (!validation.changed) break;
   }
@@ -947,6 +1001,10 @@ export async function planTransitTrip({ request, origin, destination, nowMs, est
   }
   journeys = chooseJourneys(settled.filter((journey) => context.transfers.isValidated(transferJourney(context, journey))), arriveBy, context.time, lineKeyOf(context.network));
   const itineraries = journeys.map((journey) => itineraryFor(context, journey, request.destination.label, estimateFare));
+  logger.info('Searched for trips', {
+    event: 'trip_planner_searched', passes, ...context.work, searchMs: Math.round(context.work.searchMs), accessMs: Math.round(accessMs),
+    accessStops: access.length, egressStops: egress.length, checkedWalks, walksMs: Math.round(walksMs), ms: Math.round(performance.now() - walkingStarted),
+  });
   if (context.recovery) recoveryCoverages.set(itineraries, rejectedBaseline
     ? { ...context.recovery.coverage, state: 'partial', reasons: [...context.recovery.coverage.reasons, 'baseline-timing-conflict'] }
     : context.recovery.coverage);
@@ -958,4 +1016,5 @@ export function resetTripPlannerForTests(): void {
   loaded = null;
   loading = null;
   networkOverride = null;
+  rehearsed = false;
 }

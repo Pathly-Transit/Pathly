@@ -2,9 +2,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { act, renderHook, waitFor } from '@testing-library/react-native';
 import { httpsCallable } from 'firebase/functions';
 
-import { createActiveTripRuntime, useActiveTrip, type StartActiveTripInput } from '../src/hooks/useActiveTrip';
+import { useActiveTrip, type StartActiveTripInput } from '../src/hooks/useActiveTrip';
 import { navigationStorageKey, readNavigationDocument, resetNavigationStorageForTests, updateNavigationDocument } from '../src/data/navigationStorage';
 import { rideGuideItinerary, type RideGuideRequest } from '../src/data/rideGuide';
+import { withSavedDepartures } from '../src/data/tripDepartureMenus';
 import type { Itinerary } from '../src/data/tripPlanning';
 import realItineraries from './fixtures/itineraries-sbu-penn.json';
 
@@ -680,18 +681,23 @@ it('persists monotonic progress, supports admin reset, and completes arrival ide
   hook.unmount();
 });
 
-it('ends early once, clears active state in the same stored document, and strips alternatives', async () => {
+it('ends early once, clears active state in the same stored document, and stores no alternatives', async () => {
   const withAlternatives = structuredClone(fixtures[0]!);
   const leg = withAlternatives.steps.find((step) => step.kind === 'transit')!;
-  leg.departures = [{ departs: leg.from.time, arrives: leg.to.time }];
-  const runtime = createActiveTripRuntime(input(withAlternatives), 'alice');
-  expect(runtime.itinerary.steps.every((step) => step.kind === 'walk' || step.departures === undefined)).toBe(true);
+  const later = (iso: string) => new Date(Date.parse(iso) + 600_000).toISOString();
+  leg.departures = [{ departs: leg.from.time, arrives: leg.to.time }, { departs: later(leg.from.time), arrives: later(leg.to.time) }];
 
   const hook = await idleHook();
   await act(async () => {
     await hook.result.current.start(input(withAlternatives));
   });
   const id = hook.result.current.active!.sessionId;
+  // The trip under way can still switch to another departure, and after a restart too.
+  const menus = (itinerary: Itinerary) => itinerary.steps.flatMap((step) => (step.kind === 'transit' ? [step.departures] : []));
+  expect(menus(hook.result.current.active!.itinerary)[0]).toEqual(leg.departures);
+  const bare = { ...withAlternatives, steps: withAlternatives.steps.map((step) => (step.kind === 'transit' ? { ...step, departures: undefined } : step)) };
+  expect(menus(await withSavedDepartures('alice', id, bare))[0]).toEqual(leg.departures);
+  expect(menus(await withSavedDepartures('alice', 'another-trip', bare))[0]).toBeUndefined();
   await act(async () => {
     expect(await hook.result.current.end()).toBe(true);
     expect(await hook.result.current.end()).toBe(false);
@@ -742,7 +748,7 @@ it('restores line-based rides at the selected departure, exit and confirmed prog
   expect(restoredRide.from.time).toBe(new Date(Date.parse(selected.resumeRequest.time.at) + 3 * 60_000).toISOString());
   expect(restoredRide.to.name).toBe('Pine St');
   expect(restoredRide.liveRoute).toEqual(expect.objectContaining({ boardStopId: 'a', alightStopId: 'd', directionId: 0 }));
-  expect(restoredRide.departures).toBeUndefined();
+  expect(restoredRide.departures!.length).toBeGreaterThan(1);
 
   const next = restored.result.current.active!.plan.checkpoints.find((checkpoint) => checkpoint.kind === 'transit-stop' && checkpoint.ordinal > intermediate.ordinal)!;
   await act(async () => {
