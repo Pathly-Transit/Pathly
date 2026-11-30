@@ -3,7 +3,7 @@ import type { LatLng, TransitStep, TripStep } from './tripPlanning';
 /**
  * A station's ways in and out, as the backend serves them with route stops and trip legs
  * (firebase/functions/src/stationEntrances.ts): subway and PATH stations only. The subway's say
- * which corner they're at (`street`); otherwise each says which side of the station it's on
+ * which corner or side of which streets they're at (`street`: "Broadway & W 34 St, NE corner"); otherwise each says which side of the station it's on
  * (`corner`), when it isn't right at the station's own point.
  */
 export type EntranceKind = 'stair' | 'elevator' | 'escalator' | 'stair-escalator' | 'ramp' | 'street' | 'passage' | 'station-house' | 'walkway' | 'entrance';
@@ -37,7 +37,7 @@ function sideName(corner: EntranceCorner | undefined): string | undefined {
 /** With a street, being a stair or a doorway to the street goes without saying. */
 const PLAIN_KINDS = new Set<EntranceKind>(['stair', 'street', 'entrance']);
 
-/** A list row: "Broadway & W 34 St", "Elevator, 6 Av & W 34 St", "Stair, NE corner (exit only)", "Elevator, north side", "Entrance". */
+/** A list row: "Broadway & W 34 St, NE corner", "Elevator, 6 Av & W 34 St, SW corner", "Stair, NE corner (exit only)", "Elevator, north side", "Entrance". */
 export function entranceLabel(entrance: StationEntrance): string {
   const access = entrance.access === 'exit' ? ' (exit only)' : entrance.access === 'entry' ? ' (entrance only)' : '';
   return `${entranceName(entrance)}${access}`;

@@ -58,6 +58,9 @@ export type TripLegObservation = {
   /** Exact-run physical vehicle evidence; predicted event times alone never set this. */
   boardPassed?: boolean;
   vehicleLocation?: { lat: number; lng: number; capturedAt: number };
+  /** The railroads' track at each end ("A", "19"), once known. */
+  boardTrack?: string;
+  alightTrack?: string;
   reason?: TripLiveReason;
 };
 

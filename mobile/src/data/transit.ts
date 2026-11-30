@@ -108,7 +108,27 @@ export type RoutePrediction = {
   /** Exact producer/timetable identity retained for Route View GO; absent means schedule-only. */
   tripId?: string; serviceDate?: string; startTime?: string; stopId?: string; stopSequence?: number; directionId?: number;
   departureTime?: string;
+  /** Minutes from this departure's stop to each one after it, by stop id; absent when not known. */
+  stopMinutes?: Readonly<Record<string, number>>;
 };
+
+/**
+ * Minutes from the first of `stops` to each, for one departure: its own times where known, else the
+ * line's usual minutes apart (`offsetMinutes`), which are one sample trip's.
+ */
+export function rideMinutes(stops: readonly { stopId?: string; offsetMinutes: number }[], stopMinutes?: Readonly<Record<string, number>>): number[] {
+  const minutes: number[] = [];
+  stops.forEach((stop, index) => {
+    if (index === 0) {
+      minutes.push(0);
+      return;
+    }
+    const own = stop.stopId === undefined ? undefined : stopMinutes?.[stop.stopId];
+    const before = minutes[index - 1]!;
+    minutes.push(own === undefined ? before + Math.max(0, stop.offsetMinutes - stops[index - 1]!.offsetMinutes) : Math.max(before, own));
+  });
+  return minutes;
+}
 
 /**
  * A departure's own end stop, when it isn't the direction's usual one (an S76 ending at Clove Rd

@@ -2,14 +2,14 @@
 import { callable } from '../lib/firebase';
 
 /** The Cloud Functions whose cold start the rider would otherwise wait on first. */
-type WarmedFunction = 'findNearbyTransit' | 'getRouteGeometry' | 'getWalkingPath' | 'searchTransitStops' | 'planTrip';
+type WarmedFunction = 'findNearbyTransit' | 'getRouteGeometry' | 'getWalkingPath' | 'searchTransitStops' | 'planTrip' | 'describeTransitRoute';
 const WARMED_FUNCTIONS: readonly WarmedFunction[] = ['findNearbyTransit', 'getRouteGeometry', 'getWalkingPath'];
 
 /** How long a first real request waits for its warm-up before going out anyway. */
 export const WARMUP_WAIT_CAP_MS = 8_000;
 
-/** What a rider needs next once search is open: its own stops, then a trip to the place they pick. */
-const SEARCH_WARMED_FUNCTIONS: readonly WarmedFunction[] = ['searchTransitStops', 'planTrip'];
+/** What a rider needs next once search is open: its own stops, then a trip to the place they pick, or the line they tap. */
+const SEARCH_WARMED_FUNCTIONS: readonly WarmedFunction[] = ['searchTransitStops', 'planTrip', 'describeTransitRoute', 'getRouteGeometry'];
 /** An idle server is shut down after a while, so opening search again this much later warms anew. */
 export const SEARCH_REWARM_MS = 10 * 60_000;
 /** The trip planner loads every timetable first; a plan sent sooner would start a second server doing the same. */
@@ -36,11 +36,11 @@ export function warmBackend(uid: string): void {
 
 let searchWarmedAt: number | null = null;
 
-/** Starts stop search and the trip planner as the search page opens, while the rider is still typing. A failure is ignored. */
+/** Starts stop search, the trip planner and what opens a line as the search page opens, while the rider is still typing. A failure is ignored. */
 export function warmTripSearch(now = Date.now()): void {
   if (searchWarmedAt !== null && now - searchWarmedAt < SEARCH_REWARM_MS) return;
   searchWarmedAt = now;
-  SEARCH_WARMED_FUNCTIONS.forEach(warm);
+  SEARCH_WARMED_FUNCTIONS.filter((name) => !pending.has(name)).forEach(warm);
 }
 
 function warm(name: WarmedFunction): void {

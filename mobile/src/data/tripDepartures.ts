@@ -41,7 +41,7 @@ function retimeStep(step: TransitStep, option: TripDeparture): TransitStep {
   const shift = ms(option.departs) - ms(step.from.time);
   // Another departure has no known run ID: keeping the original would identify the wrong
   // vehicle and reject an exact fresh match. Equivalent timezone spellings keep that ID.
-  const { live: _live, connection: _connection, tripId, runRef, runSeed, ...rest } = step;
+  const { live: _live, connection: _connection, boardTrack: _boardTrack, alightTrack: _alightTrack, tripId, runRef, runSeed, ...rest } = step;
   const sameSeed = !option.runSeed || Boolean(runSeed && rideRunSeedKey(option.runSeed) === rideRunSeedKey(runSeed));
   return {
     ...rest,

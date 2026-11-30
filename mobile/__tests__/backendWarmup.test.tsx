@@ -5,7 +5,7 @@ import { Text } from 'react-native';
 
 import { AuthProvider } from '../src/auth/AuthContext';
 import { SEARCH_REWARM_MS, WARMUP_WAIT_CAP_MS, resetBackendWarmupForTests, warmBackend, warmTripSearch } from '../src/data/backendWarmup';
-import { fetchNearbyTransit } from '../src/data/nearbyTransit';
+import { describeTransitLine, fetchNearbyTransit } from '../src/data/nearbyTransit';
 import { planTrip } from '../src/data/tripPlanning';
 
 const STONY_BROOK = { latitude: 40.9203, longitude: -73.1285 };
@@ -46,13 +46,30 @@ describe('search warm-up', () => {
   });
   afterEach(() => resetBackendWarmupForTests());
 
-  it('warms stop search and the planner, again only once they may have shut down', () => {
+  it('warms stop search and the planner, again only once they may have shut down', async () => {
     warmTripSearch(0);
     warmTripSearch(SEARCH_REWARM_MS - 1);
     expect(warmupCalls('searchTransitStops')).toEqual([[{ warmup: true }]]);
     expect(warmupCalls('planTrip')).toEqual([[{ warmup: true }]]);
+    await flush();
     warmTripSearch(SEARCH_REWARM_MS);
     expect(warmupCalls('planTrip')).toHaveLength(2);
+    expect(warmupCalls('describeTransitRoute').length).toBeGreaterThan(0);
+  });
+
+  it('sends a tapped line to the server being warmed, and keeps the answer', async () => {
+    const describe = callableNamed('describeTransitRoute');
+    let finish = () => {};
+    describe.mockClear();
+    describe.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve({ data: { warmed: true } }); }));
+    warmTripSearch();
+    const line = describeTransitLine('lirr', '10', STONY_BROOK);
+    await flush();
+    expect(describe).toHaveBeenCalledTimes(1);
+    finish();
+    await line;
+    await describeTransitLine('lirr', '10', STONY_BROOK);
+    expect(describe).toHaveBeenCalledTimes(2);
   });
 
   it('sends a plan to the server being warmed, not to a second one', async () => {

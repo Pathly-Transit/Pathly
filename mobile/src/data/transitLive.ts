@@ -38,12 +38,24 @@ export type DirectionPrediction = {
   headsign?: string | null;
   tripId?: string; serviceDate?: string; startTime?: string; stopId?: string; stopSequence?: number; directionId?: number;
   departureTime?: string;
+  stopMinutes?: Readonly<Record<string, number>>;
 };
 
+type DirectionPredictionResponse = Omit<DirectionPrediction, 'stopMinutes'> & { rideTimes?: number };
 type StopPredictions = {
-  towardDirection1: readonly DirectionPrediction[];
-  towardDirection0: readonly DirectionPrediction[];
+  towardDirection1: readonly DirectionPredictionResponse[];
+  towardDirection0: readonly DirectionPredictionResponse[];
+  /** Minutes to each later stop, shared by departures running alike; absent from functions deployed before it was added. */
+  rideTimes?: readonly Readonly<Record<string, number>>[];
 };
+
+/** Each departure with its own ride times, which the response lists once. */
+function withStopMinutes(predictions: readonly DirectionPredictionResponse[], rideTimes: StopPredictions['rideTimes']): DirectionPrediction[] {
+  return predictions.map(({ rideTimes: index, ...prediction }) => {
+    const stopMinutes = index === undefined ? undefined : rideTimes?.[index];
+    return stopMinutes ? { ...prediction, stopMinutes } : prediction;
+  });
+}
 
 type RouteLiveStatusResponse = {
   routeId: string;
@@ -203,8 +215,8 @@ function toRouteLiveData(data: RouteLiveStatusResponse & { nearestStop?: Nearest
       }
       : {}),
     predictions: {
-      towardDirection1: data.stopPredictions.towardDirection1,
-      towardDirection0: data.stopPredictions.towardDirection0,
+      towardDirection1: withStopMinutes(data.stopPredictions.towardDirection1, data.stopPredictions.rideTimes),
+      towardDirection0: withStopMinutes(data.stopPredictions.towardDirection0, data.stopPredictions.rideTimes),
     },
     alerts: data.alerts ?? [],
     vehicles: data.vehicles.map((vehicle) => ({

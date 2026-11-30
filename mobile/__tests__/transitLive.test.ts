@@ -54,6 +54,16 @@ describe('fetchRouteLiveData', () => {
     expect(itinerary.departureTime).toBe(prediction.departureTime);
   });
 
+  it('gives each departure the ride times the response lists for it', async () => {
+    const prediction = (minutes: number, rideTimes?: number) => ({ minutes, live: false, peakOffpeak: null, ...(rideTimes === undefined ? {} : { rideTimes }) });
+    getRouteLiveStatus.mockResolvedValue({ data: { routeId: '1', routeName: '1', vehicles: [], stopPredictions: {
+      towardDirection1: [prediction(3, 1), prediction(9, 0), prediction(15)], towardDirection0: [prediction(4, 1)], rideTimes: [{ b: 8 }, { b: 3 }],
+    } } });
+    const { predictions } = await fetchRouteLiveData(source);
+    expect(predictions.towardDirection1.map(({ stopMinutes }) => stopMinutes)).toEqual([{ b: 3 }, { b: 8 }, undefined]);
+    expect(predictions.towardDirection0[0]).toEqual({ ...prediction(4), stopMinutes: { b: 3 } });
+  });
+
   it('shares identical pending reads and a short fresh result, but refreshes at the next poll', async () => {
     jest.useFakeTimers();
     const response = { data: { routeId: '1', routeName: '1', vehicles: [], stopPredictions: { towardDirection1: [], towardDirection0: [] } } };

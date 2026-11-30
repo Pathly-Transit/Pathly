@@ -156,21 +156,6 @@ export function discoveredRouteToRouteDetail(discovered: DiscoveredRoute): Route
 const searchTransitRoutesCallable = callable<{ query: string; lat: number; lon: number }, { routes: DiscoveredRoute[] }>('searchTransitRoutes');
 const describeTransitRouteCallable = callable<{ agencyId: string; routeId: string; lat: number; lon: number }, { route: DiscoveredRoute }>('describeTransitRoute');
 
-const warmLineSearchCallable = callable<{ warmup: true }, unknown>('describeTransitRoute');
-let lineSearchWarmed = false;
-
-/**
- * Starts the instance that describes a searched line, as the search page opens (once per app
- * session), so a tapped line opens without waiting on a cold start. A failure is ignored.
- */
-export function warmLineSearch(): void {
-  if (lineSearchWarmed) return;
-  lineSearchWarmed = true;
-  warmLineSearchCallable({ warmup: true }).catch(() => {
-    lineSearchWarmed = false;
-  });
-}
-
 const lineSearchCache = new Map<string, Promise<readonly DiscoveredRoute[]>>();
 
 /**
@@ -189,10 +174,25 @@ export function searchTransitRoutes(query: string, near: Coordinates): Promise<r
   return promise;
 }
 
+const describedLines = new Map<string, Promise<DiscoveredRoute>>();
+
+/** A line at its stops nearest a point. Kept for the session: the stops only change with the timetable. */
+function describeAt(agencyId: LiveSource['agencyId'], routeId: string, at: Coordinates): Promise<DiscoveredRoute> {
+  const key = `${agencyId}:${routeId}@${at.latitude.toFixed(4)},${at.longitude.toFixed(4)}`;
+  const known = describedLines.get(key);
+  if (known) return known;
+  // Sent to the server search is warming, not to a second cold one.
+  const described = whenWarm('describeTransitRoute')
+    .then(() => describeTransitRouteCallable({ agencyId, routeId, lat: at.latitude, lon: at.longitude }))
+    .then(({ data }) => data.route);
+  describedLines.set(key, described);
+  described.catch(() => describedLines.delete(key));
+  return described;
+}
+
 /** A line found in search, described at its stops nearest the rider (to open in route view). */
 export async function describeTransitLine(agencyId: LiveSource['agencyId'], routeId: string, near: Coordinates): Promise<DiscoveredRoute> {
-  const { data } = await describeTransitRouteCallable({ agencyId, routeId, lat: near.latitude, lon: near.longitude });
-  return data.route;
+  return describeAt(agencyId, routeId, near);
 }
 
 /**
@@ -201,8 +201,7 @@ export async function describeTransitLine(agencyId: LiveSource['agencyId'], rout
  * same line at two stations is two route views (and two live entries), each with its own times.
  */
 export async function fetchRouteAtStop(agencyId: LiveSource['agencyId'], routeId: string, at: Coordinates): Promise<RouteDetail> {
-  const { data } = await describeTransitRouteCallable({ agencyId, routeId, lat: at.latitude, lon: at.longitude });
-  return routeDetailAt(data.route, at);
+  return routeDetailAt(await describeAt(agencyId, routeId, at), at);
 }
 
 /** `discoveredRouteToRouteDetail`, pinned to the stops nearest `at` rather than the rider. */

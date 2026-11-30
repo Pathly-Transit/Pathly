@@ -26,7 +26,7 @@ const cache = new Map<string, Promise<RouteGeometry | null>>();
  * route with a `liveSource`, not a fixed handful. Cached per route+direction for the app
  * session, since it's static enough not to need re-fetching every time a route is opened.
  */
-export function fetchRouteGeometry(source: LiveSource, directionId: 0 | 1): Promise<RouteGeometry | null> {
+export function fetchRouteGeometry(source: Pick<LiveSource, 'agencyId' | 'routeId'>, directionId: 0 | 1): Promise<RouteGeometry | null> {
   const cacheKey = `${source.agencyId}:${source.routeId}:${directionId}`;
   const cached = cache.get(cacheKey);
   if (cached) return cached;
@@ -36,7 +36,16 @@ export function fetchRouteGeometry(source: LiveSource, directionId: 0 | 1): Prom
     .then(({ data }) => data)
     .catch(() => null);
   cache.set(cacheKey, promise);
+  // A failed request is asked again next time rather than kept for the session.
+  void promise.then((geometry) => {
+    if (!geometry) cache.delete(cacheKey);
+  });
   return promise;
+}
+
+/** Starts loading a line's two directions as it's tapped, so its map doesn't wait for the page. */
+export function prefetchRouteGeometry(source: Pick<LiveSource, 'agencyId' | 'routeId'>): void {
+  void fetchRouteGeometry(source, 1).then(() => fetchRouteGeometry(source, 0));
 }
 
 /** A line to change to at a stop, with the ids to open it in route view. */

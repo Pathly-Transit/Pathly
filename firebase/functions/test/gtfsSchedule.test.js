@@ -138,3 +138,38 @@ test('service labels and weekday rollovers use the Eastern calendar, independent
     else process.env.TZ = originalTimezone;
   }
 });
+
+// Two runs of one line: a quick one overnight and a slow one at noon.
+function twoPaces() {
+  timetable('01:00:00', [], { weekdays: [1, 1, 1, 1, 1, 1, 1], exceptions: [['20261225', 2]] });
+  fs.writeFileSync(path.join(fixtureDir, 'stops.txt'), 'stop_id,stop_name,stop_lat,stop_lon\nS1,Start,40.7,-73.9\nS2,Middle,40.75,-73.9\nS3,End,40.8,-73.9\n');
+  fs.writeFileSync(path.join(fixtureDir, 'trips.txt'), 'trip_id,route_id,service_id,direction_id,trip_headsign\nN,R,S,0,End\nD,R,S,0,End\n');
+  const row = (trip, stop, time, sequence) => `${trip},${stop},${time},${time},${sequence}`;
+  fs.writeFileSync(path.join(fixtureDir, 'stop_times.txt'), 'trip_id,stop_id,arrival_time,departure_time,stop_sequence\n' + [
+    row('N', 'S1', '11:30:00', 1), row('N', 'S2', '11:38:00', 2), row('N', 'S3', '11:48:00', 3),
+    row('D', 'S1', '12:00:00', 1), row('D', 'S2', '12:20:00', 2), row('D', 'S3', '12:50:00', 3),
+  ].join('\n') + '\n');
+  resetGtfsStaticDataForTests();
+  setAgencyDataForTests('mn', fixtureDir);
+}
+const rideTimesOf = (result) => result.towardDirection0.map((entry) => result.rideTimes[entry.rideTimes]);
+
+test('each departure is timed along the line by its own trip', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-15T15:20:00Z') });
+  twoPaces();
+  const result = await predictions([], 2);
+  assert.deepEqual(rideTimesOf(result), [{ S2: 8, S3: 18 }, { S2: 20, S3: 50 }]);
+  // The departures list only shows one stop's times.
+  assert.equal((await predictions([], 40)).rideTimes, undefined);
+});
+
+test('a tracked trip takes its live times, carried on past the stops they cover; an unknown id takes the nearest run', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-15T15:20:00Z') });
+  twoPaces();
+  const tracked = (tripId) => ({ ...live('2026-10-15T15:32:00Z'), tripId, stops: [
+    ...live('2026-10-15T15:32:00Z').stops,
+    { stopId: 'S2', stopName: 'Middle', lat: 40.75, lon: -73.9, sequence: 2, scheduledTime: '2026-10-15T15:43:00Z', delaySeconds: null },
+  ] });
+  assert.deepEqual(rideTimesOf(await predictions([tracked('N')], 1)), [{ S2: 11, S3: 21 }]);
+  assert.deepEqual(rideTimesOf(await predictions([tracked('ADDED')], 2)), [{ S2: 8, S3: 18 }, { S2: 11, S3: 21 }]);
+});

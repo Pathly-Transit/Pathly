@@ -1,4 +1,4 @@
-// Adds each subway entrance's street or corner ("Broadway & W 34 St") as the last element of its row
+// Adds each subway entrance's corner ("Broadway & W 34 St, NE corner") or street and side ("31 St, west side") as the last element of its row
 // in mobile/src/data/subwayEntrances.json and firebase/functions/src/subwayEntrances.json. No entrance
 // data names streets, so they're the nearest OpenStreetMap roads, from the map build's extract.
 // Run from the repo root after generate-subway-entrances.mjs:
@@ -94,6 +94,50 @@ function segmentDistance(p, q) {
   return Math.min(toSegment(a, b, q), toSegment(c, d, q), toSegment(e, f, p), toSegment(g, h, p));
 }
 
+/** How far off its line of sight a street must be for its side to be sure. */
+const SIDE_METERS = 1;
+
+/** A street's nearest stretch to the entrance (at 0, 0): its direction, pointing north, and the way from it to the entrance. */
+function stretchOf(street) {
+  let best;
+  for (const [ax, ay, bx, by] of street.segments) {
+    const dx = bx - ax, dy = by - ay;
+    const length = Math.hypot(dx, dy);
+    if (!length) continue;
+    const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (length * length)));
+    const away = [-(ax + t * dx), -(ay + t * dy)];
+    const meters = Math.hypot(...away);
+    const flip = dy < 0 || (dy === 0 && dx < 0) ? -1 : 1;
+    if (!best || meters < best.meters) best = { meters, away, north: [(flip * dx) / length, (flip * dy) / length] };
+  }
+  return best;
+}
+
+/**
+ * Which corner of two streets (or side of one) the entrance is at, as riders and signs say it: north
+ * is the way the more north-south street runs, uptown in Manhattan.
+ */
+function placeAt(on, crossing) {
+  const stretches = [on, crossing].filter(Boolean).map(stretchOf);
+  if (stretches.some((stretch) => !stretch)) return undefined;
+  const upright = (stretch) => Math.abs(stretch.north[1]);
+  if (!crossing) {
+    const [{ away, north }] = stretches;
+    const runsNorth = upright(stretches[0]) >= Math.SQRT1_2;
+    const offset = runsNorth ? away[0] * north[1] - away[1] * north[0] : away[0] * -north[1] * Math.sign(north[0] || 1) + away[1] * Math.abs(north[0]);
+    if (Math.abs(offset) < SIDE_METERS) return undefined;
+    return `${runsNorth ? (offset > 0 ? 'east' : 'west') : offset > 0 ? 'north' : 'south'} side`;
+  }
+  const [avenue, street] = upright(stretches[0]) >= upright(stretches[1]) ? stretches : [stretches[1], stretches[0]];
+  const [x, y] = avenue.north;
+  const north = street.away[0] * x + street.away[1] * y;
+  const east = avenue.away[0] * y - avenue.away[1] * x;
+  if (Math.abs(north) < SIDE_METERS && Math.abs(east) < SIDE_METERS) return undefined;
+  if (Math.abs(north) < SIDE_METERS) return `${east > 0 ? 'east' : 'west'} side`;
+  if (Math.abs(east) < SIDE_METERS) return `${north > 0 ? 'north' : 'south'} side`;
+  return `${north > 0 ? 'N' : 'S'}${east > 0 ? 'E' : 'W'} corner`;
+}
+
 function streetAt({ near }) {
   const streets = [...near.values()].sort((a, b) => a.meters - b.meters);
   const on = streets[0];
@@ -101,12 +145,14 @@ function streetAt({ near }) {
   const name = shortName(on.name);
   const meets = (street) => street.segments.some((p) => on.segments.some((q) => segmentDistance(p, q) <= CROSSING_METERS));
   const crossing = streets.slice(1).find((street) => shortName(street.name) !== name && meets(street));
-  if (!crossing) return name;
+  const place = placeAt(on, crossing);
+  const placed = (text) => (place ? `${text}, ${place}` : text);
+  if (!crossing) return placed(name);
   // Always the same way around, the avenue first: "7 Av & W 40 St".
   const other = shortName(crossing.name);
   const numbered = (street) => /\d (St|Rd|Dr|Pl)$/.test(street);
   const swap = numbered(name) !== numbered(other) ? numbered(name) : name > other;
-  return swap ? `${other} & ${name}` : `${name} & ${other}`;
+  return placed(swap ? `${other} & ${name}` : `${name} & ${other}`);
 }
 
 let named = 0;

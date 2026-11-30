@@ -32,6 +32,71 @@ export type SourceFreshness = {
   expiresAt: number | null;
 };
 
+/**
+ * The MTA's railroads send each stop's track ("A", "19") in their own extension of a stop's update
+ * (field 1005, its field 1), which gtfs-realtime-bindings doesn't decode.
+ */
+const RAILROAD_STOP_FIELD = 1005;
+const stopTracks = new WeakMap<object, string>();
+
+/** The track a stop's update names, on feeds that name them. */
+export const trackOf = (update: transit_realtime.StopTimeUpdate): string | undefined => stopTracks.get(update);
+
+type ProtoField = { field: number; bytes?: Uint8Array };
+
+function protoFields(bytes: Uint8Array): ProtoField[] {
+  const fields: ProtoField[] = [];
+  let at = 0;
+  const varint = () => {
+    let value = 0;
+    for (let shift = 0; ; shift += 7) {
+      if (at >= bytes.length) throw new Error('truncated feed');
+      const byte = bytes[at]!;
+      at += 1;
+      // Past 32 bits only a number's own value is lost, and only lengths and tags are read here.
+      if (shift < 28) value += (byte & 0x7f) * 2 ** shift;
+      if (byte < 0x80) return value;
+    }
+  };
+  while (at < bytes.length) {
+    const tag = varint();
+    const field = Math.floor(tag / 8);
+    const type = tag % 8;
+    if (type === 0) {
+      varint();
+      fields.push({ field });
+    } else if (type === 2) {
+      const length = varint();
+      fields.push({ field, bytes: bytes.subarray(at, at + length) });
+      at += length;
+    } else if (type === 1 || type === 5) {
+      at += type === 1 ? 8 : 4;
+      fields.push({ field });
+    } else {
+      throw new Error('unreadable feed');
+    }
+  }
+  return fields;
+}
+
+const messagesIn = (bytes: Uint8Array, field: number) => protoFields(bytes).flatMap((entry) => (entry.field === field && entry.bytes ? [entry.bytes] : []));
+
+/** Notes the tracks in a railroad's feed against its decoded stop updates, which come in the same order. */
+function readTracks(buffer: Uint8Array, entities: readonly transit_realtime.FeedEntity[]): void {
+  messagesIn(buffer, 2).forEach((entity, entityIndex) => {
+    const updates = entities[entityIndex]?.tripUpdate?.stopTimeUpdate ?? [];
+    const trip = messagesIn(entity, 3)[0];
+    if (!trip || updates.length === 0) return;
+    messagesIn(trip, 2).forEach((stop, stopIndex) => {
+      const railroad = messagesIn(stop, RAILROAD_STOP_FIELD)[0];
+      const track = railroad ? messagesIn(railroad, 1)[0] : undefined;
+      const update = updates[stopIndex];
+      const name = track ? Buffer.from(track).toString('utf8').trim() : '';
+      if (update && /^[A-Za-z0-9]{1,4}$/.test(name)) stopTracks.set(update, name);
+    });
+  });
+}
+
 /** protobuf uint64 values may be Long objects; zero/default values do not prove freshness. */
 export function timestampMilliseconds(value: unknown): number | null {
   if (value == null) return null;
@@ -91,6 +156,13 @@ export function fetchRealtimeFeed(feedUrl: string, headers?: Record<string, stri
     if (!response.ok) throw new Error(`GTFS-RT request to ${feedUrl.split('?')[0]} failed: ${response.status}`);
     const buffer = new Uint8Array(await response.arrayBuffer());
     const feed = transit_realtime.FeedMessage.decode(buffer);
+    if (/%2Fgtfs-(lirr|mnr)$/.test(feedUrl)) {
+      try {
+        readTracks(buffer, feed.entity);
+      } catch {
+        // The times are still good without the tracks.
+      }
+    }
     return {
       entities: feed.entity,
       fetchedAt: Date.now(),

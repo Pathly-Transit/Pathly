@@ -19,7 +19,7 @@ import subwayRows from './subwayEntrances.json';
 export type EntranceKind = 'stair' | 'elevator' | 'escalator' | 'stair-escalator' | 'ramp' | 'street' | 'passage' | 'station-house' | 'walkway' | 'entrance';
 export type EntranceAccess = 'both' | 'entry' | 'exit';
 export type EntranceCorner = 'N' | 'NE' | 'E' | 'SE' | 'S' | 'SW' | 'W' | 'NW';
-export type StationEntrance = { lat: number; lon: number; kind: EntranceKind; access: EntranceAccess; corner?: EntranceCorner; /** The street it's on, or the two it's at the corner of: "Broadway & W 34 St". */ street?: string };
+export type StationEntrance = { lat: number; lon: number; kind: EntranceKind; access: EntranceAccess; corner?: EntranceCorner; /** The street it's on, or the two it's at the corner of, and where: "Broadway & W 34 St, NE corner". */ street?: string };
 
 type SubwayRow = [lat: number, lon: number, type: string, access: EntranceAccess, street?: string];
 const SUBWAY = subwayRows as unknown as Record<string, SubwayRow[]>;

@@ -15,6 +15,7 @@ import { enforceCallableSecurity, peekRateLimits, type CallableRateLimit } from 
 import {
   agenciesNearStops,
   describeRoute,
+  describeRouteAt,
   LINE_INDEX_FORMAT,
   MAP_LINES_FORMAT,
   listLines,
@@ -34,6 +35,7 @@ import { getStopPredictions } from './gtfsSchedule';
 import { readLineIndex, readMapLines, refreshAllGtfsSnapshots, saveLineIndex, saveMapLines } from './gtfsSnapshots';
 import { availableAgencyIds, isAgencyAvailable, loadAgencyStaticData, loadGlobalStopRouteIndex, prepareAgencyStaticData } from './gtfsStaticData';
 import { nearbyIndexSource, saveNearbyIndex } from './gtfsNearbyIndex';
+import { readRouteShape, saveRouteShapes } from './gtfsRouteShapes';
 import { getLineAlerts, getRouteAlerts } from './gtfsAlerts';
 import { sendSavedRouteAlerts } from './routeAlerts';
 import { parsePushInstallationRequest, updatePushInstallation as savePushInstallation } from './pushInstallations';
@@ -170,6 +172,7 @@ export const refreshGtfsStaticData = onSchedule(
       await saveCurrentNearbyIndex();
       await saveCurrentStopSearchIndex();
       await saveCurrentMapLines();
+      await saveCurrentRouteShapes();
     }
   },
 );
@@ -220,6 +223,16 @@ export async function saveCurrentStopSearchIndex(): Promise<void> {
   } catch (error) {
     logger.warn('Could not save the stop search index', { event: 'stop_search_index_failed', reason: error instanceof Error ? error.message : String(error) });
   }
+}
+
+/**
+ * Saves each route's line and stops (gtfsRouteShapes.ts), so route view reads one small file. An
+ * agency that fails is only logged: getRouteGeometry then reads its timetable.
+ */
+export async function saveCurrentRouteShapes(): Promise<void> {
+  const startedAt = Date.now();
+  const { saved, routes } = await saveRouteShapes(availableAgencyIds());
+  logger.info('Saved the route shapes', { event: 'route_shapes_saved', agencies: saved, routes, ms: Date.now() - startedAt });
 }
 
 /**
@@ -672,13 +685,16 @@ type RouteGeometryRequest = { agencyId: AgencyId; routeId: string; directionId: 
  */
 export const getRouteGeometry = onCall<RouteGeometryRequest>(protectedCallableOptions, async (request) => {
   await enforceCallableSecurity(request, 'getRouteGeometry', RATE_LIMITS.getRouteGeometry);
-  if (request.data?.warmup === true) return warmTransitInstance({ stopIndexes: false });
+  if (request.data?.warmup === true) return warmNearbySearch();
   const data = request.data ?? ({} as RouteGeometryRequest);
   const agencyId = requiredAgencyId(data.agencyId);
-  await prepareAgencyStaticData(agencyId);
-  const routeId = requiredRouteId(agencyId, data.routeId);
   const { directionId } = data;
   if (directionId !== 0 && directionId !== 1) throw new HttpsError('invalid-argument', 'directionId must be 0 or 1');
+  // The daily refresh's file for this route: a cold instance doesn't wait on the agency's timetable.
+  const saved = await readRouteShape(agencyId, requiredString(data.routeId, 'routeId', 100), directionId);
+  if (saved) return { ...saved, stops: withStopEntrances(agencyId, saved.stops) };
+  await prepareAgencyStaticData(agencyId);
+  const routeId = requiredRouteId(agencyId, data.routeId);
 
   const geometry = await getRouteGeometryDiscovery(agencyId, routeId, directionId);
   if (!geometry) throw new HttpsError('not-found', `No scheduled trips found for ${agencyId} route "${routeId}" direction ${directionId}`);
@@ -772,11 +788,15 @@ type DescribeTransitRouteRequest = { agencyId?: unknown; routeId?: unknown; lat?
 export const describeTransitRoute = onCall<DescribeTransitRouteRequest>(protectedCallableOptions, async (request) => {
   await enforceCallableSecurity(request, 'describeTransitRoute', RATE_LIMITS.describeTransitRoute);
   // Search warms one as it opens, so a tapped line opens without a cold start.
-  if (request.data?.warmup === true) return warmTransitInstance({ stopIndexes: false });
+  if (request.data?.warmup === true) return warmNearbySearch();
   const agencyId = requiredAgencyId(request.data?.agencyId);
+  const { lat, lon } = requiredCoordinates(request.data?.lat, request.data?.lon);
+  // From the nearby index where it's current: the same answer, without loading the timetable.
+  const indexed = await (await nearbySearchSource()).load(agencyId).then((data) => data?.route(requiredString(request.data?.routeId, 'routeId', 100)), () => null);
+  const fromIndex = indexed ? describeRouteAt(agencyId, indexed, lat, lon) : null;
+  if (fromIndex) return { route: fromIndex };
   await prepareAgencyStaticData(agencyId);
   const routeId = requiredRouteId(agencyId, request.data?.routeId);
-  const { lat, lon } = requiredCoordinates(request.data?.lat, request.data?.lon);
   const route = await describeRoute(agencyId, routeId, lat, lon);
   if (!route) throw new HttpsError('not-found', `No usable stops for ${agencyId} route "${routeId}"`);
   return { route };
@@ -890,7 +910,7 @@ async function endpointLocation(endpoint: TripEndpoint): Promise<LatLng> {
 }
 
 /** Trips answered at most: the planner's own, plus walking the whole way. */
-const MAX_TRIP_RESULTS = 7;
+const MAX_TRIP_RESULTS = 14;
 
 /** Unit-test dependency injection only: plan with this instead of Pathly's planner. */
 let transitPlanner = planTransitTrip;

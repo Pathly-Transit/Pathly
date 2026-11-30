@@ -106,6 +106,17 @@ describe('rideGuideItinerary', () => {
       [3, 'Harbor', new Date(NOW + 26 * 60_000).toISOString()],
     ]);
   });
+
+  it('times each departure by its own ride where known, and the rest from the line', () => {
+    const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
+    const departures: RideGuideRequest['departures'] = [{ minutes: 6, live: true, stopMinutes: { b: 2, c: 5, d: 9 } }, { minutes: 26, live: false, stopMinutes: { b: 8, d: 33 } }, { minutes: 46, live: false }];
+    const leg = ride(rideGuideItinerary(request({ departures }), 3));
+    expect(leg.to.time).toBe(at(15));
+    expect(leg.stops!.map(({ time }) => time)).toEqual([at(8), at(11)]);
+    // Oak Rd isn't known for the second: 5 minutes after Elm Ave, as usual.
+    expect(leg.departures!.map(({ arrives, stopTimes }) => [arrives, stopTimes])).toEqual([[at(15), [at(8), at(11)]], [at(59), [at(34), at(39)]], [at(66), [at(50), at(55)]]]);
+    expect(rideStopTimes(request({ departures }), at(26)).map(({ arrives }) => arrives)).toEqual([at(34), at(39), at(59)]);
+  });
 });
 
 describe('RideGuideView', () => {

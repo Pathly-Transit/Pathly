@@ -1,4 +1,4 @@
-import { render } from '@testing-library/react-native';
+import { render, within } from '@testing-library/react-native';
 import { StyleSheet } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
@@ -133,12 +133,14 @@ describe('the card the rider is on', () => {
         </AppSettingsProvider>
       </SafeAreaProvider>,
     );
-    const border = (screen: ReturnType<typeof view>, id: string) => StyleSheet.flatten(screen.getByTestId(id).props.style).borderWidth;
+    const border = (screen: ReturnType<typeof view>, id: string) => within(screen.getByTestId(id)).queryByTestId('current-card-border');
     const walking = view('walking', 0);
-    expect(border(walking, 'search-trip-walk-0')).toBeGreaterThan(border(walking, 'search-trip-step-0'));
+    expect(StyleSheet.flatten(border(walking, 'search-trip-walk-0')!.props.style).borderWidth).toBeGreaterThan(1);
+    expect(border(walking, 'search-trip-step-0')).toBeNull();
     walking.unmount();
     const riding = view('riding', 1);
-    expect(border(riding, 'search-trip-step-0')).toBeGreaterThan(border(riding, 'search-trip-walk-0'));
+    expect(border(riding, 'search-trip-step-0')).toBeTruthy();
+    expect(border(riding, 'search-trip-walk-0')).toBeNull();
   });
 
   it('a trip that is all walking costs nothing', () => {

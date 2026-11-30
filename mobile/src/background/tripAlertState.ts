@@ -5,6 +5,7 @@ import {
 import { tripNotificationContent } from '../data/tripAnnouncements';
 import type { TripLegObservation, TripLiveResponse } from '../data/tripLiveTypes';
 import { parseTripRunRef, tripRunRefKey } from '../data/tripRunRef';
+import { isTrack } from '../data/tripTiming';
 
 export const BACKGROUND_TRIP_MAX_AGE_MS = 24 * 60 * 60_000;
 const MAX_CHECKPOINTS = 2000;
@@ -211,6 +212,8 @@ export function parseBackgroundLiveStatus(value: unknown, now = Date.now()): Tri
       ...(typeof leg.arrivalDelaySeconds === 'number' && Number.isFinite(leg.arrivalDelaySeconds) ? { arrivalDelaySeconds: leg.arrivalDelaySeconds } : {}),
       ...(leg.departureNoData !== undefined ? { departureNoData: leg.departureNoData } : {}),
       ...(leg.arrivalNoData !== undefined ? { arrivalNoData: leg.arrivalNoData } : {}),
+      ...(isTrack(leg.boardTrack) ? { boardTrack: leg.boardTrack } : {}),
+      ...(isTrack(leg.alightTrack) ? { alightTrack: leg.alightTrack } : {}),
       ...(leg.boardSkipped !== undefined ? { boardSkipped: leg.boardSkipped } : {}),
       ...(leg.alightSkipped !== undefined ? { alightSkipped: leg.alightSkipped } : {}),
       ...(leg.departureInferred !== undefined ? { departureInferred: leg.departureInferred } : {}),

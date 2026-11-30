@@ -1,6 +1,6 @@
 import { distanceMeters } from './enrouteNavigation';
 import type { RouteNotice } from './routeNotices';
-import type { RoutePrediction, ServiceAlert } from './transit';
+import { rideMinutes, type RoutePrediction, type ServiceAlert } from './transit';
 import type { Itinerary, LatLng, TransitStep, TripMode, TripStep } from './tripPlanning';
 import { auth, callable } from '../lib/firebase';
 import type { ResolveRideGuideRunRequest, ResolveRideGuideRunResponse } from './tripLiveTypes';
@@ -54,6 +54,9 @@ export type RideGuideRequest = {
 const MINUTE_MS = 60_000;
 const toLatLng = (point: { lat: number; lon: number }): LatLng => ({ lat: point.lat, lng: point.lon });
 const iso = (ms: number) => new Date(ms).toISOString();
+
+const departureMs = (prediction: RoutePrediction, capturedAt: number) => (prediction.departureTime && Number.isFinite(Date.parse(prediction.departureTime))
+  ? Date.parse(prediction.departureTime) : capturedAt + Math.max(0, prediction.minutes) * MINUTE_MS);
 
 function pathLength(path: readonly LatLng[]): number {
   let total = 0;
@@ -121,9 +124,9 @@ export function rideGuideItinerary(request: RideGuideRequest, alightIndex: numbe
   const picked = departures[request.selectedDeparture] ?? departures[0];
   if (!board || !alight || lastIndex < 1 || !picked) return null;
 
-  const rideMs = Math.max(0, alight.offsetMinutes - board.offsetMinutes) * MINUTE_MS;
-  const departsAt = (prediction: RoutePrediction) => prediction.departureTime && Number.isFinite(Date.parse(prediction.departureTime))
-    ? Date.parse(prediction.departureTime) : capturedAt + Math.max(0, prediction.minutes) * MINUTE_MS;
+  // Each departure's own times: a ride takes longer at noon than at midnight.
+  const minutesOf = (prediction: RoutePrediction) => rideMinutes(stops, prediction.stopMinutes);
+  const departsAt = (prediction: RoutePrediction) => departureMs(prediction, capturedAt);
   const seedFor = (prediction: RoutePrediction) => (!prediction.stopId || prediction.stopId === board.stopId) ? parseRideRunSeed({
     version: 1, agencyId: request.agencyId, routeId: request.routeIdAtAgency,
     tripId: prediction.tripId, serviceDate: prediction.serviceDate, startTime: prediction.startTime,
@@ -131,7 +134,8 @@ export function rideGuideItinerary(request: RideGuideRequest, alightIndex: numbe
     boardStopSequence: prediction.stopSequence,
   }) : null;
   const runSeed = seedFor(picked);
-  const stopTime = (start: number, stop: RideGuideStop) => iso(start + Math.max(0, stop.offsetMinutes - board.offsetMinutes) * MINUTE_MS);
+  const pickedMinutes = minutesOf(picked);
+  const rideMs = pickedMinutes[lastIndex]! * MINUTE_MS;
   const between = stops.slice(1, lastIndex);
   const start = departsAt(picked);
 
@@ -147,11 +151,12 @@ export function rideGuideItinerary(request: RideGuideRequest, alightIndex: numbe
     durationSeconds: rideMs / 1000,
     ...(runSeed ? { runSeed } : {}),
     path: ridePath(stops.slice(0, lastIndex + 1), request.path),
-    stops: between.map((stop) => ({ name: stop.name, location: toLatLng(stop), time: stopTime(start, stop) })),
+    stops: between.map((stop, index) => ({ name: stop.name, location: toLatLng(stop), time: iso(start + pickedMinutes[index + 1]! * MINUTE_MS) })),
     departures: departures.map((prediction) => {
       const leaves = departsAt(prediction);
       const seed = seedFor(prediction);
-      return { departs: iso(leaves), arrives: iso(leaves + rideMs), stopTimes: between.map((stop) => stopTime(leaves, stop)), ...(seed ? { runSeed: seed } : {}) };
+      const minutes = minutesOf(prediction);
+      return { departs: iso(leaves), arrives: iso(leaves + minutes[lastIndex]! * MINUTE_MS), stopTimes: between.map((_stop, index) => iso(leaves + minutes[index + 1]! * MINUTE_MS)), ...(seed ? { runSeed: seed } : {}) };
     }),
     ...(request.agencyId && request.routeIdAtAgency && board.stopId ? {
       liveRoute: {
@@ -271,9 +276,13 @@ export function rideStopTimes(request: RideGuideRequest, departsIso: string): { 
   const board = request.stops[0];
   if (!board) return [];
   const start = Date.parse(departsIso);
+  // The departure leaving then, or the nearest (a live one's time moves).
+  const off = (prediction: RoutePrediction) => Math.abs(departureMs(prediction, request.capturedAt) - start);
+  const departure = request.departures.reduce<RoutePrediction | undefined>((best, prediction) => (!best || off(prediction) < off(best) ? prediction : best), undefined);
+  const minutes = rideMinutes(request.stops, departure?.stopMinutes);
   return request.stops.slice(1).map((stop, offset) => ({
     stop,
     index: offset + 1,
-    arrives: iso(start + Math.max(0, stop.offsetMinutes - board.offsetMinutes) * MINUTE_MS),
+    arrives: iso(start + minutes[offset + 1]! * MINUTE_MS),
   }));
 }

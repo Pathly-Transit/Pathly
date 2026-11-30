@@ -16,7 +16,7 @@ import type { BeanMood } from '../avatars/beanAvatar';
 import { warmTripSearch } from '../data/backendWarmup';
 import { searchLineIndex, useLineIndex, type IndexedLine } from '../data/lineIndex';
 import { onePathLinePerColor } from '../data/pathLines';
-import { searchTransitRoutes, warmLineSearch } from '../data/nearbyTransit';
+import { searchTransitRoutes } from '../data/nearbyTransit';
 import { addressAfterName, fetchPlaceDetails, formatDistanceAway, placeDistanceMeters, type PlaceKind, type SearchPlace } from '../data/placesSearch';
 import { locationToPlace, recordSearch, removeSearch, subscribeToSearches, type SavedLocation } from '../data/userData';
 import { SERVICE_AREA_FALLBACK } from '../data/serviceArea';
@@ -50,9 +50,6 @@ function useLineSearch(query: string, near: { latitude: number; longitude: numbe
   const trimmed = query.trim();
   const searchable = enabled && trimmed.length > 0 && trimmed.length <= MAX_LINE_QUERY_LENGTH;
   const { latitude, longitude } = near ?? SERVICE_AREA_FALLBACK;
-  useEffect(() => {
-    if (enabled) warmLineSearch();
-  }, [enabled]);
   const local = useMemo(() => (index && searchable ? searchLineIndex(index, trimmed) : null), [index, searchable, trimmed]);
   useEffect(() => {
     if (!searchable || index) return undefined;
@@ -146,7 +143,7 @@ export type SearchViewProps = {
   /** When set, the Favorites row ends with Add. */
   onAddSavedPlace?: () => void;
   /** When set, matching transit lines ("1", "B46") are offered above places and open the whole line. */
-  onSelectLine?: (line: IndexedLine) => Promise<void>;
+  onSelectLine?: (line: IndexedLine) => void;
   /** When set, "Choose on map" leads the empty search, for dropping a pin anywhere. */
   onChooseOnMap?: () => void;
   placeholder?: string;
@@ -239,7 +236,7 @@ function SearchResultRow({ near, onPress, onRemove, place, recent = false, resol
 }
 
 /** A transit line result: its badge, its name, and whose it is. */
-function LineResultRow({ line, loading, onPress }: { line: IndexedLine; loading: boolean; onPress: () => void }) {
+function LineResultRow({ line, onPress }: { line: IndexedLine; onPress: () => void }) {
   const styles = useThemedStyles(createStyles);
   const label = badgeLabel({ agency: line.agencyDisplayName, shortName: line.shortName });
   return (
@@ -258,7 +255,6 @@ function LineResultRow({ line, loading, onPress }: { line: IndexedLine; loading:
         <Text numberOfLines={1} style={styles.resultTitle}>{line.routeName || label}</Text>
         <Text numberOfLines={1} style={styles.resultSubtitle}>{line.agencyDisplayName}</Text>
       </View>
-      {loading ? <ActivityIndicator size="small" testID={`search-line-loading-${line.agencyId}-${line.routeId}`} /> : null}
     </PressableScale>
   );
 }
@@ -303,7 +299,6 @@ export function SearchView({ initialQuery = '', near, onAddSavedPlace, onCancel,
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [selectionFailed, setSelectionFailed] = useState(false);
   // The line being opened (its stops are looked up first), as `agencyId:routeId`.
-  const [openingLine, setOpeningLine] = useState<string | null>(null);
   // The query Enter was pressed on while its results were still loading.
   const submittedQuery = useRef<string | null>(null);
   const { user } = useAuth();
@@ -398,12 +393,8 @@ export function SearchView({ initialQuery = '', near, onAddSavedPlace, onCancel,
   };
 
   const openLine = (line: IndexedLine) => {
-    const key = `${line.agencyId}:${line.routeId}`;
-    if (openingLine) return;
-    setOpeningLine(key);
     endSession();
-    // Its stops nearest the rider are looked up as it opens; a failure leaves search as it was.
-    void onSelectLine?.(line).catch(() => undefined).finally(() => setOpeningLine(null));
+    onSelectLine?.(line);
   };
 
   // Enter picks the top result, as in Google Maps: whatever is listed first (a line, a saved or
@@ -421,7 +412,7 @@ export function SearchView({ initialQuery = '', near, onAddSavedPlace, onCancel,
   };
 
   const submit = () => {
-    if (!query.trim() || resolvingId || openingLine) return;
+    if (!query.trim() || resolvingId) return;
     const pick = pickTop();
     if (pick) pick();
     // Still searching: pick the top result as soon as it comes.
@@ -598,7 +589,7 @@ export function SearchView({ initialQuery = '', near, onAddSavedPlace, onCancel,
                   {(linesExpanded ? lines : lines.slice(0, VISIBLE_LINES)).map((line) => {
                     const key = `${line.agencyId}:${line.routeId}`;
                     return (
-                      <LineResultRow key={key} line={line} loading={openingLine === key} onPress={() => openLine(line)} />
+                      <LineResultRow key={key} line={line} onPress={() => openLine(line)} />
                     );
                   })}
                   {lines.length > VISIBLE_LINES ? (

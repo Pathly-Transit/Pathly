@@ -49,7 +49,23 @@ export type SearchOptions = {
   horizonSeconds: number;
   /** Request-owned walking policy and physical observations, shared across search passes. */
   transfers?: TransferResolver['resolve'];
+  /**
+   * Every line worth ending on (backward: starting on), not only the fastest: the best journey for
+   * each number of rides and each last (first) line, within the horizon.
+   */
+  everyLine?: boolean;
+  /**
+   * Stops that can't be part of a journey within the horizon, from a search the other way
+   * (latestAt, earliestAt): forward, the latest useful time at each stop; backward, the earliest.
+   */
+  bounds?: Int32Array;
 };
+
+/** Connections held for a late train need no change time, which a search the other way doesn't know. */
+const BOUND_SLACK_SECONDS = 5 * 60;
+
+/** A ride reaching the destination (backward: leaving the origin), for everyLine. */
+type LineEnd = { round: number; time: number; pattern: number; trip: number; day: number; boardPosition: number; alightPosition: number; otherStop: number; stop: number; via: number };
 
 /** One round's labels per stop, plus how each was reached. */
 class RoundLabels {
@@ -96,6 +112,8 @@ export class TransitRouter {
   private readonly queuePosition: Int32Array;
   private readonly patternAllowed: Uint8Array;
   private readonly egressSeconds: Int32Array;
+  /** Whether each stop's label is settled against the best journey so far (off while finding bounds). */
+  private prune = true;
   private active: Uint8Array[] = [];
   private options!: SearchOptions;
   private readonly defaultTransfers: TransferResolver['resolve'];
@@ -189,14 +207,40 @@ export class TransitRouter {
   }
 
   /**
+   * The latest time at each stop from which the destination can still be reached by `arrives`,
+   * leaving at `departs` or after: the bounds of a forward search.
+   */
+  latestAt(departs: number, arrives: number, access: readonly StopTime[], egress: readonly StopTime[], options: SearchOptions, active: Uint8Array[]): Int32Array {
+    this.prune = false;
+    try {
+      this.backward(arrives, access, egress, { ...options, horizonSeconds: arrives - departs }, active);
+    } finally {
+      this.prune = true;
+    }
+    return this.best.slice();
+  }
+
+  /** The earliest time at each stop leaving at `departs`, arriving by `arrives`: the bounds of a backward search. */
+  earliestAt(departs: number, arrives: number, access: readonly StopTime[], egress: readonly StopTime[], options: SearchOptions, active: Uint8Array[]): Int32Array {
+    this.prune = false;
+    try {
+      this.forward(departs, access, egress, { ...options, horizonSeconds: arrives - departs }, active);
+    } finally {
+      this.prune = true;
+    }
+    return this.best.slice();
+  }
+
+  /**
    * Earliest arrivals leaving at `departs`: the fastest journey for each number of rides, each
-   * faster than any with fewer rides.
+   * faster than any with fewer rides (and, with everyLine, the rest within the horizon).
    */
   forward(departs: number, access: readonly StopTime[], egress: readonly StopTime[], options: SearchOptions, active: Uint8Array[]): Journey[] {
     this.prepare(options, active);
     const { network, best, marked, rideMarked, queuePosition, patternAllowed, egressSeconds } = this;
-    const { maxRounds } = options;
+    const { maxRounds, bounds, everyLine } = options;
     const horizon = departs + options.horizonSeconds;
+    const ends = new Map<string, LineEnd>();
     this.resetRounds(INF);
     for (const { stop, seconds } of egress) egressSeconds[stop] = egressSeconds[stop]! < 0 ? seconds : Math.min(egressSeconds[stop]!, seconds);
 
@@ -214,6 +258,7 @@ export class TransitRouter {
     for (const { stop, seconds } of access) {
       if (stop === options.incomingRide?.stop) continue;
       const time = departs + seconds;
+      if (bounds && time > bounds[stop]! + BOUND_SLACK_SECONDS) continue;
       if (time < start.byWalk[stop]!) {
         start.byWalk[stop] = time;
         start.walkOther[stop] = -1;
@@ -270,7 +315,15 @@ export class TransitRouter {
           const flags = patternFlags[base + position]!;
           if (trip >= 0 && (flags & NO_DROP_OFF) === 0) {
             const arrives = startTime + profileArr[profile + position]! + offset;
-            if (arrives < best[stop]! && arrives < target && arrives <= horizon) {
+            if (everyLine && egressSeconds[stop]! >= 0 && arrives + egressSeconds[stop]! <= horizon) {
+              const time = arrives + egressSeconds[stop]!;
+              const key = `${round}:${network.patternRoute[pattern]!}`;
+              const known = ends.get(key);
+              if (!known || time < known.time) ends.set(key, { round, time, pattern, trip, day, boardPosition, alightPosition: position, otherStop: boardStop, stop, via });
+            }
+            if (bounds && arrives > bounds[stop]! + BOUND_SLACK_SECONDS) {
+              // Too late to be of use from here.
+            } else if (arrives < best[stop]! && arrives < target && arrives <= horizon) {
               current.byRide[stop] = arrives;
               best[stop] = arrives;
               current.pattern[stop] = pattern;
@@ -336,6 +389,7 @@ export class TransitRouter {
         const arrived = current.byRide[stop]!;
         for (const { stop: to, seconds } of (options.transfers ?? this.defaultTransfers)(stop, 'forward')) {
           const time = arrived + seconds;
+          if (bounds && time > bounds[to]! + BOUND_SLACK_SECONDS) continue;
           if (time < best[to]! && time < target && time < current.byWalk[to]!) {
             current.byWalk[to] = time;
             current.walkOther[to] = stop;
@@ -357,7 +411,7 @@ export class TransitRouter {
         if (arrives < reached.arrives) reached = { arrives, stop };
       }
       destination.push(reached);
-      if (reached.arrives < target) target = reached.arrives;
+      if (this.prune && !everyLine && reached.arrives < target) target = reached.arrives;
     }
     for (const stop of markedList) marked[stop] = 0;
     for (const { stop } of egress) egressSeconds[stop] = -1;
@@ -369,16 +423,24 @@ export class TransitRouter {
       fastest = reached.arrives;
       journeys.push(this.forwardJourney(round, reached.stop, egress));
     });
+    for (const end of ends.values()) journeys.push(this.forwardJourney(end.round, end.stop, egress, end));
     return journeys;
   }
 
-  private forwardJourney(round: number, stop: number, egress: readonly StopTime[]): Journey {
+  private forwardJourney(round: number, stop: number, egress: readonly StopTime[], end?: LineEnd): Journey {
     const legs: (RideLeg | WalkLeg)[] = [];
     const egressSeconds = Math.min(...egress.filter((entry) => entry.stop === stop).map((entry) => entry.seconds));
     legs.push({ kind: 'walk', from: stop, to: null, seconds: egressSeconds });
     let current = stop;
     let usingWalk = false;
-    for (let k = round; k >= 1; ) {
+    let remaining = round;
+    if (end) {
+      legs.push(this.rideOf(end, end.otherStop, stop));
+      usingWalk = end.via === 1;
+      current = end.otherStop;
+      remaining -= 1;
+    }
+    for (let k = remaining; k >= 1; ) {
       const labels = this.rounds[k]!;
       if (usingWalk) {
         const other = labels.walkOther[current]!;
@@ -416,6 +478,15 @@ export class TransitRouter {
     return finishJourney(legs);
   }
 
+  private rideOf({ pattern, trip, day, boardPosition, alightPosition }: LineEnd, boardStop: number, alightStop: number): RideLeg {
+    const offset = this.options.days[day]!.offset;
+    return {
+      kind: 'ride', pattern, trip, day, boardPosition, alightPosition, boardStop, alightStop,
+      departs: this.network.departure(trip, boardPosition) + offset,
+      arrives: this.network.arrival(trip, alightPosition) + offset,
+    };
+  }
+
   /**
    * Latest departures arriving by `arrives`: for each number of rides, the journey leaving
    * latest, each leaving later than any with fewer rides.
@@ -423,8 +494,9 @@ export class TransitRouter {
   backward(arrives: number, access: readonly StopTime[], egress: readonly StopTime[], options: SearchOptions, active: Uint8Array[]): Journey[] {
     this.prepare(options, active);
     const { network, best, marked, rideMarked, queuePosition, patternAllowed, egressSeconds } = this;
-    const { maxRounds } = options;
+    const { maxRounds, bounds, everyLine } = options;
     const horizon = arrives - options.horizonSeconds;
+    const ends = new Map<string, LineEnd>();
     this.resetRounds(NEG_INF);
     // egressSeconds here holds each stop's walk from the origin (the access walks).
     for (const { stop, seconds } of access) egressSeconds[stop] = egressSeconds[stop]! < 0 ? seconds : Math.min(egressSeconds[stop]!, seconds);
@@ -433,6 +505,7 @@ export class TransitRouter {
     const start = this.rounds[0]!;
     for (const { stop, seconds } of egress) {
       const time = arrives - seconds;
+      if (bounds && time < bounds[stop]! - BOUND_SLACK_SECONDS) continue;
       if (time > start.byWalk[stop]!) {
         start.byWalk[stop] = time;
         start.walkOther[stop] = -1;
@@ -488,7 +561,15 @@ export class TransitRouter {
           const flags = patternFlags[base + position]!;
           if (trip >= 0 && (flags & NO_PICKUP) === 0) {
             const departs = startTime + profileDep[profile + position]! + offset;
-            if (departs > best[stop]! && departs > target && departs >= horizon) {
+            if (everyLine && egressSeconds[stop]! >= 0 && departs - egressSeconds[stop]! >= horizon) {
+              const time = departs - egressSeconds[stop]!;
+              const key = `${round}:${network.patternRoute[pattern]!}`;
+              const known = ends.get(key);
+              if (!known || time > known.time) ends.set(key, { round, time, pattern, trip, day, boardPosition: position, alightPosition, otherStop: alightStop, stop, via });
+            }
+            if (bounds && departs < bounds[stop]! - BOUND_SLACK_SECONDS) {
+              // Too early to be reached.
+            } else if (departs > best[stop]! && departs > target && departs >= horizon) {
               current.byRide[stop] = departs;
               best[stop] = departs;
               current.pattern[stop] = pattern;
@@ -535,6 +616,7 @@ export class TransitRouter {
         const leaves = current.byRide[stop]!;
         for (const { stop: to, seconds } of (options.transfers ?? this.defaultTransfers)(stop, 'backward')) {
           const time = leaves - seconds;
+          if (bounds && time < bounds[to]! - BOUND_SLACK_SECONDS) continue;
           if (time > best[to]! && time > target && time > current.byWalk[to]!) {
             current.byWalk[to] = time;
             current.walkOther[to] = stop;
@@ -556,7 +638,7 @@ export class TransitRouter {
         if (departs > reached.departs) reached = { departs, stop };
       }
       origin.push(reached);
-      if (reached.departs > target) target = reached.departs;
+      if (this.prune && !everyLine && reached.departs > target) target = reached.departs;
     }
     for (const stop of markedList) marked[stop] = 0;
     for (const { stop } of access) egressSeconds[stop] = -1;
@@ -568,16 +650,24 @@ export class TransitRouter {
       latest = reached.departs;
       journeys.push(this.backwardJourney(round, reached.stop, access));
     });
+    for (const end of ends.values()) journeys.push(this.backwardJourney(end.round, end.stop, access, end));
     return journeys;
   }
 
-  private backwardJourney(round: number, stop: number, access: readonly StopTime[]): Journey {
+  private backwardJourney(round: number, stop: number, access: readonly StopTime[], end?: LineEnd): Journey {
     const legs: (RideLeg | WalkLeg)[] = [];
     const accessSeconds = Math.min(...access.filter((entry) => entry.stop === stop).map((entry) => entry.seconds));
     legs.push({ kind: 'walk', from: null, to: stop, seconds: accessSeconds });
     let current = stop;
     let usingWalk = false;
-    for (let k = round; k >= 1; ) {
+    let remaining = round;
+    if (end) {
+      legs.push(this.rideOf(end, stop, end.otherStop));
+      usingWalk = end.via === 1;
+      current = end.otherStop;
+      remaining -= 1;
+    }
+    for (let k = remaining; k >= 1; ) {
       const labels = this.rounds[k]!;
       if (usingWalk) {
         const other = labels.walkOther[current]!;

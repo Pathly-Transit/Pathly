@@ -164,6 +164,12 @@ function entranceRow(entrance: StationEntrance, use: 'enter' | 'exit', step: Tra
   return { text: entranceName(entrance), point, minutes: Math.max(1, Math.round(seconds / 60)) };
 }
 
+/** Where a train is boarded or got off, from its railroad's live track: the LIRR's small stations name platforms, the rest tracks. */
+function trackRow(track: string, use: 'enter' | 'exit', step: TransitStep): TripDetailEntrance {
+  const kind = /^[A-Za-z]$/.test(track) ? 'Platform' : 'Track';
+  return { title: use === 'enter' ? 'Best Entrance' : `Arrival ${kind}`, text: `${kind} ${track.toUpperCase()}`, point: use === 'enter' ? step.from.location : step.to.location };
+}
+
 function departureRow(option: LegDepartureOption): TripDetailDeparture {
   return { key: departureChoiceKey(option), time: formatTripClock(option.departs), arriveTime: formatTripClock(option.arrives), selected: option.selected, reachable: option.reachable };
 }
@@ -214,8 +220,8 @@ export function toTripDetailModel(itinerary: Itinerary, origin: string, destinat
       ...(notes.length > 0 ? { notes } : {}),
       ...(step.live?.status === 'tracked' ? { live: true } : {}),
       ...(step.alerts && step.alerts.length > 0 ? { alerts: step.alerts } : {}),
-      ...(enter ? { enter: entranceRow(enter, 'enter', step) } : {}),
-      ...(exit ? { exit: entranceRow(exit, 'exit', step) } : {}),
+      ...(enter ? { enter: entranceRow(enter, 'enter', step) } : step.boardTrack ? { enter: trackRow(step.boardTrack, 'enter', step) } : {}),
+      ...(exit ? { exit: entranceRow(exit, 'exit', step) } : step.alightTrack ? { exit: trackRow(step.alightTrack, 'exit', step) } : {}),
     });
     pendingWalk = null;
     previous = step;

@@ -220,3 +220,10 @@ describe('changing departures under way', () => {
     expect(transit(changed).map(({ from }) => from.time)).toEqual([at(20), at(35)]);
   });
 });
+
+it('a changed departure drops the old train\'s tracks', () => {
+  const tracked = { ...trip, steps: trip.steps.map((step) => (step.kind === 'transit' ? { ...step, boardTrack: 'A', alightTrack: '19' } : step)) };
+  const changed = transit(retimeItinerary(tracked, new Map([[0, at(20)]]), Date.parse(at(0))));
+  expect(changed[0]!.boardTrack).toBeUndefined();
+  expect(changed[0]!.alightTrack).toBeUndefined();
+});

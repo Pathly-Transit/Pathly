@@ -57,6 +57,9 @@ export type TransitStep = {
   alightEntrances?: StationEntrance[];
   /** What the agency's live feed says about this leg's trip (backend tripLive.ts). */
   live?: LegLive;
+  /** The railroads' track at each end ("A", "19"), once their live feed has it. */
+  boardTrack?: string;
+  alightTrack?: string;
   /** The connection into this leg from the previous one, when it's tight or already missed. */
   connection?: LegConnection;
   /** The line's service alerts in effect now or starting soon (backend tripLive.ts); absent when there are none. */

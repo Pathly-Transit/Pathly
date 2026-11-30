@@ -1,6 +1,6 @@
 import type { transit_realtime } from 'gtfs-realtime-bindings';
 
-import { predictionFreshness, sourceFreshness, timestampMilliseconds, type RealtimeFeed } from './gtfsRealtime';
+import { predictionFreshness, sourceFreshness, timestampMilliseconds, trackOf, type RealtimeFeed } from './gtfsRealtime';
 import type { ResolvedTripRun, TripLegObservation, TripLiveReason, TripRunRef } from './tripLiveTypes';
 
 type Update = transit_realtime.TripUpdate;
@@ -169,8 +169,12 @@ export function observeSelectedRun(feeds: readonly RealtimeFeed[], run: Resolved
   const departs = departure.time;
   const arrives = arrival.time;
   if (!departs && !arrives && !departureNoData && !arrivalNoData) return { ...base, status: 'unavailable', reason: freshness.state === 'stale' ? 'stale' : 'no-prediction' };
+  const boardTrack = board.stop && trackOf(board.stop);
+  const alightTrack = alight.stop && trackOf(alight.stop);
   return {
     ...base,
+    ...(boardTrack ? { boardTrack } : {}),
+    ...(alightTrack ? { alightTrack } : {}),
     status: departs || arrives ? 'predicted' : 'no-data',
     ...(departs ? { departs, departureDelaySeconds: Math.round((Date.parse(departs) - Date.parse(run.departs)) / 1000) } : {}),
     ...(arrives ? { arrives, arrivalDelaySeconds: Math.round((Date.parse(arrives) - Date.parse(run.arrives)) / 1000) } : {}),

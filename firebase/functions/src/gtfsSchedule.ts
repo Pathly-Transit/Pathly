@@ -28,8 +28,15 @@ export type DirectionPrediction = {
   stopSequence?: number;
   directionId?: number;
   departureTime?: string;
+  /** Which of the response's `rideTimes` this departure runs to. */
+  rideTimes?: number;
 };
 export type StopPredictions = {
+  /**
+   * Minutes from a departure's own stop to each one after it, by stop id as the route's stop list
+   * has them. Departures running alike share one.
+   */
+  rideTimes?: Record<string, number>[];
   towardDirection1: readonly DirectionPrediction[];
   towardDirection0: readonly DirectionPrediction[];
 };
@@ -44,6 +51,9 @@ type LiveEntry = Entry & { stopId: string; atMs: number };
 
 /** Beyond this, a live time and a timetable time are taken to belong to different runs of the trip. */
 const MAX_PLAUSIBLE_DELAY_MINUTES = 180;
+
+/** A live departure the timetable doesn't name takes the times of the nearest scheduled one, within this. */
+const NEAREST_RUN_MS = 45 * 60_000;
 
 const feedDelayMinutes = (delaySeconds: number | null) => (delaySeconds == null ? null : Math.round(delaySeconds / 60));
 
@@ -192,8 +202,57 @@ export async function getStopPredictions(
     return merged.slice(0, limit);
   };
 
-  return {
-    towardDirection1: merge(direction1Live, direction1Static),
-    towardDirection0: merge(direction0Live, direction0Static),
+  const listedStopId = (stopId: string) => (config.directionalStops ? stopsById.get(stopId)?.parentStation || stopId : stopId);
+  /** The timetable run a departure is, or (live ids that aren't the timetable's) the one nearest its time. */
+  const scheduledRunOf = (prediction: DirectionPrediction): { tripId: string; stopSequence: number } | undefined => {
+    const here = byStop.get(prediction.stopId ?? '') ?? [];
+    const own = here.find((stopTime) => stopTime.tripId === prediction.tripId && (prediction.stopSequence === undefined || prediction.live || stopTime.stopSequence === prediction.stopSequence));
+    if (own) return own;
+    const atMs = Date.parse(prediction.departureTime ?? '');
+    let best: { stopTime: (typeof here)[number]; off: number } | undefined;
+    for (const stopTime of here) {
+      const trip = tripsById.get(stopTime.tripId);
+      if (!trip || trip.routeId !== routeId || (!config.directionalStops && trip.directionId !== prediction.directionId) || endsTripHere(stopTime)) continue;
+      for (const day of serviceDays) {
+        if (!isServiceRunningOn(agencyId, trip.serviceId, day.dateKey, day.dayOfWeek)) continue;
+        const off = Math.abs(day.startMs + gtfsTimeToSeconds(stopTime.departureTime || stopTime.arrivalTime) * 1000 - atMs);
+        if (off <= NEAREST_RUN_MS && (!best || off < best.off)) best = { stopTime, off };
+      }
+    }
+    return best?.stopTime;
   };
+  const rideTimes: Record<string, number>[] = [];
+  const rideTimesIndex = new Map<string, number>();
+  const withRideTimes = (prediction: DirectionPrediction): DirectionPrediction => {
+    const run = scheduledRunOf(prediction);
+    const rows = run ? [...(byTrip.get(run.tripId) ?? [])].sort((a, b) => a.stopSequence - b.stopSequence).filter((row) => row.stopSequence >= run.stopSequence) : [];
+    if (rows.length < 2) return prediction;
+    const start = gtfsTimeToSeconds(rows[0]!.departureTime || rows[0]!.arrivalTime);
+    const atMs = Date.parse(prediction.departureTime ?? '');
+    const predicted = new Map((prediction.live ? trips.find((trip) => trip.tripId === prediction.tripId)?.stops ?? [] : [])
+      .flatMap((stop) => (stop.scheduledTime ? [[stop.stopId, (Date.parse(stop.scheduledTime) - atMs) / 1000] as const] : [])));
+    const times: Record<string, number> = {};
+    let last = 0;
+    // How far the live times have drifted from the timetable, for the stops beyond them.
+    let drift = 0;
+    for (const row of rows.slice(1)) {
+      const scheduled = gtfsTimeToSeconds(row.arrivalTime || row.departureTime) - start;
+      const live = predicted.get(row.stopId);
+      if (live !== undefined && live >= last) drift = live - scheduled;
+      last = Math.max(last, scheduled + drift);
+      const stopId = listedStopId(row.stopId);
+      if (!(stopId in times)) times[stopId] = Math.round(last / 60);
+    }
+    const key = JSON.stringify(times);
+    const index = rideTimesIndex.get(key) ?? rideTimes.push(times) - 1;
+    rideTimesIndex.set(key, index);
+    return { ...prediction, rideTimes: index };
+  };
+
+  const towardDirection1 = merge(direction1Live, direction1Static);
+  const towardDirection0 = merge(direction0Live, direction0Static);
+  // The full departures list shows times at one stop only.
+  if (limit > PREDICTIONS_PER_DIRECTION) return { towardDirection1, towardDirection0 };
+  const timed = { towardDirection1: towardDirection1.map(withRideTimes), towardDirection0: towardDirection0.map(withRideTimes) };
+  return { ...timed, ...(rideTimes.length > 0 ? { rideTimes } : {}) };
 }

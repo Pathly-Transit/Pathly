@@ -128,6 +128,24 @@ describe('a trip leg\'s way in and out', () => {
     expect(onFocusStop).toHaveBeenCalledWith(expect.objectContaining({ point: { lat: alightNorth.lat, lng: alightNorth.lon } }));
   });
 
+  it('says which platform a train boards at and which track it arrives on, once known', () => {
+    const train = ride(board, alight, 10, { mode: 'rail', service: 'express', boardTrack: 'A', alightTrack: '19' });
+    const itinerary: Itinerary = { id: 'train', departureTime: time(0), arrivalTime: time(30), durationSeconds: 1800, transfers: 0, steps: [steps[0]!, train] };
+    const model = toTripDetailModel(itinerary, 'Home', 'Office', false, '#2457C5');
+    expect(model.legs[0]?.enter).toEqual({ title: 'Best Entrance', text: 'Platform A', point: board });
+    expect(model.legs[0]?.exit).toEqual({ title: 'Arrival Track', text: 'Track 19', point: alight });
+    const screen = render(
+      <AppSettingsProvider initialReducedMotion={true}>
+        <SharedTripDetailView actionLabel="Start" backLabel="Back" current={{ part: 'ride', legIndex: 0 }} isFavorite={false} map={<></>} model={model} onAction={jest.fn()} onBack={jest.fn()} onToggleFavorite={jest.fn()} rootTestID="search-trip" testPrefix="search-trip" />
+      </AppSettingsProvider>,
+    );
+    expect(within(screen.getByTestId('search-trip-exit-0')).getByText('Arrival Track')).toBeTruthy();
+    // Express or local is a pill by the line, not part of the stop count; the ride under way is outlined.
+    expect(within(screen.getByTestId('search-trip-service-0')).getByText('Express')).toBeTruthy();
+    expect(screen.getByText('3 stops')).toBeTruthy();
+    expect(screen.getAllByTestId('current-card-border')).toHaveLength(1);
+  });
+
   it('marks the stations\' served entrances on the trip map', () => {
     const itinerary: Itinerary = { id: 'e-train', departureTime: time(0), arrivalTime: time(30), durationSeconds: 1800, transfers: 0, steps };
     const marked = tripMapPoints(itinerary).stops.filter((stop) => stop.kind === 'entrance');

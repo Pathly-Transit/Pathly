@@ -157,3 +157,12 @@ test('deep and big stations take longer to get into than the rest', () => {
   assert.equal(stub('14', 'rail', 'lirr').accessSeconds(0), 0);
   assert.equal(stub('110', 'bus', 'nice').accessSeconds(0), 0);
 });
+
+test('different lines come before other departures of the same ones, up to twelve', () => {
+  const journey = (line, departs, arrives) => ({ departs, arrives, rides: 1, line, legs: [{ kind: 'walk', from: null, to: 1, seconds: 0 }, { kind: 'ride', trip: `${line}${arrives}`, day: 1, boardStop: 0, alightStop: 1, departs, arrives }] });
+  const lines = Array.from({ length: 14 }, (_, index) => journey(`L${index}`, 0, 1800 + index * 10));
+  const again = lines.map(({ line }, index) => journey(line, 60, 1860 + index * 10));
+  const chosen = chooseJourneys([...again, ...lines], false, 0, ({ line }) => line);
+  assert.equal(chosen.length, 12);
+  assert.equal(new Set(chosen.map(({ line }) => line)).size, 12);
+});

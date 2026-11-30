@@ -11,7 +11,7 @@ import { describeTransitLine, discoveredRouteToRouteDetail, fetchNearbyTransit, 
 import type { IndexedLine } from '../data/lineIndex';
 import { distanceMeters } from '../data/routeDirection';
 import { SERVICE_AREA_FALLBACK } from '../data/serviceArea';
-import type { LineTransfer } from '../data/routeGeometry';
+import { prefetchRouteGeometry, type LineTransfer } from '../data/routeGeometry';
 import { removeSavedRoute, saveRoute, savedRouteFrom, savedRouteToRouteDetail, setRouteAlerts, setRouteFavorite, subscribeToSavedRoutes, type AlertHours, type RouteAlertSetting, type SavedRoute } from '../data/savedRoutes';
 import { registerForRouteAlerts } from '../lib/notifications';
 import { EMPTY_LINE_LAYERS, lineLayerRouteKey, loadMapLines, readLineLayerChoice, writeLineLayerChoice, type LineLayerChoice, type LineLayerRoute, type MapLine } from '../data/lineLayers';
@@ -70,6 +70,7 @@ import { useHurryUp } from '../hooks/useHurryUp';
 import { RideGuideView } from './RideGuideView';
 import { HomeMap, type HomeMapCamera } from './HomeMap';
 import { LineLayersSheet } from './LineLayersSheet';
+import { LineOpeningView } from './LineOpeningView';
 import { LoadingScreen } from './LoadingScreen';
 import { MAP_CONTROL_SIZE, MapControlButton } from './MapControlButton';
 import { PressableScale } from './PressableScale';
@@ -134,6 +135,8 @@ type ActiveView =
   // `previous`: where Back goes (search, or the route a stop or transfer was tapped on); else Home.
   // `wholeRoute`: the whole line, opened from search rather than at a stop.
   | { name: 'route'; routeId: string; route: RouteDetail; directionIndex?: number; previous?: ActiveView; wholeRoute?: boolean }
+  // A searched line, from the tap until its stops are known and `route` opens.
+  | { name: 'lineOpening'; line: IndexedLine; failed: boolean }
   // "More departures" for one direction of an opened route; back returns to that route and direction.
   | { name: 'departures'; routeId: string; route: RouteDetail; directionIndex: number; previous?: ActiveView; wholeRoute?: boolean }
   // Route View's GO: one line from the rider's stop, to pick where they get off; back returns to `previous`.
@@ -605,17 +608,28 @@ export function HomeScreen() {
     if (route) setActiveView({ name: 'route', routeId, route, directionIndex });
   }, [findRoute]);
 
-  // A line opened from search: the whole line, Back returns to the search.
-  // A line picked in search: described at its stops nearest the rider, then opened whole.
-  const openSearchedLine = useCallback(async (line: IndexedLine) => {
+  // A line picked in search: the whole line, Back returns to the search. A line already nearby or
+  // saved opens at once; another opens its page while its stops nearest the rider are looked up.
+  const openSearchedLine = useCallback((line: IndexedLine) => {
+    prefetchRouteGeometry(line);
+    const whole = (route: RouteDetail): ActiveView => ({ name: 'route', routeId: route.id, route, wholeRoute: true, previous: { name: 'search' } });
+    const known = findRoute(`${line.agencyId}:${line.routeId}`);
+    if (known?.liveSource) {
+      setActiveView(whole(known));
+      return;
+    }
+    const opening: ActiveView = { name: 'lineOpening', line, failed: false };
+    setActiveView(opening);
     // Exploring with the purple dot: the line's stops nearest it, not the rider's own.
-    const described = await describeTransitLine(line.agencyId, line.routeId, searchCenter ?? riderLocation(location, locationStatus) ?? SERVICE_AREA_FALLBACK);
-    const route = discoveredRouteToRouteDetail(described);
-    setActiveView((current) => (current?.name === 'search' ? { name: 'route', routeId: route.id, route, wholeRoute: true, previous: { name: 'search' } } : current));
-  }, [location, locationStatus, searchCenter]);
+    describeTransitLine(line.agencyId, line.routeId, searchCenter ?? riderLocation(location, locationStatus) ?? SERVICE_AREA_FALLBACK).then(
+      (described) => setActiveView((current) => (current === opening ? whole(discoveredRouteToRouteDetail(described)) : current)),
+      () => setActiveView((current) => (current === opening ? { ...opening, failed: true } : current)),
+    );
+  }, [findRoute, location, locationStatus, searchCenter]);
   // A transfer badge: that line, at the stop it was tapped on. Opens once its stops are known;
   // ignored if the rider has left this page meanwhile.
   const openTransfer = useCallback((from: Extract<ActiveView, { name: 'route' }>, transfer: LineTransfer, stop: TappedStop) => {
+    prefetchRouteGeometry(transfer);
     void fetchRouteAtStop(transfer.agencyId, transfer.routeId, { latitude: stop.lat, longitude: stop.lon }).then(
       (route) => setActiveView((current) => (current === from ? { name: 'route', routeId: route.id, route, previous: from } : current)),
       () => undefined,
@@ -899,8 +913,13 @@ export function HomeScreen() {
       return;
     }
 
+    if (activeView.name === 'lineOpening') {
+      showSearch();
+      return;
+    }
+
     showHome();
-  }, [activeView, closePlannedTrip, closeResults, leaveSavedPlacePick, selectedTrip, showHome]);
+  }, [activeView, closePlannedTrip, closeResults, leaveSavedPlacePick, selectedTrip, showHome, showSearch]);
 
   useEffect(() => {
     // Settings steps back through its own pages (see ProfileView).
@@ -916,7 +935,8 @@ export function HomeScreen() {
 
   const transitionKey = activeView.name === 'route' || activeView.name === 'departures'
     ? `${activeView.name}-${activeView.routeId}`
-    : activeView.name;
+    // The same page as the route it becomes.
+    : activeView.name === 'lineOpening' ? `route-${activeView.line.agencyId}:${activeView.line.routeId}` : activeView.name;
   // The open route keeps receiving live data even after it drops out of the nearby list.
   const openedRoute = activeView.name === 'route' || activeView.name === 'departures' ? activeView.route : null;
   const liveRoutes = openedRoute && !allDiscoveredRoutes.some((route) => route.id === openedRoute.id)
@@ -1174,6 +1194,11 @@ export function HomeScreen() {
         savedPlaces={savedLocations}
       />
     );
+  }
+
+  if (activeView.name === 'lineOpening') {
+    const { failed, line } = activeView;
+    return screen(<LineOpeningView failed={failed} line={line} onBack={closeCurrentView} onRetry={() => openSearchedLine(line)} />);
   }
 
   if (activeView.name === 'route') {

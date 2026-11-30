@@ -56,30 +56,41 @@ const LESS_WALKING_ACCESS_METERS = [700, 1300] as const;
 const MIN_NEARBY_LINES = 4;
 const MAX_ACCESS_STOPS = 450;
 /** Itineraries offered at most, and how much later than the fastest one may arrive. */
-const MAX_ITINERARIES = 6;
+const MAX_ITINERARIES = 12;
 const MIN_SLACK_SECONDS = 20 * 60;
 const SLACK_SHARE = 0.5;
 /** Each extra ride must save at least this much over a trip with fewer, or it isn't offered. */
 const SECONDS_PER_EXTRA_RIDE = 5 * 60;
 /** ...unless it saves this much walking. */
 const WALK_SAVED_FOR_EXTRA_RIDE_SECONDS = 5 * 60;
+/** ...without taking this much longer. */
+const MAX_SLOWER_FOR_WALK_SECONDS = 15 * 60;
 /**
  * Alternatives: searches leaving out the best trip's main line, then that and the next best's,
  * and so on (other lines between the same places), and ones leaving out each of the fastest
  * trip's other lines in turn.
  */
-const CUMULATIVE_BAN_SEARCHES = 3;
-const SINGLE_BAN_SEARCHES = 2;
+const CUMULATIVE_BAN_SEARCHES = 4;
+const SINGLE_BAN_SEARCHES = 4;
 /** The same main line with other lines for the rest of the trip: how many times to look for another. */
-const CONNECTION_SEARCHES = 3;
-/** With fewer than this to offer, look further, up to this many times. */
-const ENOUGH_JOURNEYS = 4;
+const CONNECTION_SEARCHES = 4;
+/** With fewer sets of lines than this to offer, look further, up to this many times... */
+const ENOUGH_JOURNEYS = 6;
 const MORE_SEARCHES = 2;
-/** A trip on other lines is offered though a similar one beats it, when it's within this of it... */
+/** ...and fill in with trips on other lines that take an extra ride without saving time by it. */
+const FILL_EXTRA_RIDES = 1;
+/**
+ * A trip on other lines is offered though a similar one beats it, when it's within this of it (a
+ * share of a long trip, up to the most)...
+ */
 const ALTERNATIVE_SECONDS = 10 * 60;
+const ALTERNATIVE_SHARE = 0.2;
+const MAX_ALTERNATIVE_SECONDS = 25 * 60;
 /** ...and walks no more than this much farther. */
-const ALTERNATIVE_WALK_SECONDS = 5 * 60;
-/** Departures offered of the very same lines, so other lines have room. */
+const ALTERNATIVE_WALK_SECONDS = 8 * 60;
+/** Riding this much of a line another trip rides, an extra line added to it is no different trip. */
+const SAME_RIDE_SHARE = 0.6;
+/** Departures offered of the very same lines, when other lines leave room. */
 const MAX_SAME_LINES = 2;
 /** Another service counts as running "around then" this close to the ride. */
 const EXPRESS_WINDOW_SECONDS = 45 * 60;
@@ -88,6 +99,8 @@ const EXPRESS_STOPS_SAVED = 2;
 /** Bound routing work, returning only journeys whose transfer walks have been validated. */
 const MAX_WALK_CHECK_PASSES = 12;
 const MAX_TRANSFER_WALK_CHECKS = 128;
+/** Of them, how many to spend at once on likely journeys beyond the ones chosen so far. */
+const AHEAD_WALK_CHECKS = 32;
 /** Departures offered for a ride: a little before it to a few hours after. */
 const OPTIONS_BEFORE_SECONDS = 20 * 60;
 const OPTIONS_AFTER_SECONDS = 3 * 3600;
@@ -217,6 +230,8 @@ type PlanContext = {
   incomingDate?: number;
   baseline?: PlanContext;
   recovery?: RecoveryNetwork;
+  /** How late (arriving by a time, how early) a stop is still useful, for trips up to `limit`. */
+  bounds?: { network: TransitNetwork; limit: number; stops: Int32Array };
 };
 
 const walkSecondsFor = (network: TransitNetwork, stop: number, meters: number) => (
@@ -267,10 +282,14 @@ function incomingAccess(network: TransitNetwork, transfers: TransferResolver, st
   }));
 }
 
+function searchOptions(context: PlanContext, extra: Partial<SearchOptions> = {}): SearchOptions {
+  return { days: context.days, maxRounds: MAX_ROUNDS, modes: context.modes, horizonSeconds: HORIZON_SECONDS, transfers: context.transfers.resolve, ...(context.bannedRuns ? { bannedRuns: context.bannedRuns } : {}), ...(context.firstRoutes ? { firstRoutes: context.firstRoutes } : {}), ...(context.incomingRide ? { incomingRide: context.incomingRide } : {}), ...extra,
+    ...(context.avoidedRoutes ? { bannedRoutes: new Set([...context.avoidedRoutes, ...(extra.bannedRoutes ?? [])]) } : {}) };
+}
+
 function search(context: PlanContext, time: number, extra: Partial<SearchOptions> = {}): Journey[] {
   if (context.incomingRide) context.access = incomingAccess(context.network, context.transfers, context.incomingRide.stop);
-  const options: SearchOptions = { days: context.days, maxRounds: MAX_ROUNDS, modes: context.modes, horizonSeconds: HORIZON_SECONDS, transfers: context.transfers.resolve, ...(context.bannedRuns ? { bannedRuns: context.bannedRuns } : {}), ...(context.firstRoutes ? { firstRoutes: context.firstRoutes } : {}), ...(context.incomingRide ? { incomingRide: context.incomingRide } : {}), ...extra,
-    ...(context.avoidedRoutes ? { bannedRoutes: new Set([...context.avoidedRoutes, ...(extra.bannedRoutes ?? [])]) } : {}) };
+  const options = searchOptions(context, extra);
   const journeys = context.arriveBy
     ? context.router.backward(time, context.access, context.egress, options, context.active)
     : context.router.forward(time, context.access, context.egress, options, context.active);
@@ -293,10 +312,22 @@ function mainRoute(network: TransitNetwork, journey: Journey): number {
 }
 
 /**
- * The fastest search; the next departure after it (or, arriving by a time, the one before); the
- * other lines between the same places (leaving out the best trip's main line, then the next
- * best's too, and so on); trips around each of the fastest trip's other lines; and the same main
- * line with other lines before and after it.
+ * The latest arrival worth offering (arriving by a time, the earliest departure), given the best one:
+ * a trip's length longer than it, at least MIN_SLACK_SECONDS.
+ */
+function slackLimit(best: number, time: number, arriveBy: boolean): number {
+  const slack = Math.max(MIN_SLACK_SECONDS, SLACK_SHARE * Math.abs(best - time));
+  return Math.round(arriveBy ? best - slack : best + slack);
+}
+
+const alternativeWindow = (trip: Journey) => Math.round(Math.min(MAX_ALTERNATIVE_SECONDS, Math.max(ALTERNATIVE_SECONDS, ALTERNATIVE_SHARE * (trip.arrives - trip.departs))));
+
+/**
+ * The fastest search; then, among trips up to the latest arrival worth offering, every line worth
+ * ending on; the next departure (or, arriving by a time, the one before); the other lines between
+ * the same places (leaving out the best trip's main line, then the next best's too, and so on);
+ * trips around each of the fastest trip's other lines; and the same main line with other lines
+ * before and after it.
  */
 function runSearches(context: PlanContext): Journey[] {
   const { network, arriveBy } = context;
@@ -304,15 +335,33 @@ function runSearches(context: PlanContext): Journey[] {
   const best = bestOf(found, arriveBy);
   if (!best) return found;
   const all = [...found];
-  all.push(...search(context, arriveBy ? best.arrives - 60 : best.departs + 60));
+
+  // A search the other way first says which stops can be on the way at all, so each of the rest
+  // looks at those few alone.
+  const limit = slackLimit(arriveBy ? best.departs : best.arrives, context.time, arriveBy);
+  if (!context.bounds || context.bounds.network !== network || (arriveBy ? limit < context.bounds.limit : limit > context.bounds.limit)) {
+    const options = searchOptions(context);
+    context.bounds = { network, limit, stops: arriveBy
+      ? context.router.earliestAt(limit, context.time, context.access, context.egress, options, context.active)
+      : context.router.latestAt(context.time, limit, context.access, context.egress, options, context.active) };
+  }
+  const bounds = context.bounds.stops;
+  const maxRounds = Math.min(MAX_ROUNDS, Math.max(...found.map((journey) => journey.rides)) + 1);
+  const explore = (time: number, banned?: ReadonlySet<number>): Journey[] => {
+    const horizonSeconds = Math.abs(limit - time);
+    if (arriveBy ? time <= limit : time >= limit) return [];
+    const journeys = search(context, time, { everyLine: true, bounds, maxRounds, horizonSeconds, ...(banned ? { bannedRoutes: banned } : {}) });
+    all.push(...journeys);
+    return journeys;
+  };
+  explore(context.time);
+  explore(arriveBy ? best.arrives - 60 : best.departs + 60);
 
   const banned = new Set<number>();
   let latest: Journey | undefined = best;
   for (let index = 0; index < CUMULATIVE_BAN_SEARCHES && latest; index += 1) {
     banned.add(mainRoute(network, latest));
-    const alternatives = search(context, context.time, { bannedRoutes: new Set(banned) });
-    all.push(...alternatives);
-    latest = bestOf(alternatives, arriveBy);
+    latest = bestOf(explore(context.time, new Set(banned)), arriveBy);
   }
 
   let singles = 0;
@@ -320,7 +369,7 @@ function runSearches(context: PlanContext): Journey[] {
     const route = network.patternRoute[ride.pattern]!;
     if (banned.has(route) || singles >= SINGLE_BAN_SEARCHES) continue;
     singles += 1;
-    all.push(...search(context, context.time, { bannedRoutes: new Set([route]) }));
+    explore(context.time, new Set([route]));
   }
 
   const main = mainRoute(network, best);
@@ -331,19 +380,29 @@ function runSearches(context: PlanContext): Journey[] {
     if (others.length === 0) break;
     const longest = others.reduce((a, b) => (b.arrives - b.departs > a.arrives - a.departs ? b : a));
     connecting.add(network.patternRoute[longest.pattern]!);
-    const alternatives = search(context, context.time, { bannedRoutes: new Set(connecting) });
-    all.push(...alternatives);
-    varied = bestOf(alternatives.filter((journey) => mainRoute(network, journey) === main), arriveBy);
+    varied = bestOf(explore(context.time, new Set(connecting)).filter((journey) => mainRoute(network, journey) === main), arriveBy);
   }
 
   // Few are worth offering (a quick trip with an extra ride can hide the simple ones): look a little
   // later, and around the lines offered.
+  const linesOf = lineKeyOf(network);
+  const enough = (offered: readonly Journey[]) => offered.length === 0 || new Set(offered.map(linesOf)).size >= ENOUGH_JOURNEYS;
+  // Every line worth starting on: a search from the other end.
+  if (!context.incomingRide && !context.firstRoutes && !enough(chooseJourneys(all, arriveBy, context.time, linesOf))) {
+    const window = alternativeWindow(best);
+    const from = arriveBy ? best.departs - window : best.arrives + window;
+    const options = searchOptions(context, { everyLine: true, maxRounds, horizonSeconds: Math.abs(from - context.time) });
+    const journeys = arriveBy
+      ? context.router.forward(from, context.access, context.egress, options, context.active)
+      : context.router.backward(from, context.access, context.egress, options, context.active);
+    all.push(...journeys.filter((journey) => (arriveBy ? journey.arrives <= context.time : journey.departs >= context.time))
+      .map((journey) => boardWhereClosest(context, journey)));
+  }
   for (let index = 0; index < MORE_SEARCHES; index += 1) {
-    const offered = chooseJourneys(all, arriveBy, context.time, lineKeyOf(network));
-    if (offered.length === 0 || offered.length >= ENOUGH_JOURNEYS) break;
-    const next = arriveBy ? Math.min(...offered.map((journey) => journey.arrives)) - 60 : Math.max(...offered.map((journey) => journey.departs)) + 60;
-    all.push(...search(context, next));
-    all.push(...search(context, context.time, { bannedRoutes: new Set(offered.map((journey) => mainRoute(network, journey))) }));
+    const offered = chooseJourneys(all, arriveBy, context.time, linesOf);
+    if (enough(offered)) break;
+    explore(arriveBy ? Math.min(...offered.map((journey) => journey.arrives)) - 60 : Math.max(...offered.map((journey) => journey.departs)) + 60);
+    explore(context.time, new Set(offered.map((journey) => mainRoute(network, journey))));
   }
   return all;
 }
@@ -393,53 +452,86 @@ function transferJourney(context: PlanContext, journey: Journey): Journey {
 const walkingSecondsOf = (journey: Journey) => journey.legs.reduce((sum, leg) => sum + (leg.kind === 'walk' ? leg.seconds : 0), 0);
 const journeyKey = (journey: Journey) => rides(journey).map((ride) => `${ride.trip}:${ride.day}:${ride.boardStop}:${ride.alightStop}`).join('>');
 
+/** Whether `a` is `b`'s lines with more added: it rides most of each, so it's no different choice. */
+function extendsTrip(a: Journey, b: Journey, linesOf: (journey: Journey) => string): boolean {
+  const [lines, ridden] = [linesOf(a).split('>'), rides(a)];
+  if (new Set(lines).size < lines.length) return true;
+  const other = rides(b);
+  let from = 0;
+  return linesOf(b).split('>').every((line, index) => {
+    const at = lines.indexOf(line, from);
+    if (at < 0) return false;
+    from = at + 1;
+    return ridden[at]!.arrives - ridden[at]!.departs >= SAME_RIDE_SHARE * (other[index]!.arrives - other[index]!.departs);
+  });
+}
+
 /**
  * Distinct journeys worth offering: none clearly worse than another, none far slower than the best,
  * in arrival order. With `linesOf`, one on other lines is kept though a similar one is a little
- * better, so the rider can choose between lines.
+ * better, so the rider can choose between lines, and different lines come before other departures
+ * of the same ones.
  */
 export function chooseJourneys(journeys: readonly Journey[], arriveBy: boolean, time: number, linesOf?: (journey: Journey) => string): Journey[] {
   const unique = new Map<string, Journey>();
+  const walked = new Map<Journey, number>();
   for (const journey of journeys) {
     const key = journeyKey(journey);
     const known = unique.get(key);
-    if (!known || walkingSecondsOf(journey) < walkingSecondsOf(known)) unique.set(key, journey);
+    walked.set(journey, walkingSecondsOf(journey));
+    if (!known || walked.get(journey)! < walked.get(known)!) unique.set(key, journey);
   }
   const list = [...unique.values()];
   if (list.length === 0) return [];
-  const alternative = (a: Journey, b: Journey) => linesOf !== undefined && linesOf(a) !== linesOf(b) && a.rides <= b.rides
-    && a.arrives - b.arrives <= ALTERNATIVE_SECONDS && b.departs - a.departs <= ALTERNATIVE_SECONDS
-    && walkingSecondsOf(a) - walkingSecondsOf(b) <= ALTERNATIVE_WALK_SECONDS;
-  const dominated = (a: Journey, b: Journey) => !alternative(a, b) && (
-    b.arrives <= a.arrives && b.departs >= a.departs && b.rides <= a.rides && walkingSecondsOf(b) <= walkingSecondsOf(a)
-    && (b.arrives < a.arrives || b.departs > a.departs || b.rides < a.rides || walkingSecondsOf(b) < walkingSecondsOf(a))
-  );
+  const walk = (journey: Journey) => walked.get(journey)!;
+  const lines = new Map(linesOf ? list.map((journey) => [journey, linesOf(journey)]) : []);
+  const differentLines = (a: Journey, b: Journey) => lines.get(a) !== lines.get(b);
+  const near = (a: Journey, b: Journey) => {
+    const window = alternativeWindow(b);
+    return a.arrives - b.arrives <= window && b.departs - a.departs <= window && walk(a) - walk(b) <= ALTERNATIVE_WALK_SECONDS;
+  };
+  const alternative = (a: Journey, b: Journey) => differentLines(a, b) && a.rides <= b.rides && near(a, b);
+  const beats = (b: Journey, a: Journey) => b.arrives <= a.arrives && b.departs >= a.departs && b.rides <= a.rides && walk(b) <= walk(a)
+    && (b.arrives < a.arrives || b.departs > a.departs || b.rides < a.rides || walk(b) < walk(a));
+  const dominated = (a: Journey, b: Journey) => beats(b, a) && !alternative(a, b);
   // An extra ride is worth offering only for real time (or walking) saved.
   const pointless = (a: Journey, b: Journey) => {
     if (b.rides >= a.rides) return false;
     const allowance = (a.rides - b.rides) * SECONDS_PER_EXTRA_RIDE;
     const timeSaved = arriveBy ? a.departs - b.departs : b.arrives - a.arrives;
-    return timeSaved < allowance && walkingSecondsOf(a) > walkingSecondsOf(b) - WALK_SAVED_FOR_EXTRA_RIDE_SECONDS;
+    return timeSaved < allowance && (walk(a) > walk(b) - WALK_SAVED_FOR_EXTRA_RIDE_SECONDS || timeSaved < -MAX_SLOWER_FOR_WALK_SECONDS);
   };
+  const order = (a: Journey, b: Journey) => (arriveBy ? b.departs - a.departs || a.arrives - b.arrives : a.arrives - b.arrives || b.departs - a.departs);
   let kept = list.filter((journey) => !list.some((other) => other !== journey && (dominated(journey, other) || pointless(journey, other))));
-  if (arriveBy) {
-    const latest = Math.max(...kept.map((journey) => journey.departs));
-    const slack = Math.max(MIN_SLACK_SECONDS, SLACK_SHARE * (time - latest));
-    kept = kept.filter((journey) => journey.departs >= latest - slack).sort((a, b) => b.departs - a.departs || a.arrives - b.arrives);
-  } else {
-    const earliest = Math.min(...kept.map((journey) => journey.arrives));
-    const slack = Math.max(MIN_SLACK_SECONDS, SLACK_SHARE * (earliest - time));
-    kept = kept.filter((journey) => journey.arrives <= earliest + slack).sort((a, b) => a.arrives - b.arrives || b.departs - a.departs);
+  const best = arriveBy ? Math.max(...kept.map((journey) => journey.departs)) : Math.min(...kept.map((journey) => journey.arrives));
+  const limit = slackLimit(best, time, arriveBy);
+  const inTime = (journey: Journey) => (arriveBy ? journey.departs >= limit : journey.arrives <= limit);
+  kept = kept.filter(inTime).sort(order);
+  if (!linesOf) return kept.slice(0, MAX_ITINERARIES);
+
+  // The best departure of each set of lines, then other departures of them while there's room.
+  const firstOf = new Map<string, Journey>();
+  const later: Journey[] = [];
+  const shown = new Map<string, number>();
+  for (const journey of kept) {
+    const key = lines.get(journey)!;
+    shown.set(key, (shown.get(key) ?? 0) + 1);
+    if (!firstOf.has(key)) firstOf.set(key, journey);
+    else if (shown.get(key)! <= MAX_SAME_LINES) later.push(journey);
   }
-  if (linesOf) {
-    const shown = new Map<string, number>();
-    kept = kept.filter((journey) => {
-      const key = linesOf(journey);
-      shown.set(key, (shown.get(key) ?? 0) + 1);
-      return shown.get(key)! <= MAX_SAME_LINES;
-    });
+  const chosen = [...firstOf.values()].slice(0, MAX_ITINERARIES);
+  if (chosen.length < ENOUGH_JOURNEYS) {
+    const fewest = Math.min(...chosen.map((journey) => journey.rides));
+    const extra = list.filter((journey) => !firstOf.has(lines.get(journey)!) && inTime(journey) && journey.rides <= fewest + FILL_EXTRA_RIDES
+      && near(journey, chosen[0]!) && !list.some((other) => other !== journey && beats(other, journey) && !differentLines(journey, other))).sort(order);
+    for (const journey of extra) {
+      if (chosen.length >= ENOUGH_JOURNEYS) break;
+      if (chosen.some((other) => lines.get(other) === lines.get(journey) || extendsTrip(journey, other, linesOf))) continue;
+      chosen.push(journey);
+    }
   }
-  return kept.slice(0, MAX_ITINERARIES);
+  for (const journey of later) if (chosen.length < ENOUGH_JOURNEYS) chosen.push(journey);
+  return chosen.sort(order);
 }
 
 const lineKeyOf = (network: TransitNetwork) => (journey: Journey) => rides(journey).map((ride) => network.patternRoute[ride.pattern]).join('>');
@@ -840,7 +932,7 @@ export async function planTransitTrip({ request, origin, destination, nowMs, est
     const baseline = context;
     const preferred = request.recovery.preferredRoute;
     const preferredRoutes = preferred ? new Set(recovery.network.routes.flatMap((route, index) => route.agencyId === preferred.agencyId && route.routeId === preferred.routeId ? [index] : [])) : undefined;
-    context = { ...context, network: recovery.network, router: new TransitRouter(recovery.network, MAX_ROUNDS), transfers: createWalkingTransfers(recovery.network, walks, lessWalking), active: recovery.network.activeServices(days), bannedRuns: recovery.bannedRuns, baseline, recovery, ...(preferredRoutes?.size ? { firstRoutes: preferredRoutes } : {}) };
+    context = { ...context, network: recovery.network, router: new TransitRouter(recovery.network, MAX_ROUNDS), transfers: createWalkingTransfers(recovery.network, walks, lessWalking), active: recovery.network.activeServices(days), bannedRuns: recovery.bannedRuns, baseline, recovery, bounds: undefined, ...(preferredRoutes?.size ? { firstRoutes: preferredRoutes } : {}) };
     if (incomingRide && incomingDate !== undefined) {
       const fromPart = network.parts.find((part) => incomingRide.trip >= part.tripOffset && incomingRide.trip < part.tripOffset + part.timetable.tripIds.length)!;
       const intoPart = recovery.network.parts.find((part) => part.agencyId === fromPart.agencyId)!;
@@ -876,6 +968,11 @@ export async function planTransitTrip({ request, origin, destination, nowMs, est
     journeys = chooseJourneys(reachable, arriveBy, context.time, lineKeyOf(context.network));
     const validation = context.transfers.validate(journeys.map((journey) => transferJourney(context, journey)), MAX_TRANSFER_WALK_CHECKS - checkedWalks);
     checkedWalks += validation.checks;
+    // Likely replacements at the same time, so fewer passes are needed.
+    if (validation.changed) {
+      const likely = [...reachable].sort((a, b) => (arriveBy ? b.departs - a.departs : a.arrives - b.arrives));
+      checkedWalks += context.transfers.validate(likely.map((journey) => transferJourney(context, journey)), Math.min(AHEAD_WALK_CHECKS, MAX_TRANSFER_WALK_CHECKS - checkedWalks)).checks;
+    }
     settled.push(...journeys.filter((journey) => context.transfers.isValidated(transferJourney(context, journey))));
     if (!validation.changed) break;
   }

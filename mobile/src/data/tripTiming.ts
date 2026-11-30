@@ -54,6 +54,8 @@ const MAX_OVERDUE_MS = 15 * 60_000;
 const at = (time: string) => Date.parse(time);
 const validTime = (time: unknown): time is string => typeof time === 'string' && Number.isFinite(at(time));
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+/** A railroad's track as its feed names it: "A", "19", "201". */
+export const isTrack = (track: unknown): track is string => typeof track === 'string' && /^[A-Za-z0-9]{1,4}$/.test(track);
 export const tripLegKey = (stepIndex: number): string => String(stepIndex);
 
 /** One request identity per immutable selected step, independent of displayed live clocks. */
@@ -97,6 +99,7 @@ function observationFor(step: TransitStep, index: number, response: TripLiveResp
   if (leg.observedAt !== null && (!finite(leg.observedAt) || leg.observedAt < 0 || leg.observedAt > now + FUTURE_ALLOWANCE_MS)) return null;
   if (leg.expiresAt !== null && (!finite(leg.expiresAt) || leg.observedAt === null || leg.expiresAt < leg.observedAt
     || leg.expiresAt - leg.observedAt > MAX_SOURCE_AGE_MS)) return null;
+  if ([leg.boardTrack, leg.alightTrack].some((track) => track !== undefined && !isTrack(track))) return null;
   const fresh = leg.state === 'fresh' && leg.observedAt !== null && leg.expiresAt !== null
     && now - leg.observedAt <= MAX_SOURCE_AGE_MS && leg.expiresAt > now;
   return { ...leg, state: fresh ? 'fresh' : leg.observedAt !== null ? 'stale' : 'unknown' };
@@ -130,6 +133,8 @@ function shiftStep(step: TransitStep, timing: TripLegTiming): TransitStep {
       time: new Date(start + (duration > 0 ? Math.max(0, Math.min(1, (at(stop.time) - from) / duration)) : 0) * (end - start)).toISOString(),
     })) } : {}),
     ...(live ? { live } : {}),
+    ...(timing.observation?.boardTrack ? { boardTrack: timing.observation.boardTrack } : {}),
+    ...(timing.observation?.alightTrack ? { alightTrack: timing.observation.alightTrack } : {}),
   };
 }
 

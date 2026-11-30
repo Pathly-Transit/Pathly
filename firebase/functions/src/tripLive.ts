@@ -146,8 +146,11 @@ export function plannedLegLive(observation: TripLegObservation): LegLive | undef
   };
 }
 
+/** A leg's live status, with the tracks it was found to use. */
+export type LegLiveWithTracks = LegLive & { boardTrack?: string; alightTrack?: string };
+
 /** A leg's exact dated live status, sharing source envelopes with selected/route polling. */
-export async function liveTripStatus(ref: LiveTripRef, step: TransitStep): Promise<LegLive | undefined> {
+export async function liveTripStatus(ref: LiveTripRef, step: TransitStep): Promise<LegLiveWithTracks | undefined> {
   if (!step.runRef) return undefined;
   const run = await resolveSelectedRun(step.runRef);
   if (!run) return undefined;
@@ -155,7 +158,9 @@ export async function liveTripStatus(ref: LiveTripRef, step: TransitStep): Promi
   if (config.liveFeedSecret !== undefined && !process.env[config.liveFeedSecret]) return undefined;
   const requests = config.feedRequestsForRoute(run.runRef.routeId);
   const feeds = await Promise.all(requests.map((request) => fetchRealtimeFeed(request.url, request.headers)));
-  return plannedLegLive(observeSelectedRun(feeds, run, 'preview'));
+  const observation = observeSelectedRun(feeds, run, 'preview');
+  const live = plannedLegLive(observation);
+  return live && { ...live, ...(observation.boardTrack ? { boardTrack: observation.boardTrack } : {}), ...(observation.alightTrack ? { alightTrack: observation.alightTrack } : {}) };
 }
 
 /**
@@ -277,7 +282,7 @@ export async function addLiveStatus<T extends { steps: { kind: string }[] }>(
   itineraries: T[],
   budgetMs: number,
   nowMs = Date.now(),
-  lookup: (ref: LiveTripRef, step: TransitStep) => Promise<LegLive | undefined> = liveTripStatus,
+  lookup: (ref: LiveTripRef, step: TransitStep) => Promise<LegLiveWithTracks | undefined> = liveTripStatus,
   refFor: (step: TransitStep) => LiveTripRef | undefined = (step) => liveTripRefs.get(step),
   alertsFor: (ref: LiveTripRef) => Promise<LineAlert[]> = (ref) => getLineAlerts(ref.agencyId, ref.routeId, nowMs),
 ): Promise<T[]> {
@@ -308,7 +313,11 @@ export async function addLiveStatus<T extends { steps: { kind: string }[] }>(
   await Promise.all([
     ...checks.map(async ({ ref, step }) => {
       const live = await Promise.race([lookup(ref, step).catch(() => undefined), deadline]);
-      if (live && live !== 'timeout') step.live = live;
+      if (!live || live === 'timeout') return;
+      const { boardTrack, alightTrack, ...status } = live;
+      step.live = status;
+      if (boardTrack) step.boardTrack = boardTrack;
+      if (alightTrack) step.alightTrack = alightTrack;
     }),
     ...[...lines.values()].map(async ({ ref, steps }) => {
       const alerts = await Promise.race([alertsFor(ref).catch(() => []), deadline]);

@@ -1628,3 +1628,35 @@ test('the nearby index is read only while it matches the published snapshot', as
     resetNearbyIndexStateForTests();
   }
 });
+
+test('saved route shapes are read only while they match the published snapshot', async () => {
+  const { saveRouteShapeObject } = require('../lib/gtfsSnapshots');
+  const { readRouteShape, ROUTE_SHAPES_FORMAT } = require('../lib/gtfsRouteShapes');
+  const fakeBucket = new FakeBucket();
+  setGtfsSnapshotBucketForTests(fakeBucket);
+  const bytes = archive(currentLirrFiles());
+  const originalFetch = global.fetch;
+  global.fetch = async () => new Response(bytes);
+  process.env.GTFS_USE_CLOUD_STORAGE = 'true';
+  const toward = { headsign: 'Port Jefferson', stops: [{ stopId: 's1', name: 'Stony Brook', lat: 40.92, lon: -73.12, offsetMinutes: 0 }] };
+  const save = (snapshotVersion, format = ROUTE_SHAPES_FORMAT) => saveRouteShapeObject('lirr', 'a/b', JSON.stringify({ format, snapshotVersion, directions: [toward, null] }));
+  try {
+    assert.equal(await refreshGtfsSnapshot('lirr'), 'published');
+    resetGtfsSnapshotStateForTests();
+    setGtfsSnapshotBucketForTests(fakeBucket);
+    const { version } = JSON.parse(fakeBucket.objects.get('gtfs/v1/lirr/current.json').data.toString('utf8'));
+    assert.equal(await readRouteShape('lirr', 'a/b', 0), null);
+    await save(version);
+    assert.ok(fakeBucket.objects.has('gtfs/v1/route-shapes/lirr/a%2Fb.json'), 'a route id never adds a folder');
+    assert.deepEqual(await readRouteShape('lirr', 'a/b', 0), toward);
+    assert.equal(await readRouteShape('lirr', 'a/b', 1), null);
+    await save('an-older-version');
+    assert.equal(await readRouteShape('lirr', 'a/b', 0), null);
+    await save(version, ROUTE_SHAPES_FORMAT + 1);
+    assert.equal(await readRouteShape('lirr', 'a/b', 0), null);
+  } finally {
+    global.fetch = originalFetch;
+    delete process.env.GTFS_USE_CLOUD_STORAGE;
+    resetGtfsSnapshotStateForTests();
+  }
+});

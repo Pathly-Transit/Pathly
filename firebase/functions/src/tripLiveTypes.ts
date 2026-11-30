@@ -59,6 +59,9 @@ export type TripLegObservation = {
   /** Exact fresh vehicle evidence only; the rider's own boarding status is still independent. */
   boardPassed?: boolean;
   vehicleLocation?: { lat: number; lng: number; capturedAt: number };
+  /** The railroads' track at each end ("A", "19"), once known. */
+  boardTrack?: string;
+  alightTrack?: string;
   reason?: TripLiveReason;
 };
 

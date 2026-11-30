@@ -1669,6 +1669,24 @@ export function readNearbyIndexObject(name: string): Promise<string | null> {
     });
 }
 
+// Each route's line and stops (gtfsRouteShapes.ts), one small file per route.
+const routeShapeObject = (agencyId: AgencyId, routeId: string) => `${SNAPSHOT_ROOT}/route-shapes/${agencyId}/${encodeURIComponent(routeId)}.json`;
+
+export async function saveRouteShapeObject(agencyId: AgencyId, routeId: string, body: string): Promise<void> {
+  await bucket().file(routeShapeObject(agencyId, routeId)).save(body, { contentType: 'application/json', resumable: false });
+}
+
+/** One route's saved file, or null when there is none or it can't be read. */
+export function readRouteShapeObject(agencyId: AgencyId, routeId: string): Promise<string | null> {
+  if (!remoteSnapshotsEnabled()) return Promise.resolve(null);
+  return withTimeout(bucket().file(routeShapeObject(agencyId, routeId)).download(), SNAPSHOT_CHECK_TIMEOUT_MS, 'route shape read timed out')
+    .then(([data]) => data.toString('utf8'))
+    .catch((error: unknown) => {
+      if (!isNotFound(error)) logger.warn('Could not read a saved route shape', { agencyId, reason: error instanceof Error ? error.message : String(error) });
+      return null;
+    });
+}
+
 const snapshotVersionCache = new Map<AgencyId, { readAtMs: number; version: Promise<string | null> }>();
 
 /**

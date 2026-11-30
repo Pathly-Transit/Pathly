@@ -6,7 +6,7 @@ import { useDebug } from '../debug/DebugContext';
 import { useTransitLive } from '../data/TransitLiveContext';
 import { fetchRouteGeometry, fetchRouteTransfers, type LineTransfer, type RouteGeometry } from '../data/routeGeometry';
 import { STATION_TRANSFERS, type StationTransfer, type TransferMode } from '../data/stationTransfers';
-import { departureDisplay, differentEndStop, directionDestination, preferredDirectionIndex, formatClockTime, scheduleStopsFromNow, stopsForDirection, type RouteDetail, type RoutePrediction } from '../data/transit';
+import { departureDisplay, differentEndStop, directionDestination, preferredDirectionIndex, formatClockTime, rideMinutes, scheduleStopsFromNow, stopsForDirection, type RouteDetail, type RoutePrediction } from '../data/transit';
 import { formatPostedAt, groupNotices, routeNotices, type RouteNotice } from '../data/routeNotices';
 import type { RideGuideRequest } from '../data/rideGuide';
 import type { RideFix } from '../data/rideDetection';
@@ -142,6 +142,7 @@ function liveStopsFor(
   nowMinutes: number,
   leadMinutes: number,
   wholeRoute = false,
+  stopMinutes?: RoutePrediction['stopMinutes'],
 ): LiveStopsResult {
   if (!route.liveSource) {
     return { status: 'ready', stops: scheduleStopsFromNow(stopsForDirection(route, activeDirectionIndex), nowMinutes, leadMinutes, activeDirection.stopName) };
@@ -153,10 +154,13 @@ function liveStopsFor(
   // Either way the times are the selected trip's, timed from that stop.
   const { stops } = geometryStatus.geometry;
   const anchorIndex = Math.max(0, focusStopIndex(stops, activeDirection.stopId, activeDirection.stopName));
-  const anchor = nowMinutes + leadMinutes - (stops[anchorIndex]?.offsetMinutes ?? 0);
+  const anchor = nowMinutes + leadMinutes;
+  const anchorOffset = stops[anchorIndex]?.offsetMinutes ?? 0;
+  const ahead = rideMinutes(stops.slice(anchorIndex), stopMinutes);
+  const minutesTo = (index: number) => (index < anchorIndex ? stops[index]!.offsetMinutes - anchorOffset : ahead[index - anchorIndex]!);
   return {
     status: 'ready',
-    stops: stops.slice(wholeRoute ? 0 : anchorIndex).map((stop) => ({ name: stop.name, stopId: stop.stopId, lat: stop.lat, lon: stop.lon, time: formatClockTime(anchor + stop.offsetMinutes) })),
+    stops: stops.map((stop, index) => ({ name: stop.name, stopId: stop.stopId, lat: stop.lat, lon: stop.lon, time: formatClockTime(anchor + minutesTo(index)) })).slice(wholeRoute ? 0 : anchorIndex),
   };
 }
 
@@ -569,8 +573,9 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
   const now = new Date();
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
   const activePredictions = predictionsForDirection(route, activeDirectionIndex);
-  const leadMinutes = (activePredictions[selectedPredictionIndex] ?? activePredictions[0])?.minutes ?? 0;
-  const liveStopsResult = liveStopsFor(route, activeDirectionIndex, activeDirection, geometryStatus, nowMinutes, leadMinutes, wholeRoute);
+  const selectedPrediction = activePredictions[selectedPredictionIndex] ?? activePredictions[0];
+  const leadMinutes = selectedPrediction?.minutes ?? 0;
+  const liveStopsResult = liveStopsFor(route, activeDirectionIndex, activeDirection, geometryStatus, nowMinutes, leadMinutes, wholeRoute, selectedPrediction?.stopMinutes);
   const tappedStop = (stop: LiveStop): TappedStop | null => (
     stop.lat != null && stop.lon != null ? { name: stop.name, stopId: stop.stopId, lat: stop.lat, lon: stop.lon, directionIndex: activeDirectionIndex } : null
   );

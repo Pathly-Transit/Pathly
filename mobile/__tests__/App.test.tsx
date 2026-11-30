@@ -320,6 +320,24 @@ describe('Pathly prototype navigation', () => {
     expect(await screen.findByTestId('search-view')).toBeTruthy();
   });
 
+  it('opens the page of a line that is not nearby at once, says so when it fails, and retries', async () => {
+    const callable = (name: string) => (httpsCallable as jest.Mock)(null, name) as jest.Mock;
+    const describeLine = callable('describeTransitRoute');
+    callable('searchTransitRoutes').mockResolvedValueOnce({ data: { routes: [{ agencyId: 'lirr', agencyDisplayName: 'LIRR', routeId: '99', shortName: 'FR', routeName: 'Far Branch', color: '#00985F', distanceMeters: 90_000, direction1: null, direction0: null }] } });
+    const screen = await renderHome();
+    fireEvent.press(screen.getByTestId('search-trigger'));
+    fireEvent.changeText(screen.getByTestId('search-input'), 'far');
+    const row = await screen.findByTestId('search-line-lirr-99');
+    describeLine.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.press(row);
+    expect(screen.getByTestId('line-opening')).toBeTruthy();
+    expect(screen.getByTestId('route-stops-loading')).toBeTruthy();
+    fireEvent.press(await screen.findByTestId('line-opening-retry'));
+    await screen.findByTestId('route-map', { includeHiddenElements: true });
+    fireEvent.press(screen.getByTestId('route-back'));
+    expect(await screen.findByTestId('search-view')).toBeTruthy();
+  });
+
   it('shows Google place suggestions with a pin icon, bold name, and address', async () => {
     const screen = await renderHome();
     fireEvent.press(screen.getByTestId('search-trigger'));

@@ -73,3 +73,27 @@ test('coalesces repeated provider failures instead of retrying once per route', 
     global.fetch = originalFetch;
   }
 });
+
+test("the railroads' tracks are read from their extension, by the stop they belong to", async () => {
+  const { trackOf } = require('../lib/gtfsRealtime');
+  const message = (field, bytes) => { // a length-delimited protobuf field
+    const tag = [];
+    for (let value = field * 8 + 2; ; value = Math.floor(value / 128)) {
+      if (value < 128) { tag.push(value); break; }
+      tag.push((value % 128) + 128);
+    }
+    return Buffer.concat([Buffer.from([...tag, bytes.length]), bytes]);
+  };
+  const stop = (id, track) => Buffer.concat([message(4, Buffer.from(id)), ...(track ? [message(1005, message(1, Buffer.from(track)))] : [])]);
+  const trip = Buffer.concat([message(1, message(1, Buffer.from('run'))), ...[stop('14', 'B'), stop('8'), stop('237', '19')].map((bytes) => message(2, bytes))]);
+  const feed = Buffer.concat([message(1, message(1, Buffer.from('2.0'))), message(2, Buffer.concat([message(1, Buffer.from('one')), message(3, trip)]))]);
+  const originalFetch = global.fetch;
+  global.fetch = async () => new Response(feed);
+  try {
+    const tracks = async (url) => (await fetchRealtimeFeed(url)).entities[0].tripUpdate.stopTimeUpdate.map((update) => trackOf(update));
+    assert.deepEqual(await tracks('https://example.test/lirr%2Fgtfs-lirr'), ['B', undefined, '19']);
+    assert.deepEqual(await tracks('https://example.test/subway'), [undefined, undefined, undefined]);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});

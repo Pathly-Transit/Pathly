@@ -92,3 +92,27 @@ test("a feed built without agency.txt gets the agency's real name, so its fares 
   };
   assert.equal(createFareEstimator([])([step], step.from.time)?.text, '$3.00');
 });
+
+test('every line worth ending on is found, not only the fastest, with or without bounds', () => {
+  const at = wednesdayAt(8, 0);
+  const lines = (options) => new Set(plan({ from: 'A1', to: 'A4', at, options }).map((journey) => journey.summary));
+  const everyLine = { everyLine: true, horizonSeconds: 40 * 60, maxRounds: 2 };
+  const both = lines(everyLine);
+  assert.ok(both.has('walk | X A1 8:05 AM-A4 8:11 AM | walk'));
+  assert.ok(both.has('walk | A A1 8:00 AM-A4 8:12 AM | walk'));
+  assert.equal(lines({ horizonSeconds: 40 * 60 }).size, 1);
+
+  // The bounds only leave out stops of no use.
+  const { baseStartMs, days } = serviceDaysAround(at);
+  const time = Math.round((at - baseStartMs) / 1000);
+  const ends = (id) => [{ stop: stopIndex(network, id), seconds: 0 }];
+  const options = { days, maxRounds: 6, modes: ALL_MODES, horizonSeconds: 0 };
+  const bounds = router.latestAt(time, time + 40 * 60, ends('A1'), ends('A4'), options, network.activeServices(days));
+  assert.deepEqual(lines({ ...everyLine, bounds }), both);
+  assert.ok(bounds[stopIndex(network, 'B3')] < time, 'a stop off the way is out of reach');
+  // The plain search is unchanged after it.
+  assert.equal(plan({ from: 'A1', to: 'A4', at })[0].summary, 'walk | X A1 8:05 AM-A4 8:11 AM | walk');
+  // Arriving by a time too.
+  const early = plan({ from: 'A1', to: 'A4', at: wednesdayAt(8, 45), arriveBy: true, options: everyLine }).map((journey) => journey.summary.split(' ')[2]);
+  assert.deepEqual([...new Set(early)].sort(), ['A', 'X']);
+});

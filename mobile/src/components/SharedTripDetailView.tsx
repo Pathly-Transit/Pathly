@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Animated, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { addressAfterHeading } from '../data/placesSearch';
 import { useRouteColor } from '../data/routeColors';
@@ -21,7 +21,7 @@ import type { FareType, TripFare } from '../data/tripPlanning';
 import { ConfirmDialog } from './ConfirmDialog';
 import { DetailMapPage } from './DetailMapPage';
 import { Icon } from './Icon';
-import { LiveSignal } from './LiveSignal';
+import { LiveSignal, useLivePulse } from './LiveSignal';
 import { MapBackdrop } from './MapBackdrop';
 import { RouteBadge, transitModeForAgency, type TransitMode } from './RouteBadge';
 import { DestinationPin, orientLegs, routeFocus, RouteLines, type MapLeg } from './RouteMapOverlay';
@@ -62,6 +62,8 @@ export type TripDetailWalk = { minutes: number; distance: string; toName: string
 export type TripDetailStop = { name: string; time: string; point: { lat: number; lng: number } };
 /** Where to go into or out of a station ("Exit by the stair at the NE corner"), shown on the map when pressed. */
 export type TripDetailEntrance = {
+  /** The card's heading, when it isn't Best Entrance or Best Exit. */
+  title?: string;
   text: string;
   point: { lat: number; lng: number };
   /** About how long between this way in or out and the platform, when it's known. */
@@ -188,6 +190,13 @@ export type EndStopPicker = {
   onPick: (index: number) => void;
 };
 
+/** The border of the card the rider is on, pulsing like the live signal. */
+function CurrentBorder({ color }: { color: string }) {
+  const styles = useThemedStyles(createStyles);
+  const opacity = useLivePulse();
+  return <Animated.View pointerEvents="none" style={[styles.currentBorder, { borderColor: color, opacity }]} testID="current-card-border" />;
+}
+
 /** Walking gets a card of its own; a transfer between legs adds the wait for the next one. */
 function WalkCard({ current = false, testID, waitMinutes, walk }: { current?: boolean; testID: string; waitMinutes?: number; walk: TripDetailWalk }) {
   const styles = useThemedStyles(createStyles);
@@ -196,6 +205,7 @@ function WalkCard({ current = false, testID, waitMinutes, walk }: { current?: bo
   const wait = waitMinutes !== undefined ? formatDurationMinutes(waitMinutes) : null;
   return (
     <View accessibilityLabel={`${current ? 'You are here. ' : ''}Walk ${duration.accessibility}, ${walk.distance}, to ${walk.toName}${wait ? `, then wait ${wait.accessibility}` : ''}`} accessible={true} style={[styles.walkCard, current && styles.currentWalkCard]} testID={testID}>
+      {current ? <CurrentBorder color={colors.primary} /> : null}
       <View style={styles.walkIcon}><Icon color={colors.ink} name="travel" size={20} /></View>
       <View style={styles.routeCopy}>
         <Text style={styles.walkTitle}>{`Walk to ${walk.toName}`}</Text>
@@ -235,7 +245,7 @@ function directionFontSize(text: string): number {
 function EntranceCard({ entrance, onFocusStop, testID, use }: { entrance: TripDetailEntrance; onFocusStop?: (stop: TripDetailStop) => void; testID: string; use: 'enter' | 'exit' }) {
   const styles = useThemedStyles(createStyles);
   const { colors } = useTheme();
-  const title = use === 'enter' ? 'Best Entrance' : 'Best Exit';
+  const title = entrance.title ?? (use === 'enter' ? 'Best Entrance' : 'Best Exit');
   const duration = entrance.minutes !== undefined ? formatDurationMinutes(entrance.minutes) : null;
   return (
     <PressableScale
@@ -428,11 +438,12 @@ function shade(color: string, base: string, amount: number): string {
 /** The border of the card the rider is on. */
 const CURRENT_BORDER_WIDTH = 4;
 
-/** "4 stops", "Express, 4 stops"; nothing when unknown. */
-function stopCountLabel({ service, stopCount }: Pick<TripDetailLeg, 'service' | 'stopCount'>): string {
+const SERVICE_NAMES = { express: 'Express', local: 'Local' } as const;
+
+/** "4 stops"; nothing when unknown. */
+function stopCountLabel({ stopCount }: Pick<TripDetailLeg, 'stopCount'>): string {
   if (!stopCount) return '';
-  const stops = `${stopCount} ${stopCount === 1 ? 'stop' : 'stops'}`;
-  return service ? `${service === 'express' ? 'Express' : 'Local'}, ${stops}` : stops;
+  return `${stopCount} ${stopCount === 1 ? 'stop' : 'stops'}`;
 }
 
 export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, current = null, endStopPicker, interactiveMap = false, isFavorite, locationSelected, map: tripMap, model, onAction, onBack, onCenterOnLocation, onFocusStop, onSelectDeparture, onToggleFavorite, rootTestID, showFavorite = true, showServiceAlerts = true, testPrefix, tone = 'planned' }: SharedTripDetailViewProps) {
@@ -655,9 +666,9 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                 </View>
               ) : null}
               {leg.enter ? <EntranceCard entrance={leg.enter} onFocusStop={onFocusStop} testID={`${testPrefix}-enter-${index}`} use="enter" /> : null}
-              <View style={[styles.stepCard, { borderColor: shade(tint(leg.color), colors.surface, 0.3), backgroundColor: shade(tint(leg.color), colors.surface, isDark ? 0.14 : 0.07) }, riding && { borderColor: tint(leg.color), borderWidth: CURRENT_BORDER_WIDTH }]} testID={`${testPrefix}-${tone === 'recent' ? 'leg' : 'step'}-${index}`}>
+              <View style={[styles.stepCard, { borderColor: shade(tint(leg.color), colors.surface, 0.3), backgroundColor: shade(tint(leg.color), colors.surface, isDark ? 0.14 : 0.07) }, riding && styles.currentCard]} testID={`${testPrefix}-${tone === 'recent' ? 'leg' : 'step'}-${index}`}>
                 {/* Grouped for screen readers; the departures and stop list below stay separately operable. */}
-                <View accessibilityLabel={`${riding ? 'You are here. ' : ''}${leg.routeName}, ${leg.direction}, ${duration.accessibility}, ${leg.startTime} to ${leg.endTime}`} accessible={true} style={styles.stepHeader}>
+                <View accessibilityLabel={`${riding ? 'You are here. ' : ''}${leg.routeName}, ${leg.service ? `${SERVICE_NAMES[leg.service]}, ` : ''}${leg.direction}, ${duration.accessibility}, ${leg.startTime} to ${leg.endTime}`} accessible={true} style={styles.stepHeader}>
                   <RouteBadge agency={leg.agency} alert={!!leg.alerts?.length} color={tint(leg.color)} mode={leg.mode} shortName={leg.shortName} size="large" textColor={leg.textColor} />
                   <View style={styles.routeCopy}>
                     <Text style={styles.stepAction}>{leg.routeName}</Text>
@@ -674,6 +685,11 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                           </View>
                         );
                       })()}
+                      {leg.service ? (
+                        <View style={[styles.agencyPill, { backgroundColor: tint(leg.color) }]} testID={`${testPrefix}-service-${index}`}>
+                          <Text numberOfLines={1} style={[styles.agencyPillText, { color: leg.textColor ?? '#FFFFFF' }]}>{SERVICE_NAMES[leg.service]}</Text>
+                        </View>
+                      ) : null}
                     </View>
                   </View>
                   <View style={styles.segmentDurationLive}>
@@ -876,6 +892,7 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                     </View>
                   )}
                 </View>
+                {riding ? <CurrentBorder color={tint(leg.color)} /> : null}
               </View>
               {leg.exit ? <EntranceCard entrance={leg.exit} onFocusStop={onFocusStop} testID={`${testPrefix}-exit-${index}`} use="exit" /> : null}
             </View>
@@ -914,7 +931,7 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
 
 const createStyles = (colors: Palette) => StyleSheet.create({
   headerDirection: { marginTop: 2, color: colors.ink, ...typography.metadata, fontSize: 12 },
-  directionRow: { marginTop: 3, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  directionRow: { marginTop: 3, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
   directionText: { marginTop: 0, flexShrink: 1 },
   agencyPill: { flexShrink: 0, paddingHorizontal: 7, paddingVertical: 2, borderRadius: radii.pill, backgroundColor: colors.background },
   agencyPillText: { color: colors.ink, fontFamily: fontFamilies.bold, fontSize: 11 },
@@ -928,7 +945,11 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   railTop: { top: 0, bottom: '50%' },
   railBottom: { top: '50%', bottom: 0 },
   walkCard: { flexDirection: 'row', alignItems: 'center', gap: 11, padding: 14, borderWidth: 1, borderColor: colors.border, borderRadius: 20, backgroundColor: colors.surface, shadowColor: colors.shadow, shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.08, shadowRadius: 10, elevation: 2 },
-  currentWalkCard: { borderColor: colors.primary, borderWidth: CURRENT_BORDER_WIDTH },
+  // The border is drawn over the card, inside it (a card clips what's outside), so it can pulse
+  // without moving or dimming what's in it.
+  currentCard: { borderWidth: 0, padding: CURRENT_BORDER_WIDTH },
+  currentWalkCard: { borderWidth: 0, padding: 14 + CURRENT_BORDER_WIDTH },
+  currentBorder: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderWidth: CURRENT_BORDER_WIDTH, borderRadius: 20 },
   walkIcon: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20, backgroundColor: colors.surfaceMuted },
   walkTitle: { color: colors.ink, ...typography.bodyStrong, fontSize: 15 },
   walkMeta: { marginTop: 2, color: colors.mutedInk, ...typography.metadata },
