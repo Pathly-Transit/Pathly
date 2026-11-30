@@ -49,6 +49,8 @@ export type TransitStep = {
   from: TripStop;
   to: TripStop;
   stopCount: number;
+  /** A subway ride where both run: 'express' skips stops another service makes, 'local' makes stops another skips. */
+  service?: 'express' | 'local';
   durationSeconds: number;
   path: LatLng[];
   /** The stops in between, in order. */

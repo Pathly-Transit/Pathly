@@ -1,14 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { parseTripRunRef, sameTripRunRef } from '../data/tripRunRef';
-import { tripLiveRequests } from '../data/tripTiming';
+import { readCache, writeCache } from '../data/deviceCache';
+import { keepLastPredictions, tripLiveRequests } from '../data/tripTiming';
 import type { Itinerary } from '../data/tripPlanning';
 import type { TripLegObservation, TripLiveRequest, TripLiveResponse } from '../data/tripLiveTypes';
 import { auth, callable } from '../lib/firebase';
 import { useAppActive } from './useAppActive';
 
 export const TRIP_STATUS_POLL_MS = 30_000;
-const loadStatus = callable<TripLiveRequest, TripLiveResponse>('getTripLiveStatus');
+/** A refresh that failed (a tunnel, a dropped connection) is tried again this soon. */
+export const TRIP_STATUS_RETRY_MS = 10_000;
+/** A request the connection dropped under shouldn't hold up the next one. */
+const TRIP_STATUS_TIMEOUT_MS = 15_000;
+/** The trip under way's last live times, so reopening the app without a connection still has them. */
+const TRIP_STATUS_CACHE_KEY = 'pathly.tripLive.v1';
+const TRIP_STATUS_CACHE_MAX_AGE_MS = 6 * 60 * 60_000;
+const loadStatus = callable<TripLiveRequest, TripLiveResponse>('getTripLiveStatus', undefined, TRIP_STATUS_TIMEOUT_MS);
 
 /** Accept only observations for this exact request; retrieval time never renews source age. */
 export function matchedTripStatus(value: unknown, request: TripLiveRequest): TripLiveResponse | null {
@@ -56,6 +64,7 @@ export function useTripLiveStatus({ uid, sessionId, itinerary, enabled = true }:
     if (!enabled || !uid || !appActive || legs.length === 0) return undefined;
     let cancelled = false;
     let working = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const request: TripLiveRequest = { version: 1, legs };
     const isCurrent = () => !cancelled && auth.currentUser?.uid === uid;
     const refresh = async () => {
@@ -63,6 +72,7 @@ export function useTripLiveStatus({ uid, sessionId, itinerary, enabled = true }:
       // Age the previous source as soon as foreground refresh starts, even if the RPC is slow.
       setNow(Date.now());
       working = true;
+      clearTimeout(retry);
       setLoaded((previous) => ({ key, data: previous?.key === key ? previous.data : null, refreshing: true }));
       try {
         // Resume can share an identical request still pending when the app was backgrounded.
@@ -72,17 +82,43 @@ export function useTripLiveStatus({ uid, sessionId, itinerary, enabled = true }:
           void pending.promise.finally(() => { if (inFlight.current === pending) inFlight.current = null; }).catch(() => undefined);
         }
         const data = await inFlight.current!.promise;
-        if (isCurrent()) setLoaded((previous) => ({ key, data: data ?? (previous?.key === key ? previous.data : null), refreshing: false }));
+        if (isCurrent()) {
+          setLoaded((previous) => {
+            const last = previous?.key === key ? previous.data : null;
+            return { key, data: data ? keepLastPredictions(last, data) : last, refreshing: false };
+          });
+        }
       } catch {
         if (isCurrent()) setLoaded((previous) => ({ key, data: previous?.key === key ? previous.data : null, refreshing: false }));
+        if (!cancelled) retry = setTimeout(() => { void refresh(); }, TRIP_STATUS_RETRY_MS);
       } finally { working = false; }
     };
     refreshRef.current = refresh;
     void refresh();
     const timer = setInterval(() => { void refresh(); }, TRIP_STATUS_POLL_MS);
-    return () => { cancelled = true; clearInterval(timer); if (refreshRef.current === refresh) refreshRef.current = null; };
+    return () => { cancelled = true; clearInterval(timer); clearTimeout(retry); if (refreshRef.current === refresh) refreshRef.current = null; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- key covers selected run references and owner; GPS is deliberately excluded
   }, [key, enabled, appActive]);
+
+  // Only a trip under way is kept; an empty answer never replaces one with times in it.
+  const keep = sessionId != null && loaded?.key === key && loaded.data?.legs.some((leg) => leg.status === 'predicted') ? loaded.data : null;
+  useEffect(() => {
+    if (keep) void writeCache(TRIP_STATUS_CACHE_KEY, { key, data: keep });
+  }, [keep, key]);
+  useEffect(() => {
+    if (!enabled || !uid || sessionId == null || legs.length === 0) return undefined;
+    let cancelled = false;
+    void readCache<{ key: string; data: TripLiveResponse }>(TRIP_STATUS_CACHE_KEY, TRIP_STATUS_CACHE_MAX_AGE_MS).then((saved) => {
+      if (cancelled || saved?.key !== key) return;
+      const data = matchedTripStatus(saved.data, { version: 1, legs });
+      if (!data) return;
+      setLoaded((current) => current?.key === key
+        ? { ...current, data: current.data ? keepLastPredictions(data, current.data) : data }
+        : { key, data, refreshing: false });
+    });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- key covers the owner, trip and runs
+  }, [key, enabled]);
 
   const refresh = useCallback(() => { void refreshRef.current?.(); }, []);
   return { statuses: loaded?.key === key ? loaded.data : null, refreshing: loaded?.key === key && loaded.refreshing, now, refresh };

@@ -111,3 +111,49 @@ test('an extra ride is offered only when it saves real time or walking', () => {
   // Far slower than the best isn't offered at all.
   assert.deepEqual(chooseJourneys([muchFaster, journey(0, 6000, 1, 0)], false, 0), [muchFaster]);
 });
+
+test('a similar trip on other lines is offered too, twice at most per set of lines', () => {
+  const journey = (line, departs, arrives, rides = 1, walk = 0) => ({ departs, arrives, rides, line, legs: [{ kind: 'walk', from: null, to: 1, seconds: walk }, ...Array.from({ length: rides }, (_, index) => ({ kind: 'ride', trip: `${line}${arrives}${index}`, day: 1, boardStop: index, alightStop: index + 1 }))] });
+  const linesOf = ({ line }) => line;
+  const best = journey('A', 0, 1800);
+  const otherLine = journey('B', 0, 2100);
+  const tooSlow = journey('C', 0, 2700);
+  const farWalk = journey('D', 0, 1900, 1, 600);
+  const sameLine = journey('A', 0, 2000);
+  assert.deepEqual(chooseJourneys([best, otherLine, tooSlow, farWalk, sameLine], false, 0), [best]);
+  assert.deepEqual(chooseJourneys([best, otherLine, tooSlow, farWalk, sameLine], false, 0, linesOf), [best, otherLine]);
+  const later = [best, journey('A', 300, 2100), journey('A', 600, 2400)];
+  assert.deepEqual(chooseJourneys(later, false, 0, linesOf), later.slice(0, 2));
+});
+
+test('a ride says whether it is the express or the local', async () => {
+  const destination = { lat: 40.7301, lng: -73.9 };
+  const plan = (at) => planTransitTrip({ request: { ...request({ mode: 'depart', at: new Date(at).toISOString() }), modes: ['subway'] }, origin: NEAR_A1, destination, nowMs: wednesdayAt(7, 50) });
+  const rides = (await plan(wednesdayAt(7, 57))).flatMap(({ steps }) => steps.filter(({ kind }) => kind === 'transit'));
+  const service = (line) => rides.find((ride) => ride.line.shortName === line)?.service;
+  assert.equal(service('X'), 'express');
+  assert.equal(service('A'), 'local');
+  // Nothing to tell it from at that hour.
+  const night = (await plan(wednesdayAt(24, 15))).flatMap(({ steps }) => steps.filter(({ kind }) => kind === 'transit'));
+  assert.equal(night[0].line.shortName, 'N');
+  assert.equal(night[0].service, undefined);
+});
+
+test('lines to avoid are planned around', async () => {
+  const destination = { lat: 40.7301, lng: -73.9 };
+  const plan = (avoidRoutes) => planTransitTrip({ request: { ...request({ mode: 'depart', at: new Date(wednesdayAt(7, 57)).toISOString() }), modes: ['subway'] }, origin: NEAR_A1, destination, nowMs: wednesdayAt(7, 50), avoidRoutes });
+  const lines = (itineraries) => new Set(itineraries.flatMap(({ steps }) => steps.filter(({ kind }) => kind === 'transit').map(({ line }) => line.shortName)));
+  assert.ok(lines(await plan()).has('X'));
+  const around = lines(await plan(new Set(['subway:X'])));
+  assert.ok(around.has('A'));
+  assert.ok(!around.has('X'));
+});
+
+test('deep and big stations take longer to get into than the rest', () => {
+  const stub = (id, mode, agencyId) => Object.assign(Object.create(Object.getPrototypeOf(network)), { stopMode: [mode], stopParent: [-1], agencyOfStop: () => agencyId, stopId: () => id });
+  assert.equal(stub('999', 'subway', 'subway').accessSeconds(0), 60);
+  assert.ok(stub('110', 'subway', 'subway').accessSeconds(0) > 60);
+  assert.ok(stub('349', 'rail', 'lirr').accessSeconds(0) >= 300, 'Grand Central Madison');
+  assert.equal(stub('14', 'rail', 'lirr').accessSeconds(0), 0);
+  assert.equal(stub('110', 'bus', 'nice').accessSeconds(0), 0);
+});

@@ -70,6 +70,8 @@ export type ActiveTripCoordinator = ActiveTripState & {
   advance: (fix: NavigationFix) => Promise<NavigationAdvanceResult | null>;
   end: () => Promise<boolean>;
   resetForAdmin: () => Promise<boolean>;
+  /** Takes other departures of the same rides, from the next one on; false when the trip has moved on. */
+  changeDepartures: (input: { sessionId: string; selectionFingerprint: string; itinerary: Itinerary }) => Promise<boolean>;
   applyRecovery: (input: { sessionId: string; selectionFingerprint: string; stepIndex: number;
     phase: NavigationCursor['phase']; plan: TripRecoveryPlan; isCurrent?: () => boolean; beforePublish?: () => void }) => Promise<boolean>;
 };
@@ -752,6 +754,38 @@ export function useActiveTrip(uid: string | undefined): ActiveTripCoordinator {
     }, false);
   }, [commit, enqueue]);
 
+  const changeDepartures = useCallback((input: { sessionId: string; selectionFingerprint: string; itinerary: Itinerary }) => {
+    const generation = generationRef.current;
+    return enqueue(async () => {
+      const current = stateRef.current;
+      const previous = current.active;
+      const isCurrent = () => generationRef.current === generation && stateRef.current.uid === current.uid
+        && stateRef.current.active?.sessionId === input.sessionId
+        && stateRef.current.active.selection.fingerprint === input.selectionFingerprint;
+      if (!previous || !current.uid || current.pendingReplacement || !isCurrent()) return false;
+      try {
+        const at = Date.now();
+        const next = createActiveTripRuntime({ itinerary: input.itinerary, origin: previous.origin, destination: previous.destination }, current.uid, at, previous.sessionId);
+        // The same stops at other times: the rider's place in the trip must be the same place.
+        const oldAnchor = previous.plan.checkpoints[previous.cursor.checkpointOrdinal];
+        const retained = next.plan.checkpoints[previous.cursor.checkpointOrdinal];
+        if (!oldAnchor || !retained || oldAnchor.kind !== retained.kind || oldAnchor.stepIndex !== retained.stepIndex
+          || distanceMeters(oldAnchor.point, retained.point) > 1) return false;
+        const runtime = { ...next, startedAt: previous.startedAt, cursor: { ...previous.cursor }, evidence: previous.evidence };
+        let replaced = false;
+        const document = await updateNavigationDocument(current.uid, (stored) => {
+          if (!isCurrent() || stored.active?.sessionId !== previous.sessionId
+            || stored.active.selection.fingerprint !== input.selectionFingerprint) return stored;
+          replaced = true;
+          return { ...stored, active: resumeRecord(runtime, stored.active.request, Boolean(stored.active.rideSnapshot)) };
+        }, at);
+        if (!replaced || !isCurrent()) return false;
+        commit({ ...current, active: runtime, recents: document.recents });
+        return true;
+      } catch { return false; }
+    }, false);
+  }, [commit, enqueue]);
+
   // Never expose one account's previous render while the auth UID is switching.
   const visible = state.uid === normalizedUid ? state : initialState(normalizedUid);
   return {
@@ -764,5 +798,6 @@ export function useActiveTrip(uid: string | undefined): ActiveTripCoordinator {
     end,
     resetForAdmin,
     applyRecovery,
+    changeDepartures,
   };
 }

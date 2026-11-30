@@ -87,7 +87,7 @@ PATH's published feed (Trillium's copy of the Port Authority's) ended its servic
 
 **Retention.** Once the version a publication replaced has been current for a day, the publication deletes the version from two publications back: its ZIP, prepared archive, and route files. The two live versions are never touched. Deletion is by name from the manifests, so the writer needs no list permission. Logs show `gtfs_snapshot_retired`, or `gtfs_snapshot_retire_failed` with the reason.
 
-**Saved indexes.** After the feeds, the refresh saves `gtfs/v1/lines.json` (the line list), `gtfs/v1/nearby/` (nearby search) and `gtfs/v1/stops.json` (stop search), so a cold instance answers from a small file. Logs show `stop_search_index_saved`, or `stop_search_index_failed` with the reason. Without a readable index, stop search loads every timetable instead. Bump `STOP_SEARCH_INDEX_FORMAT` when what it stores changes.
+**Saved indexes.** After the feeds, the refresh saves `gtfs/v1/lines.json` (the line list), `gtfs/v1/nearby/` (nearby search) `gtfs/v1/stops.json` (stop search) and `gtfs/v1/map-lines/` (the map layers), so a cold instance answers from a small file. Logs show `stop_search_index_saved`, or `stop_search_index_failed` with the reason. Without a readable index, stop search loads every timetable instead. Bump `STOP_SEARCH_INDEX_FORMAT` when what it stores changes.
 
 **Hydration.** Callables check the manifest at most once every five minutes. They hydrate a verified version into ephemeral `/tmp` and keep the last good version for that warm instance. If Storage is unavailable, a cold instance falls back to the GTFS files bundled with the deployment.
 

@@ -26,6 +26,27 @@ export const TRANSFER_DETOUR = 1.3;
 export const WALK_TRANSFER_SLACK_SECONDS = 30;
 /** Down to or up from a subway platform, on top of the walk at street level. */
 export const STATION_ACCESS_SECONDS = 60;
+/**
+ * Stations where street to platform takes longer: deep ones reached by elevators or long
+ * escalators, and big complexes. Pathly's own estimates (no agency publishes these), by agency and
+ * station id. The rail terminals are here too: other rail stations add nothing.
+ */
+const SLOW_STATIONS: Record<string, number> = {
+  // Elevators or long escalators down.
+  'subway:110': 180, 'subway:111': 180, 'subway:112': 180, 'subway:A05': 180, 'subway:A06': 180, // 191, 181, 168, 190 and 181 Sts
+  'subway:231': 150, 'subway:B06': 150, 'subway:B08': 150, 'subway:726': 180, // Clark St, Roosevelt Island, Lexington/63, Hudson Yards
+  'subway:Q03': 120, 'subway:Q04': 120, 'subway:Q05': 120, 'subway:F11': 120, 'subway:F12': 120, 'subway:F22': 120, // 2 Av, 53 St, Smith-9
+  // Big complexes: Times Sq, Port Authority, Grand Central, Union Sq, Fulton, Atlantic-Barclays, Penn.
+  'subway:127': 120, 'subway:725': 120, 'subway:902': 120, 'subway:R16': 120, 'subway:A27': 120,
+  'subway:631': 120, 'subway:723': 150, 'subway:901': 120,
+  'subway:635': 120, 'subway:L03': 120, 'subway:R20': 120,
+  'subway:229': 120, 'subway:418': 120, 'subway:A38': 120, 'subway:M22': 120,
+  'subway:235': 120, 'subway:D24': 120, 'subway:R31': 120,
+  'subway:128': 90, 'subway:A28': 90,
+  // Grand Central Madison is about 15 stories down.
+  'lirr:349': 420, 'lirr:237': 180, 'lirr:241': 120, 'lirr:102': 90, 'metronorth:1': 180,
+  'path:26734': 240, 'path:26724': 120,
+};
 /** Changing vehicles at the same stop, when the feed doesn't say how long it takes. */
 const DEFAULT_CHANGE_SECONDS: Record<TransitMode, number> = { bus: 60, subway: 120, rail: 180, ferry: 120, other: 90 };
 
@@ -381,10 +402,16 @@ export class TransitNetwork {
 
   /** Stairs to and from subway platforms when a walk leaves or enters a station (not between two platforms of one). */
   stationAccessSeconds(from: number, to: number): number {
-    const fromSubway = this.stopMode[from] === 'subway';
-    const toSubway = this.stopMode[to] === 'subway';
-    if (fromSubway && toSubway) return 0;
-    return (fromSubway ? STATION_ACCESS_SECONDS : 0) + (toSubway ? STATION_ACCESS_SECONDS : 0);
+    if (this.stopMode[from] === 'subway' && this.stopMode[to] === 'subway') return 0;
+    return this.accessSeconds(from) + this.accessSeconds(to);
+  }
+
+  /** Street to platform at one stop, beyond the walk to the station: more at deep or big stations. */
+  accessSeconds(stop: number): number {
+    if (this.stopMode[stop] !== 'subway' && this.stopMode[stop] !== 'rail') return 0;
+    const agencyId = this.agencyOfStop(stop);
+    const parent = this.stopParent[stop]!;
+    return SLOW_STATIONS[`${agencyId}:${this.stopId(parent >= 0 ? parent : stop)}`] ?? (this.stopMode[stop] === 'subway' ? STATION_ACCESS_SECONDS : 0);
   }
 
   /** The stop's name as riders know it: its station's, for a platform. */

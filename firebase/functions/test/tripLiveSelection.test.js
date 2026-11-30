@@ -143,9 +143,24 @@ test('old feed or trip measurements expire even when fetched just now and events
   const item = update();
   const oldFeed = feed([item], { observedAt: NOW - 90_000 });
   assert.equal(observeSelectedRun([oldFeed], RUN, '1', NOW).state, 'stale');
-  item.timestamp = (NOW - 91_000) / 1000;
+  item.timestamp = (NOW - 301_000) / 1000;
   assert.equal(observe([item]).state, 'stale');
-  assert.equal(observe([item]).expiresAt, NOW - 1_000);
+  assert.equal(observe([item]).expiresAt, NOW - 211_000);
+});
+
+test('a fresh full feed vouches for a trip it has not needed to re-stamp', () => {
+  // LIRR: a train that hasn't left keeps the time its prediction last changed.
+  const waiting = { ...RUN, stops: [{ ...RUN.stops[0], departs: at(3) }, RUN.stops[1]] };
+  const unchanged = update({ timestamp: (NOW - 45 * 60_000) / 1000 });
+  const early = observe([unchanged], waiting);
+  assert.deepEqual([early.state, early.observedAt, early.expiresAt, early.departs], ['fresh', NOW, NOW + 90_000, at(4)]);
+  assert.equal(observe([unchanged]).state, 'stale');
+  assert.equal(observe([update({ timestamp: (NOW - 200_000) / 1000 })]).state, 'fresh');
+  const cancelled = update({ timestamp: (NOW - 45 * 60_000) / 1000 });
+  cancelled.trip.scheduleRelationship = 3;
+  assert.deepEqual([observe([cancelled]).state, observe([cancelled]).status], ['fresh', 'cancelled']);
+  // An old feed vouches for nothing.
+  assert.equal(observeSelectedRun([feed([unchanged], { observedAt: NOW - 91_000 })], waiting, '1', NOW).state, 'stale');
 });
 
 test('missing or future source timestamps are unknown, not newly live', () => {

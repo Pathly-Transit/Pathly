@@ -1,6 +1,6 @@
 import { createTripSelectionIdentity, guidanceForNavigation, initialNavigationCursor, normalizeItinerary } from '../src/data/enrouteNavigation';
 import { legNotes } from '../src/data/tripLive';
-import { projectNavigationTiming, projectTripTiming, tripLiveRequests } from '../src/data/tripTiming';
+import { keepLastPredictions, projectNavigationTiming, projectTripTiming, tripLiveRequests, tripTimingNote } from '../src/data/tripTiming';
 import type { TransitStep } from '../src/data/tripPlanning';
 import { ETA_NOW, etaAt, nativeJourney, nativeObservation, nativeResponse, nativeRun } from './fixtures/nativeJourney';
 
@@ -39,13 +39,43 @@ it('does not turn missing feeds or the passage of a timetable into a departed bu
   expect(projectTripTiming(trip, null, ETA_NOW + 60 * 60_000).arrivalTime).toBe(trip.arrivalTime);
 });
 
-it('expires source observations even if the network response was just fetched', () => {
+it('keeps the last live times as an estimate once they expire, even if just fetched', () => {
   const now = ETA_NOW + 120_000;
-  const response = { ...nativeResponse([nativeObservation(1)]), fetchedAt: now };
+  const response = { ...nativeResponse([nativeObservation(1), nativeObservation(3, { departs: etaAt(32), arrives: etaAt(50) })]), fetchedAt: now };
   const projection = projectTripTiming(nativeJourney(), response, now);
   expect(projection.confidence).toBe('stale');
+  expect(projection.arrivalTime).toBe(etaAt(53));
+  expect((projection.projectedItinerary.steps[3] as TransitStep).to.time).toBe(etaAt(50));
+  expect((projection.projectedItinerary.steps[3] as TransitStep).live).toBeUndefined();
+  expect(tripTimingNote(projection)).toBe('Using live times from 2 min ago until new ones come in.');
+  expect(projection.infeasible).toBe(false);
+});
+
+it('promises no arrival on a ride last known to be cancelled', () => {
+  const now = ETA_NOW + 120_000;
+  const projection = projectTripTiming(nativeJourney(), nativeResponse([nativeObservation(1, { status: 'cancelled' })]), now);
   expect(projection.arrivalTime).toBeNull();
   expect(projection.infeasible).toBe(false);
+});
+
+it('moves an overdue arrival with the clock for a while, then stops guessing', () => {
+  const trip = nativeJourney();
+  const cursor = { ...initialNavigationCursor(normalizeItinerary(trip), ETA_NOW), stepIndex: 3, phase: 'riding' as const };
+  // Planned in at 40, and walked by 43: still riding at 42, so no sooner than 45.
+  expect(projectTripTiming(trip, null, ETA_NOW + 42 * 60_000, { cursor })).toMatchObject({ arrivalTime: etaAt(45), confidence: 'estimated' });
+  expect(projectTripTiming(trip, null, ETA_NOW + 59 * 60_000, { cursor }).arrivalTime).toBeNull();
+});
+
+it('keeps the last prediction for a ride when a later answer has nothing on it', () => {
+  const known = nativeResponse([nativeObservation(1, { departs: etaAt(15), arrives: etaAt(25) }), nativeObservation(3)]);
+  const gone = nativeObservation(1, { state: 'unknown', status: 'unavailable', observedAt: null, expiresAt: null, departs: undefined, arrives: undefined });
+  const merged = keepLastPredictions(known, nativeResponse([gone, nativeObservation(3, { arrives: etaAt(44) })]));
+  expect(merged.legs.find((leg) => leg.legKey === '1')).toMatchObject({ state: 'stale', status: 'predicted', departs: etaAt(15) });
+  expect(merged.legs.find((leg) => leg.legKey === '3')).toMatchObject({ state: 'fresh', arrives: etaAt(44) });
+  // A real answer, or another run, replaces it.
+  expect(keepLastPredictions(known, nativeResponse([nativeObservation(1, { status: 'cancelled' })])).legs[0]!.status).toBe('cancelled');
+  const other = { ...gone, runRef: nativeRun({ tripId: 'another-bus' }) };
+  expect(keepLastPredictions(known, nativeResponse([other])).legs.find((leg) => leg.legKey === '1')).toEqual(other);
 });
 
 it('ignores wrong service dates, timetable versions, duplicate observations and future sources', () => {
@@ -59,8 +89,8 @@ it('ignores wrong service dates, timetable versions, duplicate observations and 
 
 it('does not promote an explicit arrival NO_DATA to a live destination ETA', () => {
   const projection = projectTripTiming(nativeJourney(), nativeResponse([nativeObservation(3, { arrivalNoData: true })]), ETA_NOW);
-  expect(projection.arrivalTime).toBeNull();
-  expect(projection.confidence).toBe('unavailable');
+  expect(projection.arrivalTime).toBe(etaAt(43));
+  expect(projection.confidence).toBe('estimated');
   expect((projection.projectedItinerary.steps[3] as TransitStep).live).toBeUndefined();
 });
 

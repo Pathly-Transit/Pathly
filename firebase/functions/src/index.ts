@@ -16,6 +16,7 @@ import {
   agenciesNearStops,
   describeRoute,
   LINE_INDEX_FORMAT,
+  MAP_LINES_FORMAT,
   listLines,
   findNearbyTransit as findNearbyTransitDiscovery,
   getAgencyLines as getAgencyLinesDiscovery,
@@ -30,10 +31,10 @@ import {
 } from './gtfsDiscovery';
 import { AGENCY_CONFIGS, type AgencyId } from './gtfsAgencies';
 import { getStopPredictions } from './gtfsSchedule';
-import { readLineIndex, refreshAllGtfsSnapshots, saveLineIndex } from './gtfsSnapshots';
+import { readLineIndex, readMapLines, refreshAllGtfsSnapshots, saveLineIndex, saveMapLines } from './gtfsSnapshots';
 import { availableAgencyIds, isAgencyAvailable, loadAgencyStaticData, loadGlobalStopRouteIndex, prepareAgencyStaticData } from './gtfsStaticData';
 import { nearbyIndexSource, saveNearbyIndex } from './gtfsNearbyIndex';
-import { getRouteAlerts } from './gtfsAlerts';
+import { getLineAlerts, getRouteAlerts } from './gtfsAlerts';
 import { sendSavedRouteAlerts } from './routeAlerts';
 import { parsePushInstallationRequest, updatePushInstallation as savePushInstallation } from './pushInstallations';
 import { getRouteStatus } from './gtfsStatus';
@@ -54,7 +55,7 @@ import {
   walkOnlyLimitMeters,
 } from './tripPlanning';
 import { walkingPath } from './walkingGraph';
-import { addLiveStatus } from './tripLive';
+import { addLiveStatus, disruptedLines, orderByDisruption } from './tripLive';
 import { parseTripLiveRequest, selectedTripStatus } from './selectedTripStatus';
 import { parseResolveRideGuideRunRequest, resolveRideGuideRun as resolveRideGuideSelection } from './rideGuideRun';
 import type { ResolveRideGuideRunRequest, TripLiveRequest } from './tripLiveTypes';
@@ -168,6 +169,7 @@ export const refreshGtfsStaticData = onSchedule(
       await saveCurrentLineIndex();
       await saveCurrentNearbyIndex();
       await saveCurrentStopSearchIndex();
+      await saveCurrentMapLines();
     }
   },
 );
@@ -218,6 +220,26 @@ export async function saveCurrentStopSearchIndex(): Promise<void> {
   } catch (error) {
     logger.warn('Could not save the stop search index', { event: 'stop_search_index_failed', reason: error instanceof Error ? error.message : String(error) });
   }
+}
+
+/**
+ * Saves each agency's lines as the map layers draw them, so switching a layer on reads one small
+ * file. An agency that fails keeps its last file; with none, getAgencyLines builds the lines.
+ */
+export async function saveCurrentMapLines(): Promise<void> {
+  let saved = 0;
+  const failed: string[] = [];
+  for (const agencyId of availableAgencyIds()) {
+    try {
+      const lines = await getAgencyLinesDiscovery(agencyId);
+      if (lines.length === 0) throw new Error('no lines to save');
+      await saveMapLines(agencyId, MAP_LINES_FORMAT, lines);
+      saved += 1;
+    } catch {
+      failed.push(agencyId);
+    }
+  }
+  logger.info('Saved the map lines', { event: 'map_lines_saved', saved, failed });
 }
 
 /** Push new service alerts on riders' saved lines (routeAlerts.ts), every five minutes. */
@@ -299,6 +321,16 @@ export const getRouteLiveStatus = onCall<RouteLiveStatusRequest>({ ...liveStatus
   return routeLiveStatus(data, uid);
 });
 
+const SELECTED_ALERTS_BUDGET_MS = 1_500;
+
+/** The answer, or `fallback` when it takes longer than this (the work carries on, for the next call). */
+function withinBudget<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve(fallback), ms);
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
 /** Predictions and disruption facts for exact selected runs; never invokes the route planner. */
 export const getTripLiveStatus = onCall<TripLiveRequest>({ ...liveStatusCallableOptions, minInstances: 0, secrets: liveFeedSecrets }, async (request) => {
   await enforceCallableSecurity(request, 'getTripLiveStatus', RATE_LIMITS.getTripLiveStatus);
@@ -309,7 +341,7 @@ export const getTripLiveStatus = onCall<TripLiveRequest>({ ...liveStatusCallable
   for (const agencyId of new Set(data.legs.map(({ runRef }) => runRef.agencyId))) {
     try { await prepareAgencyStaticData(agencyId); } catch { unavailableAgencies.add(agencyId); }
   }
-  return selectedTripStatus(data, { unavailableAgencies });
+  return selectedTripStatus(data, { unavailableAgencies, alertsFor: (ref) => withinBudget(getLineAlerts(ref.agencyId, ref.routeId), SELECTED_ALERTS_BUDGET_MS, []) });
 });
 
 /** Give Route View's exact chosen departure a canonical active-trip reference, without rerouting. */
@@ -661,6 +693,8 @@ export const getRouteGeometry = onCall<RouteGeometryRequest>(protectedCallableOp
 export const getAgencyLines = onCall<{ agencyId: AgencyId }>(protectedCallableOptions, async (request) => {
   await enforceCallableSecurity(request, 'getAgencyLines', RATE_LIMITS.getAgencyLines);
   const agencyId = requiredAgencyId(request.data?.agencyId);
+  const saved = await readMapLines(agencyId, MAP_LINES_FORMAT);
+  if (saved) return { lines: saved as Awaited<ReturnType<typeof getAgencyLinesDiscovery>> };
   // On-demand agencies (S76/S74's MTA Bus files) are fetched here; one with no data has no lines.
   await prepareAgencyStaticData(agencyId).catch(() => undefined);
   if (!isAgencyAvailable(agencyId)) return { lines: [] };
@@ -855,6 +889,9 @@ async function endpointLocation(endpoint: TripEndpoint): Promise<LatLng> {
   return { lat: location.latitude, lng: location.longitude };
 }
 
+/** Trips answered at most: the planner's own, plus walking the whole way. */
+const MAX_TRIP_RESULTS = 7;
+
 /** Unit-test dependency injection only: plan with this instead of Pathly's planner. */
 let transitPlanner = planTransitTrip;
 export function setTransitPlannerForTests(planner: typeof planTransitTrip | undefined): void {
@@ -904,7 +941,17 @@ export const planTrip = onCall<PlanTripRequest & WarmupRequest, Promise<{ itiner
     if (walkOnly) itineraries.push(walkOnly);
     // Each leg against the agencies' live feeds: cancelled trips, live times, missed connections.
     const recoveryCoverage = recoveryCoverageFor(itineraries);
-    return { itineraries: await addLiveStatus(itineraries, TRIP_LIVE_BUDGET_MS, nowMs, tripLiveLookup, undefined, tripAlertsLookup), ...(recoveryCoverage ? { recoveryCoverage } : {}) };
+    const checked = await addLiveStatus(itineraries, TRIP_LIVE_BUDGET_MS, nowMs, tripLiveLookup, undefined, tripAlertsLookup);
+    // A line that's suspended or delayed: plan around it too, and offer what runs normally first.
+    const avoidRoutes = disruptedLines(checked);
+    if (avoidRoutes.size > 0) {
+      const around = await transitPlanner({ request: trip, origin, destination, nowMs, estimateFare, avoidRoutes })
+        .then((found) => addLiveStatus(found, TRIP_LIVE_BUDGET_MS, nowMs, tripLiveLookup, undefined, tripAlertsLookup))
+        .catch(() => []);
+      checked.push(...around);
+      checked.sort((a, b) => Date.parse(a.arrivalTime) - Date.parse(b.arrivalTime));
+    }
+    return { itineraries: orderByDisruption(checked, MAX_TRIP_RESULTS), ...(recoveryCoverage ? { recoveryCoverage } : {}) };
   },
 );
 

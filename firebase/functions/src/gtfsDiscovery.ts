@@ -428,6 +428,8 @@ export type AgencyLine = { routeId: string; shortName: string; color: string; pa
 
 // Coarser than route view's paths: the layers are seen zoomed out, and "all buses" is hundreds of lines.
 const LINE_LAYER_SIMPLIFY_METERS = 25;
+/** Bumped when what the saved lines hold changes; older files are then ignored. */
+export const MAP_LINES_FORMAT = 1;
 const LINE_LAYER_CONCURRENCY = 16;
 const agencyLinesCache = new Map<AgencyId, Promise<AgencyLine[]>>();
 

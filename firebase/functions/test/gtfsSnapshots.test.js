@@ -1545,6 +1545,32 @@ test('the saved line list is read back only in the format it was built for', asy
   }
 });
 
+test('an agency\'s saved map lines are read back, and another format or unreadable file is ignored', async () => {
+  const { readMapLines, saveMapLines } = require('../lib/gtfsSnapshots');
+  const fakeBucket = new FakeBucket();
+  const fresh = () => {
+    resetGtfsSnapshotStateForTests();
+    setGtfsSnapshotBucketForTests(fakeBucket);
+  };
+  process.env.GTFS_USE_CLOUD_STORAGE = 'true';
+  try {
+    fresh();
+    assert.equal(await readMapLines('lirr', 1), null);
+    const lines = [{ routeId: '1', color: '#00985F', paths: ['abc'] }];
+    await saveMapLines('lirr', 1, lines);
+    fresh();
+    assert.deepEqual(await readMapLines('lirr', 1), lines);
+    fresh();
+    assert.equal(await readMapLines('lirr', 2), null);
+    fakeBucket.objects.set('gtfs/v1/map-lines/lirr.json', { data: Buffer.from('not json'), generation: '9' });
+    fresh();
+    assert.equal(await readMapLines('lirr', 1), null);
+  } finally {
+    delete process.env.GTFS_USE_CLOUD_STORAGE;
+    resetGtfsSnapshotStateForTests();
+  }
+});
+
 test('the nearby index is read only while it matches the published snapshot', async () => {
   const { saveNearbyIndexObject } = require('../lib/gtfsSnapshots');
   const { nearbyIndexSource, resetNearbyIndexStateForTests } = require('../lib/gtfsNearbyIndex');

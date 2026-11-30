@@ -58,3 +58,22 @@ it('discards recovery after a trip ends or its evidence becomes invalid', async 
   expect(hook.result.current.active).toBeNull();
   hook.unmount();
 });
+
+it('takes another departure without leaving the trip, keeping the rider\'s place and saving it', async () => {
+  const hook = renderHook(() => useActiveTrip('alice'));
+  await waitFor(() => expect(hook.result.current.status).toBe('idle'));
+  await act(async () => { await hook.result.current.start(input()); });
+  const previous = hook.result.current.active!;
+  const change = { sessionId: previous.sessionId, selectionFingerprint: previous.selection.fingerprint, itinerary: { ...nextJourney(), id: previous.itinerary.id } };
+  await act(async () => { expect(await hook.result.current.changeDepartures({ ...change, sessionId: 'another' })).toBe(false); });
+  await act(async () => { expect(await hook.result.current.changeDepartures(change)).toBe(true); });
+  const next = hook.result.current.active!;
+  expect([next.sessionId, next.startedAt, next.cursor]).toEqual([previous.sessionId, previous.startedAt, previous.cursor]);
+  expect((next.itinerary.steps[1] as TransitStep).tripId).toBe('bus-a-next');
+  const saved = (await readNavigationDocument('alice')).active!;
+  expect(saved.nativeSnapshot?.itinerary.steps[1]).toMatchObject({ tripId: 'bus-a-next' });
+  expect(saved.request.destination).toEqual(previous.destination);
+  // What was picked from an older version of the trip no longer applies.
+  await act(async () => { expect(await hook.result.current.changeDepartures(change)).toBe(false); });
+  hook.unmount();
+});

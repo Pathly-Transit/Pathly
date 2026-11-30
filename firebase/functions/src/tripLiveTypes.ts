@@ -35,7 +35,7 @@ export type ResolvedTripRun = {
 };
 
 export type TripLiveReason = 'schedule-mismatch' | 'not-found' | 'ambiguous-run' | 'missing-timestamp'
-  | 'future-timestamp' | 'stale' | 'unsupported-feed' | 'timeout' | 'feed-unavailable' | 'no-prediction';
+  | 'future-timestamp' | 'stale' | 'unsupported-feed' | 'timeout' | 'feed-unavailable' | 'no-prediction' | 'line-suspended';
 
 /** Times are predictions, never evidence that the rider or vehicle has passed a checkpoint. */
 export type TripLegObservation = {

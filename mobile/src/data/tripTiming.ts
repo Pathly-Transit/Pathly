@@ -34,6 +34,8 @@ export type TripTimingProjection = {
   expiresAt: number | null;
   legs: TripLegTiming[];
   connections: TripConnectionTiming[];
+  /** When this was projected, for saying how old its live times are. */
+  projectedAt: number;
   /** A projected connection failure/disruption, never proof of a vehicle having departed. */
   infeasible: boolean;
 };
@@ -47,6 +49,8 @@ export type TripTimingOptions = {
 
 const MAX_SOURCE_AGE_MS = 90_000;
 const FUTURE_ALLOWANCE_MS = 30_000;
+/** A ride this late with nothing newer known may be over; before that, its arrival moves with the clock. */
+const MAX_OVERDUE_MS = 15 * 60_000;
 const at = (time: string) => Date.parse(time);
 const validTime = (time: unknown): time is string => typeof time === 'string' && Number.isFinite(at(time));
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
@@ -58,6 +62,26 @@ export function tripLiveRequests(itinerary: Itinerary | null | undefined): TripL
     const runRef = step.kind === 'transit' ? parseTripRunRef(step.runRef) : null;
     return runRef ? [{ legKey: tripLegKey(index), runRef }] : [];
   }).slice(0, 12);
+}
+
+/**
+ * A newer answer, keeping a ride's last prediction (as stale) where that answer has nothing on it:
+ * a timed-out feed or a lost connection shouldn't take back what was already known.
+ */
+export function keepLastPredictions(previous: TripLiveResponse | null | undefined, next: TripLiveResponse): TripLiveResponse {
+  const kept = (previous?.legs ?? []).filter((old) => old.status === 'predicted' && old.observedAt !== null
+    && !next.legs.some((leg) => leg.legKey === old.legKey && (leg.observedAt !== null || !sameTripRunRef(leg.runRef, old.runRef))));
+  if (kept.length === 0) return next;
+  const keys = new Set(kept.map((leg) => leg.legKey));
+  return { ...next, legs: [...next.legs.filter((leg) => !keys.has(leg.legKey)), ...kept.map((leg) => ({ ...leg, state: 'stale' as const }))].slice(0, 12) };
+}
+
+/** What to tell the rider about times that aren't current; nothing when they are. */
+export function tripTimingNote(projection: TripTimingProjection): string | undefined {
+  if (projection.arrivalTime === null) return 'Checking your arrival and connections.';
+  if (projection.confidence !== 'stale' || projection.observedAt === null) return undefined;
+  const minutes = Math.max(1, Math.round((projection.projectedAt - projection.observedAt) / 60_000));
+  return `Using live times from ${minutes} min ago until new ones come in.`;
 }
 
 function observationFor(step: TransitStep, index: number, response: TripLiveResponse | null, now: number): TripLegObservation | null {
@@ -124,13 +148,14 @@ export function projectTripTiming(itinerary: Itinerary, response: TripLiveRespon
     let departs = step.from.time;
     let arrives = step.to.time;
     let confidence: TripTimingConfidence = observation?.state === 'stale' ? 'stale' : 'scheduled';
-    if (fresh && observation.status === 'predicted') {
+    // The last prediction is a better estimate than the timetable, even once it's no longer current.
+    if (observation && observation.state !== 'unknown' && observation.status === 'predicted') {
       if (observation.departs && !observation.departureNoData) departs = observation.departs;
       if (observation.arrives && !observation.arrivalNoData) arrives = observation.arrives;
       else if (observation.departs && !observation.arrivalNoData) arrives = new Date(at(departs) + step.durationSeconds * 1000).toISOString();
-      confidence = observation.arrives && !observation.arrivalNoData
+      if (fresh) confidence = observation.arrives && !observation.arrivalNoData
         ? observation.departs && !observation.departureNoData && !observation.departureInferred && !observation.arrivalInferred ? 'live' : 'estimated' : 'estimated';
-      if (observation.arrivalNoData) confidence = 'unavailable';
+      if (fresh && observation.arrivalNoData) confidence = 'unavailable';
       if (at(arrives) < at(departs)) { departs = step.from.time; arrives = step.to.time; confidence = 'unavailable'; }
     }
     const boardOnlySkip = boarded && observation?.boardSkipped === true && !observation.alightSkipped;
@@ -188,16 +213,26 @@ export function projectTripTiming(itinerary: Itinerary, response: TripLiveRespon
   const lastWalkInProgress = cursor && cursor.phase !== 'arrived' && (!last || cursor.stepIndex > last.stepIndex);
   const projectedArrival = lastWalkInProgress && remainingWalk !== null ? new Date(now + remainingWalk * 1000).toISOString()
     : last ? new Date(at(last.arrives) + tailSeconds * 1000).toISOString() : itinerary.arrivalTime;
+  // Under way past its expected arrival (underground, say): soonest is now, plus the walk still left after the ride.
+  const underWay = cursor !== undefined && cursor.phase !== 'arrived';
+  const soonest = now + (last && !last.completed ? tailSeconds * 1000 : 0);
+  const overdue = underWay && at(projectedArrival) < soonest;
+  const lost = underWay && now - at(projectedArrival) > MAX_OVERDUE_MS;
+  const shownArrival = overdue && !lost ? new Date(soonest).toISOString() : projectedArrival;
   const stale = pending.some((leg) => leg.confidence === 'stale');
   const unavailable = pending.some((leg) => leg.confidence === 'unavailable');
+  // A cancellation that's no longer current still rules out promising an arrival.
+  const disrupted = pending.some((leg) => leg.state === 'stale' && (leg.status === 'cancelled'
+    || (leg.status === 'skips-stop' && !(leg.boarded && leg.observation?.boardSkipped === true && !leg.observation.alightSkipped))));
   const hasLive = pending.some((leg) => leg.state === 'fresh' && leg.status === 'predicted');
   const hasSchedule = pending.some((leg) => leg.confidence === 'scheduled');
-  const confidence: TripTimingConfidence = blocked || brokenConnection || unavailable ? 'unavailable' : stale ? 'stale'
+  const confidence: TripTimingConfidence = blocked || brokenConnection ? 'unavailable' : stale ? 'stale'
+    : unavailable || overdue ? 'estimated'
     : lastWalkInProgress && remainingWalk !== null ? 'estimated'
       : pending.length > 0 && pending.every((leg) => leg.confidence === 'live') ? 'live'
       : hasLive || pending.some((leg) => leg.confidence === 'estimated') ? 'estimated' : 'scheduled';
-  // Passing a planned arrival is not evidence of arrival or a missed vehicle. Stop presenting it as a current ETA.
-  const arrivalTime = blocked || brokenConnection || unavailable || stale || (cursor && at(projectedArrival) < now && cursor.phase !== 'arrived') ? null : projectedArrival;
+  // Passing a planned arrival is not evidence of arrival or a missed vehicle. Long past it, stop presenting a current ETA.
+  const arrivalTime = blocked || brokenConnection || disrupted || lost ? null : shownArrival;
   const observations = pending.filter((leg) => leg.observedAt !== null);
   const observedAt = observations.length ? Math.min(...observations.map((leg) => leg.observedAt!)) : null;
   const expiries = pending.filter((leg) => leg.expiresAt !== null);
@@ -205,11 +240,11 @@ export function projectTripTiming(itinerary: Itinerary, response: TripLiveRespon
   const first = legs[0];
   const leadSeconds = first ? (at((itinerary.steps[first.stepIndex] as TransitStep).from.time) - at(itinerary.departureTime)) / 1000 : 0;
   const departureTime = first && !first.completed && !first.boarded ? new Date(at(first.departs) - leadSeconds * 1000).toISOString() : itinerary.departureTime;
-  const projectedItinerary: Itinerary = { ...itinerary, steps, departureTime, arrivalTime: projectedArrival,
-    durationSeconds: Math.max(0, (at(projectedArrival) - at(departureTime)) / 1000) };
+  const projectedItinerary: Itinerary = { ...itinerary, steps, departureTime, arrivalTime: shownArrival,
+    durationSeconds: Math.max(0, (at(shownArrival) - at(departureTime)) / 1000) };
   // `hasSchedule` deliberately prevents any consumer treating mixed scheduled legs as fully live.
   return { projectedItinerary, arrivalTime, confidence: arrivalTime === null && confidence !== 'stale' ? 'unavailable' : hasSchedule && confidence === 'live' ? 'estimated' : confidence,
-    observedAt, expiresAt, legs, connections, infeasible: blocked || connections.some((connection) => connection.status === 'missed' && connection.confidence === 'live') };
+    observedAt, expiresAt, legs, connections, projectedAt: now, infeasible: blocked || connections.some((connection) => connection.status === 'missed' && connection.confidence === 'live') };
 }
 
 /** A transient view plan only; selection and checkpoint ordering remain the baseline's. */

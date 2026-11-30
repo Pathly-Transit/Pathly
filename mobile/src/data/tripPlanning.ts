@@ -34,6 +34,8 @@ export type TransitStep = {
   from: TripStop;
   to: TripStop;
   stopCount: number;
+  /** A subway ride where both run: 'express' passes stops other trains make, 'local' makes stops others pass. */
+  service?: 'express' | 'local';
   durationSeconds: number;
   path: LatLng[];
   /** The stops in between, in order. */
@@ -676,6 +678,11 @@ export function transitSteps(itinerary: Itinerary): TransitStep[] {
 }
 
 /** The fare as a card shows it: the rider's fare type where it's known, else the adult one-way fare from the published fare rules, or unknown. */
+/** A trip's fare as shown; a trip that's all walking costs nothing. */
+export function itineraryFareLabel(itinerary: Pick<Itinerary, 'fare' | 'steps'>, fareType: FareType = 'full'): string {
+  return itinerary.steps.some((step) => step.kind === 'transit') ? fareLabel(itinerary.fare, fareType) : '$0.00';
+}
+
 export function fareLabel(fare: TripFare | undefined, fareType: FareType = 'full'): string {
   if (!fare) return 'Fare N/A';
   return riderFare(fare, fareType)?.text ?? fare.text;

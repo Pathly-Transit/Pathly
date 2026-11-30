@@ -1,10 +1,11 @@
 import { render } from '@testing-library/react-native';
+import { StyleSheet } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import { PlannedTripDetailView } from '../src/components/PlannedTripDetailView';
+import { currentCard, PlannedTripDetailView } from '../src/components/PlannedTripDetailView';
 import type { RideFix } from '../src/data/rideDetection';
 import { IDLE_WALK, nextWalkFollowState, type WalkFollowState } from '../src/data/tripAutoStart';
-import type { Itinerary, LatLng } from '../src/data/tripPlanning';
+import { itineraryFareLabel, type Itinerary, type LatLng } from '../src/data/tripPlanning';
 import { AppSettingsProvider } from '../src/theme/AppSettings';
 
 // The trip's vehicles come from the backend; none here, so only the walk can start a trip.
@@ -109,5 +110,39 @@ describe('Trip Details starting a trip the rider is already taking', () => {
     const screen = render(renderTrip(walking[0]!));
     for (const next of walking.slice(1)) screen.rerender(renderTrip(next));
     expect(screen.getByTestId('search-trip-go')).toBeTruthy();
+  });
+});
+
+describe('the card the rider is on', () => {
+  const cursor = (stepIndex: number, phase: string) => ({ checkpointOrdinal: 0, stepIndex, phase, lastAdvancedAt: 0 }) as never;
+
+  it('is the walk or the ride they are tracked on, and none while waiting or once there', () => {
+    expect(currentCard(itinerary, cursor(0, 'walking'))).toEqual({ part: 'walk', legIndex: 0 });
+    expect(currentCard(itinerary, cursor(1, 'waiting-to-board'))).toBeNull();
+    expect(currentCard(itinerary, cursor(1, 'riding'))).toEqual({ part: 'ride', legIndex: 0 });
+    expect(currentCard(itinerary, cursor(1, 'arrived'))).toBeNull();
+  });
+
+  it('has a thicker border', () => {
+    const view = (phase: string, stepIndex: number) => render(
+      <SafeAreaProvider initialMetrics={{ frame: { height: 844, width: 390, x: 0, y: 0 }, insets: { bottom: 34, left: 0, right: 0, top: 47 } }}>
+        <AppSettingsProvider initialReducedMotion={true}>
+          <PlannedTripDetailView destination="Demo end" isActive={true} isFavorite={false} itinerary={itinerary}
+            live={{ cursor: cursor(stepIndex, phase), progress: {} as never, followLocation: null, userLocation: null, userLocationStale: false, hurry: null, rideFix: null }}
+            onBack={() => undefined} onEnd={() => undefined} onStart={() => undefined} onToggleFavorite={() => undefined} origin="Here" />
+        </AppSettingsProvider>
+      </SafeAreaProvider>,
+    );
+    const border = (screen: ReturnType<typeof view>, id: string) => StyleSheet.flatten(screen.getByTestId(id).props.style).borderWidth;
+    const walking = view('walking', 0);
+    expect(border(walking, 'search-trip-walk-0')).toBeGreaterThan(border(walking, 'search-trip-step-0'));
+    walking.unmount();
+    const riding = view('riding', 1);
+    expect(border(riding, 'search-trip-step-0')).toBeGreaterThan(border(riding, 'search-trip-walk-0'));
+  });
+
+  it('a trip that is all walking costs nothing', () => {
+    expect(itineraryFareLabel({ steps: [itinerary.steps[0]!] })).toBe('$0.00');
+    expect(itineraryFareLabel(itinerary)).not.toBe('$0.00');
   });
 });

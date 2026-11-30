@@ -50,6 +50,22 @@ export function sourceFreshness(feedObservedAt: number | null, tripObservedAt: n
   return { state: expiresAt > nowMs ? 'fresh' : 'stale', observedAt, expiresAt };
 }
 
+/** A moving vehicle's prediction is too old once its own progress went unmeasured for this long. */
+export const MOVING_TRIP_MAX_AGE_MS = 5 * 60_000;
+
+/**
+ * How fresh a full feed's prediction for one trip is. Some producers (LIRR) only re-stamp a trip
+ * when its prediction changes, so a train that hasn't left carries an old time though the feed
+ * repeats it every few seconds: a fresh feed vouches for it. A trip under way must also have been
+ * measured lately (`settled` false), so a vehicle that went silent doesn't stay live.
+ */
+export function predictionFreshness(feedObservedAt: number | null, tripObservedAt: number | null, settled: boolean, nowMs = Date.now()): SourceFreshness {
+  const strict = sourceFreshness(feedObservedAt, tripObservedAt, nowMs);
+  if (strict.state === 'unknown' || feedObservedAt === null || tripObservedAt === null) return strict;
+  const feed = sourceFreshness(feedObservedAt, null, nowMs);
+  return feed.state === 'fresh' && (settled || nowMs - tripObservedAt <= MOVING_TRIP_MAX_AGE_MS) ? feed : strict;
+}
+
 const feedCache = new Map<string, { expiresAt: number; promise: Promise<RealtimeFeed> }>();
 
 /**

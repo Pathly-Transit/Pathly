@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react-native';
 
-import { matchedTripStatus, useTripLiveStatus } from '../src/hooks/useTripLiveStatus';
+import { TRIP_STATUS_POLL_MS, TRIP_STATUS_RETRY_MS, matchedTripStatus, useTripLiveStatus } from '../src/hooks/useTripLiveStatus';
 import { tripLiveRequests } from '../src/data/tripTiming';
 import type { Itinerary } from '../src/data/tripPlanning';
 import { ETA_NOW, nativeJourney, nativeObservation, nativeResponse, nativeRun } from './fixtures/nativeJourney';
@@ -63,6 +63,33 @@ it('rejects a late account/session reply, including A to B to A', async () => {
   await act(async () => { first.resolve({ data: nativeResponse([nativeObservation(1, { status: 'cancelled' })]) }); });
   expect(hook.result.current.statuses?.legs.every((leg) => leg.status === 'predicted')).toBe(true);
   hook.unmount();
+});
+
+it('keeps the last times through a lost connection and retries soon', async () => {
+  const hook = render();
+  await act(async () => {});
+  mockCall.mockRejectedValueOnce(new Error('offline'));
+  await act(async () => { await jest.advanceTimersByTimeAsync(TRIP_STATUS_POLL_MS); });
+  expect(mockCall).toHaveBeenCalledTimes(2);
+  expect(hook.result.current.statuses?.legs).toHaveLength(2);
+  await act(async () => { await jest.advanceTimersByTimeAsync(TRIP_STATUS_RETRY_MS); });
+  expect(mockCall).toHaveBeenCalledTimes(3);
+  hook.unmount();
+});
+
+it('reopens with the saved times of the trip when there is no connection', async () => {
+  const first = render();
+  await act(async () => {});
+  first.unmount();
+  mockCall.mockReset().mockRejectedValue(new Error('offline'));
+  const again = render();
+  await act(async () => { await jest.advanceTimersByTimeAsync(0); });
+  expect(again.result.current.statuses?.legs).toHaveLength(2);
+  again.unmount();
+  const another = renderHook((current: Props) => useTripLiveStatus(current), { initialProps: { ...props(), sessionId: 'trip-b' } });
+  await act(async () => { await jest.advanceTimersByTimeAsync(0); });
+  expect(another.result.current.statuses).toBeNull();
+  another.unmount();
 });
 
 it('does not renew source timestamps on repeated responses and drops duplicate/wrong-run observations', () => {
