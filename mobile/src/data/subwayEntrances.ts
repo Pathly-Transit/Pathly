@@ -1,7 +1,7 @@
 import type { LatLng } from './tripPlanning';
 import rows from './subwayEntrances.json';
 
-type EntranceRow = [complexId: number, lat: number, lng: number, type: string, access: 'both' | 'entry' | 'exit'];
+type EntranceRow = [complexId: number, lat: number, lng: number, type: string, access: 'both' | 'entry' | 'exit', street?: string];
 export type SubwayEntrance = { point: LatLng; label: string };
 
 const ENTRANCES = rows as EntranceRow[];
@@ -22,8 +22,12 @@ const TYPE_LABELS: Record<string, string> = {
   'Station House': 'Station house',
 };
 
-function entranceLabel(type: string, access: EntranceRow[4]): string {
-  const name = TYPE_LABELS[type] ?? type.replaceAll('/', ' or ');
+/** With a street, being a stair or a doorway to the street goes without saying. */
+const PLAIN_TYPES = new Set(['Stair', 'Easement - Street']);
+
+function entranceLabel(type: string, access: EntranceRow[4], street?: string): string {
+  const kind = TYPE_LABELS[type] ?? type.replaceAll('/', ' or ');
+  const name = !street ? kind : PLAIN_TYPES.has(type) ? street : `${kind}, ${street}`;
   if (access === 'exit') return `${name} (exit only)`;
   if (access === 'entry') return `${name} (entrance only)`;
   return name;
@@ -44,5 +48,5 @@ export function subwayEntrancesAt(point: LatLng): SubwayEntrance[] {
   const complexId = nearest[0];
   return ENTRANCES
     .filter((row) => row[0] === complexId && metersBetween(row[1], row[2], point) <= STATION_REACH_METERS)
-    .map((row) => ({ point: { lat: row[1], lng: row[2] }, label: entranceLabel(row[3], row[4]) }));
+    .map((row) => ({ point: { lat: row[1], lng: row[2] }, label: entranceLabel(row[3], row[4], row[5]) }));
 }

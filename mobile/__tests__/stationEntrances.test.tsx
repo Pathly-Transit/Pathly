@@ -155,3 +155,20 @@ describe('Route View stop list', () => {
     expect(screen.queryByText('2 entrances')).toBeNull();
   });
 });
+
+describe('an entrance whose street is known', () => {
+  const at = { lat: 40.75, lon: -73.99, access: 'both' as const, corner: 'NE' as const, street: 'Broadway & W 34 St' };
+
+  it('is named by it, saying what it is only when that matters', () => {
+    expect(entranceLabel({ ...at, kind: 'stair' })).toBe('Broadway & W 34 St');
+    expect(entranceLabel({ ...at, kind: 'street', access: 'exit' })).toBe('Broadway & W 34 St (exit only)');
+    expect(entranceLabel({ ...at, kind: 'elevator' })).toBe('Elevator, Broadway & W 34 St');
+    expect(entranceInstruction({ ...at, kind: 'stair' }, 'enter')).toBe('Enter at Broadway & W 34 St');
+    expect(entranceInstruction({ ...at, kind: 'escalator' }, 'exit')).toBe('Exit by the escalator at Broadway & W 34 St');
+    expect(entranceRows([{ ...at, kind: 'stair' }, { ...at, kind: 'street' }, { ...at, kind: 'elevator' }])).toEqual(['Broadway & W 34 St (2 entrances)', 'Elevator, Broadway & W 34 St']);
+  });
+
+  it('keeps its street from a payload', () => {
+    expect(parseEntrances([{ ...at, kind: 'stair' }, { ...at, kind: 'stair', street: 7 }])!.map(({ street }) => street)).toEqual(['Broadway & W 34 St', undefined]);
+  });
+});

@@ -80,9 +80,19 @@ function withoutConnection(step: TransitStep): TransitStep {
   return rest;
 }
 
+/** A trip under way: what's already done or boarded stays, and nothing moves that the rider didn't pick. */
+export type DeparturesUnderWay = {
+  /** Transit legs finished or boarded, from the start. */
+  lockedLegs: number;
+  /** When the last of those is expected to arrive, when it's not its planned time. */
+  lockedArrival?: string;
+  /** What's left of the walk to the next ride; the whole planned walk when unknown. */
+  walkSeconds?: number;
+};
+
 type Retimed = { itinerary: Itinerary; earliest: number[] };
 
-function retime(itinerary: Itinerary, choices: DepartureChoices, nowMs: number): Retimed {
+function retime(itinerary: Itinerary, choices: DepartureChoices, nowMs: number, underWay?: DeparturesUnderWay): Retimed {
   const walks = walksBefore(itinerary.steps);
   const earliest: number[] = [];
   let legIndex = 0;
@@ -94,7 +104,15 @@ function retime(itinerary: Itinerary, choices: DepartureChoices, nowMs: number):
     if (step.kind !== 'transit') return step;
     const index = legIndex;
     legIndex += 1;
-    const walkMs = (walks[index] ?? 0) * 1000;
+    if (underWay && index < underWay.lockedLegs) {
+      earliest.push(Infinity);
+      previousArrival = index === underWay.lockedLegs - 1 && underWay.lockedArrival ? ms(underWay.lockedArrival) : ms(step.to.time);
+      return step;
+    }
+    const nextRide = underWay !== undefined && index === underWay.lockedLegs;
+    // Off the last vehicle already: what's left of the walk counts from now.
+    const walkMs = (nextRide ? underWay.walkSeconds ?? walks[index] ?? 0 : walks[index] ?? 0) * 1000;
+    if (nextRide && previousArrival !== null) previousArrival = Math.max(previousArrival, underWay.walkSeconds === undefined ? 0 : nowMs);
     // The first leg can be caught after walking from now; later ones after the previous arrival.
     const canMake = previousArrival === null ? nowMs + walkMs : previousArrival + walkMs;
     earliest.push(canMake);
@@ -102,6 +120,7 @@ function retime(itinerary: Itinerary, choices: DepartureChoices, nowMs: number):
     const chosen = choices.get(index);
     const picked = chosen !== undefined ? options.find((option) => (departureChoiceKey(option) === chosen || option.departs === chosen) && ms(option.departs) >= canMake) : undefined;
     let option = picked;
+    if (!option && underWay && !shifted) option = plannedDeparture(step);
     if (!option) {
       const planned = plannedDeparture(step);
       // The first leg keeps its planned time unless the rider picks another, or can no longer walk
@@ -140,8 +159,8 @@ function retime(itinerary: Itinerary, choices: DepartureChoices, nowMs: number):
 }
 
 /** The trip with the rider's picked departures, later legs moved to connections they can make. */
-export function retimeItinerary(itinerary: Itinerary, choices: DepartureChoices, nowMs: number): Itinerary {
-  const retimed = retime(itinerary, choices, nowMs).itinerary;
+export function retimeItinerary(itinerary: Itinerary, choices: DepartureChoices, nowMs: number, underWay?: DeparturesUnderWay): Itinerary {
+  const retimed = retime(itinerary, choices, nowMs, underWay).itinerary;
   // Unchanged (nothing picked, the planned departure still makeable): the same trip, so memos hold.
   return retimed.steps.every((step, index) => step === itinerary.steps[index]) ? itinerary : retimed;
 }
@@ -150,12 +169,12 @@ export function retimeItinerary(itinerary: Itinerary, choices: DepartureChoices,
  * Each transit leg's departures for its box (an empty list for a leg with no others to pick):
  * which one the trip takes, and whether it can still be made.
  */
-export function legDepartureOptions(itinerary: Itinerary, choices: DepartureChoices, nowMs: number): LegDepartureOption[][] {
-  const { itinerary: retimed, earliest } = retime(itinerary, choices, nowMs);
+export function legDepartureOptions(itinerary: Itinerary, choices: DepartureChoices, nowMs: number, underWay?: DeparturesUnderWay): LegDepartureOption[][] {
+  const { itinerary: retimed, earliest } = retime(itinerary, choices, nowMs, underWay);
   const original = itinerary.steps.filter((step): step is TransitStep => step.kind === 'transit');
   const updated = retimed.steps.filter((step): step is TransitStep => step.kind === 'transit');
   return original.map((step, index) => {
-    if (!step.departures || step.departures.length < 2) return [];
+    if (!step.departures || step.departures.length < 2 || (underWay && index < underWay.lockedLegs)) return [];
     const selected = updated[index]!;
     const taken = ms(selected.from.time);
     return departuresOf(step).map((option) => ({

@@ -44,6 +44,13 @@ jest.mock('@expo-google-fonts/nunito/useFonts', () => ({
 }));
 
 // Deterministic Google Places fixtures; no network in tests.
+// Opening search also calls planTrip to warm it (backendWarmup.test.tsx); here that call would pass for a plan.
+const mockWarmTripSearch = jest.fn();
+jest.mock('../src/data/backendWarmup', () => ({
+  ...jest.requireActual('../src/data/backendWarmup'),
+  warmTripSearch: () => mockWarmTripSearch(),
+}));
+
 jest.mock('../src/data/placesSearch', () => {
   const places = {
     'terry-road-smithtown': { id: 'terry-road-smithtown', title: '123 Terry Rd', subtitle: 'Smithtown, NY, USA' },
@@ -515,7 +522,10 @@ describe('Pathly prototype navigation', () => {
   };
 
   it('opens route results from search and preserves editable criteria across controls', async () => {
+    mockWarmTripSearch.mockClear();
     const screen = await openResults();
+    // The planner starts loading as search opens.
+    expect(mockWarmTripSearch).toHaveBeenCalled();
 
     expect(screen.getByLabelText(/^Trip (origin|destination), 123 Terry Rd$/)).toBeTruthy();
     fireEvent.press(screen.getByTestId('origin-field'));

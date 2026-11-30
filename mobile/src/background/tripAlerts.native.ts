@@ -11,7 +11,7 @@ import { tripDisruptionFor } from '../data/tripDisruptions';
 import { presentTripDisruption } from '../data/tripDisruptionStorage';
 import type { TripLiveRequest, TripLiveResponse } from '../data/tripLiveTypes';
 import type { Itinerary } from '../data/tripPlanning';
-import { projectNavigationTiming, projectTripTiming, tripLiveRequests } from '../data/tripTiming';
+import { keepLastPredictions, projectNavigationTiming, projectTripTiming, tripLiveRequests } from '../data/tripTiming';
 import { auth, callable } from '../lib/firebase';
 import { clearTripNotification, notifyTripDisruptionAccepted, showTripNotificationAccepted } from '../lib/notifications';
 import { advanceTripAlerts, parseBackgroundLiveStatus, sameTripAlertOwner, tripAlertState, type TripAlertOwner, type TripAlertState } from './tripAlertState';
@@ -169,7 +169,7 @@ async function refreshLiveStatus(state: TripAlertState, itinerary: Itinerary, no
   const timeout = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), BACKGROUND_STATUS_TIMEOUT_MS); });
   const response = await Promise.race([liveRequest.promise, timeout]);
   if (timer) clearTimeout(timer);
-  return { ...attempted, ...(response ? { liveStatus: response } : {}) };
+  return { ...attempted, ...(response ? { liveStatus: keepLastPredictions(state.liveStatus, response) } : {}) };
 }
 
 if (!TaskManager.isTaskDefined(BACKGROUND_TRIP_TASK)) {

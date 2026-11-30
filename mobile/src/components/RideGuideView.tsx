@@ -5,7 +5,7 @@ import type { NavigationGuidance } from '../data/enrouteNavigation';
 import { rideGuideItinerary, rideStopTimes, type RideGuideRequest } from '../data/rideGuide';
 import { departureChoiceKey, legDepartureOptions, retimeItinerary, type DepartureChoices } from '../data/tripDepartures';
 import { rideRunSeedKey, sameTripRunRef } from '../data/tripRunRef';
-import { projectTripTiming, type TripTimingProjection } from '../data/tripTiming';
+import { projectTripTiming, tripTimingNote, type TripTimingProjection } from '../data/tripTiming';
 import type { TripDisruption } from '../data/tripDisruptions';
 import { formatTripClock, type Itinerary, type LatLng, type TransitStep } from '../data/tripPlanning';
 import { useUserPreferences } from '../data/userPreferences';
@@ -14,7 +14,7 @@ import { useClock } from '../hooks/useClock';
 import { useTripVehicles } from '../hooks/useTripVehicles';
 import { useTheme } from '../theme/AppSettings';
 import { ActiveTripNotices } from './ActiveTripNotices';
-import { toTripDetailModel, useLiveFollow, useLiveVehicles, type LiveTripFollow } from './PlannedTripDetailView';
+import { currentCard, toTripDetailModel, useLiveFollow, useLiveVehicles, type LiveTripFollow } from './PlannedTripDetailView';
 import { TripDisruptionNotice } from './TripDisruptionNotice';
 import { SharedTripDetailView, tripDetailMapPadding } from './SharedTripDetailView';
 import { TripMap } from './TripMap';
@@ -129,9 +129,8 @@ export function RideGuideView({ follow: followTrip = null, live = null, timing =
   const model = {
     ...toTripDetailModel(projection!.projectedItinerary, request.stops[0]!.name, alight.name, false, colors.primary, departures, preferences.travel.fareType),
     arriveTime: projection!.arrivalTime ? formatTripClock(projection!.arrivalTime) : 'Updating…',
-    arrivalLabel: projection!.confidence === 'estimated' ? 'Expected arrival' : 'Arrive',
-    detailNote: projection!.confidence === 'stale' ? 'Live timing is out of date. Checking for an update.'
-      : projection!.confidence === 'unavailable' ? 'Checking your arrival and connections.' : undefined,
+    arrivalLabel: projection!.arrivalTime && (projection!.confidence === 'estimated' || projection!.confidence === 'stale') ? 'Expected arrival' : 'Arrive',
+    detailNote: tripTimingNote(projection!),
     // No fare is known for a ride picked this way; the page doesn't guess one.
     fare: '',
     contextLabel: 'Ride',
@@ -159,6 +158,7 @@ export function RideGuideView({ follow: followTrip = null, live = null, timing =
         },
       }}
       beforeSteps={<>{live && disruption && onDismissDisruption ? <TripDisruptionNotice notice={disruption} onDismiss={onDismissDisruption} /> : null}{following ? <>{following.adminPanel}<ActiveTripNotices hurry={following.hurry} reportRoute={following.currentRoute} reportTripId={reportTripId} ride={following.ride} rideFix={following.rideFix} /></> : null}</>}
+      current={live && following?.cursor && followingSelection ? currentCard(live.itinerary, following.cursor) : null}
       interactiveMap={true}
       isFavorite={false}
       locationSelected={following ? follow.following : centered}

@@ -2,14 +2,14 @@ import type { LatLng, TransitStep, TripStep } from './tripPlanning';
 
 /**
  * A station's ways in and out, as the backend serves them with route stops and trip legs
- * (firebase/functions/src/stationEntrances.ts): subway and PATH stations only. No source names an
- * entrance's street, so each says which side of the station it's on (`corner`), when it isn't
- * right at the station's own point.
+ * (firebase/functions/src/stationEntrances.ts): subway and PATH stations only. The subway's say
+ * which corner they're at (`street`); otherwise each says which side of the station it's on
+ * (`corner`), when it isn't right at the station's own point.
  */
 export type EntranceKind = 'stair' | 'elevator' | 'escalator' | 'stair-escalator' | 'ramp' | 'street' | 'passage' | 'station-house' | 'walkway' | 'entrance';
 export type EntranceAccess = 'both' | 'entry' | 'exit';
 export type EntranceCorner = 'N' | 'NE' | 'E' | 'SE' | 'S' | 'SW' | 'W' | 'NW';
-export type StationEntrance = { lat: number; lon: number; kind: EntranceKind; access: EntranceAccess; corner?: EntranceCorner };
+export type StationEntrance = { lat: number; lon: number; kind: EntranceKind; access: EntranceAccess; corner?: EntranceCorner; street?: string };
 
 const KIND_NAMES: Record<EntranceKind, string> = {
   stair: 'Stair',
@@ -34,16 +34,18 @@ function sideName(corner: EntranceCorner | undefined): string | undefined {
   return corner.length === 2 ? `${SIDES[corner]} corner` : `${SIDES[corner]} side`;
 }
 
-/** A list row: "Stair, NE corner (exit only)", "Elevator, north side", "Entrance". */
+/** With a street, being a stair or a doorway to the street goes without saying. */
+const PLAIN_KINDS = new Set<EntranceKind>(['stair', 'street', 'entrance']);
+
+/** A list row: "Broadway & W 34 St", "Elevator, 6 Av & W 34 St", "Stair, NE corner (exit only)", "Elevator, north side", "Entrance". */
 export function entranceLabel(entrance: StationEntrance): string {
-  const name = KIND_NAMES[entrance.kind];
-  const side = sideName(entrance.corner);
   const access = entrance.access === 'exit' ? ' (exit only)' : entrance.access === 'entry' ? ' (entrance only)' : '';
-  return `${side ? `${name}, ${side}` : name}${access}`;
+  return `${entranceName(entrance)}${access}`;
 }
 
 /** An entrance's name alone, for a card already headed as the way in or out: "Stair, NE corner", "Elevator". */
 export function entranceName(entrance: StationEntrance): string {
+  if (entrance.street) return PLAIN_KINDS.has(entrance.kind) ? entrance.street : `${KIND_NAMES[entrance.kind]}, ${entrance.street}`;
   const side = sideName(entrance.corner);
   return side ? `${KIND_NAMES[entrance.kind]}, ${side}` : KIND_NAMES[entrance.kind];
 }
@@ -51,6 +53,7 @@ export function entranceName(entrance: StationEntrance): string {
 /** "Enter by the stair at the NE corner", "Exit on the north side", "Enter at the station entrance". */
 export function entranceInstruction(entrance: StationEntrance, use: 'enter' | 'exit'): string {
   const verb = use === 'enter' ? 'Enter' : 'Exit';
+  if (entrance.street) return `${verb}${PLAIN_KINDS.has(entrance.kind) ? '' : ` by the ${KIND_NAMES[entrance.kind].toLowerCase()}`} at ${entrance.street}`;
   const side = sideName(entrance.corner);
   const at = side ? `${entrance.corner!.length === 2 ? 'at' : 'on'} the ${side}` : null;
   // PATH's entrances say nothing about themselves but where they are.
@@ -86,6 +89,7 @@ export function entranceRows(entrances: readonly StationEntrance[]): string[] {
   }
   return [...groups.entries()].map(([label, { entrance, count }]) => {
     if (count === 1) return label;
+    if (entrance.street && PLAIN_KINDS.has(entrance.kind)) return `${label} (${count} entrances)`;
     const plural = KIND_PLURALS[entrance.kind];
     return `${count} ${plural}${label.slice(KIND_NAMES[entrance.kind].length)}`;
   });
@@ -119,7 +123,11 @@ export function parseEntrances(value: unknown): StationEntrance[] | undefined {
   const entrances = value.filter((item): item is StationEntrance => typeof item === 'object' && item !== null
     && Number.isFinite(item.lat) && Number.isFinite(item.lon) && KINDS.has(item.kind) && ACCESS.has(item.access)
     && (item.corner === undefined || CORNERS.has(item.corner)))
-    .map(({ lat, lon, kind, access, corner }) => (corner ? { lat, lon, kind, access, corner } : { lat, lon, kind, access }));
+    .map(({ lat, lon, kind, access, corner, street }) => ({
+      lat, lon, kind, access,
+      ...(corner ? { corner } : {}),
+      ...(typeof street === 'string' && street.length > 0 && street.length <= 100 ? { street } : {}),
+    }));
   return entrances.length > 0 ? entrances : undefined;
 }
 

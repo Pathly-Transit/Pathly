@@ -193,3 +193,30 @@ describe('saved place icons', () => {
     expect(savedPlaceIcon('Penn Station')).toBe('place');
   });
 });
+
+describe('changing departures under way', () => {
+  it('keeps the ride boarded, offers the rest, and moves nothing that was not picked', () => {
+    const underWay = { lockedLegs: 1 };
+    const [first, second] = legDepartureOptions(trip, new Map(), Date.parse(at(60)), underWay);
+    expect(first).toEqual([]);
+    expect(second!.map(({ selected, reachable }) => [selected, reachable])).toEqual([[true, true], [false, true], [false, true]]);
+    expect(retimeItinerary(trip, new Map(), Date.parse(at(60)), underWay)).toBe(trip);
+    const changed = retimeItinerary(trip, new Map([[1, at(35)]]), Date.parse(at(12)), underWay);
+    expect(changed.steps[1]).toBe(trip.steps[1]);
+    expect(transit(changed)[1]!.from.time).toBe(at(35));
+    expect(changed.arrivalTime).toBe(at(53));
+  });
+
+  it('counts a late ride against the connection, and the rest of a walk under way from now', () => {
+    const late = legDepartureOptions(trip, new Map(), Date.parse(at(12)), { lockedLegs: 1, lockedArrival: at(30) });
+    expect(late[1]!.map(({ reachable }) => reachable)).toEqual([false, true, true]);
+    // Two minutes of walking left of the five: the 10 can still be made at 8, not at 9.
+    const left = (minute: number) => legDepartureOptions(trip, new Map(), Date.parse(at(minute)), { lockedLegs: 0, walkSeconds: 120 })[0]![0]!.reachable;
+    expect([left(8), left(9)]).toEqual([true, false]);
+  });
+
+  it('moves a later ride only when an earlier pick misses it', () => {
+    const changed = retimeItinerary(trip, new Map([[0, at(20)]]), Date.parse(at(0)), { lockedLegs: 0 });
+    expect(transit(changed).map(({ from }) => from.time)).toEqual([at(20), at(35)]);
+  });
+});

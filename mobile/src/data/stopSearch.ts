@@ -1,4 +1,5 @@
 import { callable } from '../lib/firebase';
+import { whenWarm } from './backendWarmup';
 import type { PlaceKind, SearchPlace, StopRoute } from './placesSearch';
 
 /** Mirrors firebase/functions/src/stopSearch.ts's StopSuggestion. */
@@ -51,6 +52,7 @@ export function stopKindLabel(mode: StopSuggestion['mode'], agencyLabel: string)
 
 /** Pathly's own stops matching `query`, as search places that already know where they are. */
 export async function searchTransitStops(query: string, near?: { latitude: number; longitude: number } | null): Promise<SearchPlace[]> {
+  await whenWarm('searchTransitStops');
   const { data } = await searchTransitStopsCallable({ query, ...nearPoint(near) });
   return (data.stops ?? []).map((stop) => ({
     id: `stop:${stop.id}`,
@@ -78,6 +80,7 @@ export const isTransitPlace = (place: SearchPlace) => TRANSIT_KINDS.has(place.ki
 export async function addStationLines(places: readonly SearchPlace[], near?: { latitude: number; longitude: number } | null): Promise<Map<string, Pick<SearchPlace, 'routes' | 'agency'> & { title?: string }>> {
   const stations = places.filter((place) => isTransitPlace(place) && !place.routes?.length).slice(0, 8);
   if (stations.length === 0) return new Map();
+  await whenWarm('searchTransitStops');
   const { data } = await searchTransitStopsCallable({
     stations: stations.map((place) => ({ name: place.title, kind: place.kind as StationLookup['kind'] })),
     ...nearPoint(near),

@@ -4,8 +4,9 @@ import { httpsCallable } from 'firebase/functions';
 import { Text } from 'react-native';
 
 import { AuthProvider } from '../src/auth/AuthContext';
-import { WARMUP_WAIT_CAP_MS, warmBackend } from '../src/data/backendWarmup';
+import { SEARCH_REWARM_MS, WARMUP_WAIT_CAP_MS, resetBackendWarmupForTests, warmBackend, warmTripSearch } from '../src/data/backendWarmup';
 import { fetchNearbyTransit } from '../src/data/nearbyTransit';
+import { planTrip } from '../src/data/tripPlanning';
 
 const STONY_BROOK = { latitude: 40.9203, longitude: -73.1285 };
 
@@ -35,6 +36,40 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 beforeEach(() => {
   callableNamed('findNearbyTransit').mockClear();
   callableNamed('getRouteGeometry').mockClear();
+});
+
+describe('search warm-up', () => {
+  beforeEach(() => {
+    resetBackendWarmupForTests();
+    callableNamed('searchTransitStops').mockClear();
+    callableNamed('planTrip').mockClear();
+  });
+  afterEach(() => resetBackendWarmupForTests());
+
+  it('warms stop search and the planner, again only once they may have shut down', () => {
+    warmTripSearch(0);
+    warmTripSearch(SEARCH_REWARM_MS - 1);
+    expect(warmupCalls('searchTransitStops')).toEqual([[{ warmup: true }]]);
+    expect(warmupCalls('planTrip')).toEqual([[{ warmup: true }]]);
+    warmTripSearch(SEARCH_REWARM_MS);
+    expect(warmupCalls('planTrip')).toHaveLength(2);
+  });
+
+  it('sends a plan to the server being warmed, not to a second one', async () => {
+    let finish = () => {};
+    callableNamed('planTrip').mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve({ data: { warmed: true } }); }));
+    warmTripSearch();
+    const place = { id: 'stop:lirr:1', title: 'Penn Station', subtitle: '', location: { latitude: 40.7506, longitude: -73.9935 } };
+    const plan = planTrip({
+      endpoints: { origin: 'Current location', destination: place.title, destinationPlace: place },
+      location: STONY_BROOK, time: { mode: 'now' } as never, preference: 'fastest', modes: ['rail'],
+    });
+    await flush();
+    expect(callableNamed('planTrip')).toHaveBeenCalledTimes(1);
+    finish();
+    await expect(plan).resolves.toMatchObject({ ok: true });
+    expect(callableNamed('planTrip')).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('backend warm-up', () => {

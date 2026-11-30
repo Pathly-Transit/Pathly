@@ -1,7 +1,9 @@
 import { HttpsError } from 'firebase-functions/v2/https';
 
 import { AGENCY_CONFIGS, agencyConfig, type AgencyId } from './gtfsAgencies';
-import { fetchRealtimeFeed, type RealtimeFeed } from './gtfsRealtime';
+import type { LineAlert } from './gtfsAlerts';
+import { GTFS_SOURCE_MAX_AGE_MS, fetchRealtimeFeed, type RealtimeFeed } from './gtfsRealtime';
+import { alertDisruption } from './tripLive';
 import { observeSelectedRun, unknownTripObservation } from './tripLiveSelection';
 import type { ResolvedTripRun, TripLiveRequest, TripLiveResponse, TripRunRef } from './tripLiveTypes';
 import { resolveSelectedRun } from './tripRunSchedule';
@@ -71,13 +73,30 @@ async function selectedFeeds(ref: TripRunRef): Promise<RealtimeFeed[]> {
 type SelectedStatusDependencies = {
   resolveRun?: (ref: TripRunRef) => Promise<ResolvedTripRun | null>;
   feedsFor?: (ref: TripRunRef) => Promise<RealtimeFeed[]>;
+  /** The line's alerts, to tell an unplanned suspension the live feed doesn't show; none when not given. */
+  alertsFor?: (ref: TripRunRef) => Promise<readonly LineAlert[]>;
   unavailableAgencies?: ReadonlySet<AgencyId>;
   nowMs?: number;
   budgetMs?: number;
 };
 
+const stationOf = (stopId: string) => stopId.replace(/[NS]$/, '');
+
+/**
+ * Whether an unplanned suspension in effect stops this ride. Planned work is in the trip's results
+ * already; a part of the line counts only when the alert names a stop of the ride.
+ */
+export function rideSuspended(alerts: readonly LineAlert[], run: ResolvedTripRun, nowMs: number): boolean {
+  const board = run.stops.findIndex((stop) => stop.stopId === run.runRef.boardStopId && stop.occurrence === run.runRef.boardOccurrence);
+  const alight = run.stops.findIndex((stop) => stop.stopId === run.runRef.alightStopId && stop.occurrence === run.runRef.alightOccurrence);
+  const onRide = new Set(run.stops.slice(Math.max(0, board), alight + 1).map((stop) => stationOf(stop.stopId)));
+  return alerts.some((alert) => !alert.upcoming && !/^planned/i.test(alert.mtaType ?? '') && alert.kind === 'suspended' && alertDisruption(alert) === 'out'
+    && (alert.periods.length === 0 || alert.periods.some((period) => period.start * 1000 <= nowMs && (period.end === 0 || period.end * 1000 >= nowMs)))
+    && (alert.stopIds.length === 0 || alert.stopIds.some((stopId) => onRide.has(stationOf(stopId)))));
+}
+
 /** Batched status for chosen runs only: never searches alternatives or changes a journey. */
-export async function selectedTripStatus(request: TripLiveRequest, { resolveRun = resolveSelectedRun, feedsFor = selectedFeeds, unavailableAgencies, nowMs, budgetMs = SELECTED_STATUS_BUDGET_MS }: SelectedStatusDependencies = {}): Promise<TripLiveResponse> {
+export async function selectedTripStatus(request: TripLiveRequest, { resolveRun = resolveSelectedRun, feedsFor = selectedFeeds, alertsFor, unavailableAgencies, nowMs, budgetMs = SELECTED_STATUS_BUDGET_MS }: SelectedStatusDependencies = {}): Promise<TripLiveResponse> {
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<void>((resolve) => { timer = setTimeout(resolve, budgetMs); });
   const legs = await Promise.all(request.legs.map(async ({ legKey, runRef }) => {
@@ -85,8 +104,12 @@ export async function selectedTripStatus(request: TripLiveRequest, { resolveRun 
       if (unavailableAgencies?.has(runRef.agencyId)) return unknownTripObservation(legKey, runRef, 'feed-unavailable');
       const run = await resolveRun(runRef);
       if (!run) return unknownTripObservation(legKey, runRef, 'schedule-mismatch');
-      const feeds = await feedsFor(runRef);
-      return feeds.length === 0 ? unknownTripObservation(legKey, runRef, 'unsupported-feed') : observeSelectedRun(feeds, run, legKey, nowMs ?? Date.now());
+      const [feeds, alerts] = await Promise.all([feedsFor(runRef), alertsFor ? alertsFor(runRef).catch(() => []) : []]);
+      const at = nowMs ?? Date.now();
+      const observed = feeds.length === 0 ? unknownTripObservation(legKey, runRef, 'unsupported-feed') : observeSelectedRun(feeds, run, legKey, at);
+      // A train already seen past the rider's stop is still running, whatever the line's alert says.
+      if (!observed.boardPassed && rideSuspended(alerts, run, at)) return { legKey, runRef, state: 'fresh' as const, status: 'cancelled' as const, observedAt: at, expiresAt: at + GTFS_SOURCE_MAX_AGE_MS, reason: 'line-suspended' as const };
+      return observed;
     })().catch(() => unknownTripObservation(legKey, runRef, 'feed-unavailable'));
     return Promise.race([work, deadline.then(() => unknownTripObservation(legKey, runRef, 'timeout'))]);
   }));

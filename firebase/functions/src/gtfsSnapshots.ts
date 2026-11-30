@@ -1597,6 +1597,52 @@ export function readLineIndex(format: number, nowMs = Date.now()): Promise<unkno
   return lines;
 }
 
+// Every searchable stop with its lines (stopSearch.ts), saved by each daily refresh so a cold
+// search reads one small file instead of downloading every agency's timetables.
+const STOP_SEARCH_INDEX_OBJECT = `${SNAPSHOT_ROOT}/stops.json`;
+
+export async function saveStopSearchIndexObject(body: string): Promise<void> {
+  await bucket().file(STOP_SEARCH_INDEX_OBJECT).save(body, { contentType: 'application/json', resumable: false });
+}
+
+/** The saved stop search index's text, or null when there is none or it can't be read. */
+export function readStopSearchIndexObject(): Promise<string | null> {
+  if (!remoteSnapshotsEnabled()) return Promise.resolve(null);
+  return withTimeout(bucket().file(STOP_SEARCH_INDEX_OBJECT).download(), SNAPSHOT_CHECK_TIMEOUT_MS, 'stop search index read timed out')
+    .then(([data]) => data.toString('utf8'))
+    .catch((error: unknown) => {
+      if (!isNotFound(error)) logger.warn('Could not read the stop search index', { reason: error instanceof Error ? error.message : String(error) });
+      return null;
+    });
+}
+
+// Each agency's lines as the map layers draw them (gtfsDiscovery.ts's getAgencyLines), saved by
+// each daily refresh so a cold instance answers without loading the agency's timetables.
+const mapLinesObject = (agencyId: AgencyId) => `${SNAPSHOT_ROOT}/map-lines/${agencyId}.json`;
+const mapLinesCache = new Map<AgencyId, { readAtMs: number; lines: Promise<unknown[] | null> }>();
+
+export async function saveMapLines(agencyId: AgencyId, format: number, lines: readonly unknown[]): Promise<void> {
+  await bucket().file(mapLinesObject(agencyId)).save(JSON.stringify({ format, lines }), { contentType: 'application/json', resumable: false });
+}
+
+/** The saved lines, or null when there are none of this `format` or they can't be read. Kept for a few minutes per instance. */
+export function readMapLines(agencyId: AgencyId, format: number, nowMs = Date.now()): Promise<unknown[] | null> {
+  if (!remoteSnapshotsEnabled()) return Promise.resolve(null);
+  const cached = mapLinesCache.get(agencyId);
+  if (cached && nowMs - cached.readAtMs < MANIFEST_CHECK_INTERVAL_MS) return cached.lines;
+  const lines = withTimeout(bucket().file(mapLinesObject(agencyId)).download(), SNAPSHOT_CHECK_TIMEOUT_MS, 'map lines read timed out')
+    .then(([data]) => {
+      const parsed = JSON.parse(data.toString('utf8')) as { format?: unknown; lines?: unknown };
+      return parsed.format === format && Array.isArray(parsed.lines) && parsed.lines.length > 0 ? parsed.lines : null;
+    })
+    .catch((error: unknown) => {
+      if (!isNotFound(error)) logger.warn('Could not read the saved map lines', { agencyId, reason: error instanceof Error ? error.message : String(error) });
+      return null;
+    });
+  mapLinesCache.set(agencyId, { readAtMs: nowMs, lines });
+  return lines;
+}
+
 // The nearby index (gtfsNearbyIndex.ts): per agency, what a nearby search reads, saved by each
 // daily refresh so a search reads a small file instead of downloading the agency's timetables.
 const NEARBY_INDEX_ROOT = `${SNAPSHOT_ROOT}/nearby`;
@@ -1950,6 +1996,7 @@ export async function hydrateCurrentGtfsSnapshot(
 
 /** Unit-test isolation only. */
 export function resetGtfsSnapshotStateForTests(): void {
+  mapLinesCache.clear();
   snapshotStates.clear();
   lineIndexCache = undefined;
   snapshotVersionCache.clear();

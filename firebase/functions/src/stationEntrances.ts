@@ -11,16 +11,17 @@ import subwayRows from './subwayEntrances.json';
  * from the state's "Subway Entrances and Exits" open data, keyed by the same GTFS station ids
  * (scripts/generate-subway-entrances.mjs). LIRR, Metro-North, the ferries and buses have none.
  *
- * No source names an entrance's street, so each says which side of the station it's on
- * (`corner`: the compass point from the station's own point), or none when it's right at it.
+ * Each says which side of the station it's on (`corner`: the compass point from the station's own
+ * point), or none when it's right at it. No source names an entrance's street; the subway's come
+ * from the nearest OpenStreetMap roads (scripts/add-entrance-streets.mjs).
  */
 
 export type EntranceKind = 'stair' | 'elevator' | 'escalator' | 'stair-escalator' | 'ramp' | 'street' | 'passage' | 'station-house' | 'walkway' | 'entrance';
 export type EntranceAccess = 'both' | 'entry' | 'exit';
 export type EntranceCorner = 'N' | 'NE' | 'E' | 'SE' | 'S' | 'SW' | 'W' | 'NW';
-export type StationEntrance = { lat: number; lon: number; kind: EntranceKind; access: EntranceAccess; corner?: EntranceCorner };
+export type StationEntrance = { lat: number; lon: number; kind: EntranceKind; access: EntranceAccess; corner?: EntranceCorner; /** The street it's on, or the two it's at the corner of: "Broadway & W 34 St". */ street?: string };
 
-type SubwayRow = [lat: number, lon: number, type: string, access: EntranceAccess];
+type SubwayRow = [lat: number, lon: number, type: string, access: EntranceAccess, street?: string];
 const SUBWAY = subwayRows as unknown as Record<string, SubwayRow[]>;
 
 /** Closer than this to the station's point, an entrance is at no side of it worth naming. */
@@ -74,7 +75,7 @@ export function stationEntrances(agencyId: AgencyId, stopId: string): StationEnt
   const entrances = published.length > 0
     ? published.map((point) => withCorner(station, { lat: point.lat, lon: point.lon, kind: 'entrance', access: 'both' }))
     : agencyId === 'subway'
-      ? (SUBWAY[stationId] ?? []).map(([lat, lon, type, access]) => withCorner(station, { lat, lon, kind: KINDS[type] ?? 'entrance', access }))
+      ? (SUBWAY[stationId] ?? []).map(([lat, lon, type, access, street]) => withCorner(station, { lat, lon, kind: KINDS[type] ?? 'entrance', access, ...(street ? { street } : {}) }))
       : [];
   const order = (entrance: StationEntrance) => (entrance.corner ? CORNERS.indexOf(entrance.corner) : -1);
   return entrances.sort((a, b) => order(a) - order(b));

@@ -2,7 +2,8 @@
 // - mobile/src/data/subwayEntrances.json: [complex id, lat, lng, type, access] rows, for the trip map.
 // - firebase/functions/src/subwayEntrances.json: GTFS station stop_id -> [lat, lng, type, access]
 //   rows, for the stop list's and trip legs' ways in and out (stationEntrances.ts).
-// Run from the repo root when stations change: node scripts/generate-subway-entrances.mjs
+// Run from the repo root when stations change: node scripts/generate-subway-entrances.mjs, then
+// scripts/add-entrance-streets.mjs for the streets.
 import { writeFileSync } from 'node:fs';
 
 const SOURCE = 'https://data.ny.gov/resource/i9wp-a4ja.json?$limit=10000&$order=complex_id,entrance_latitude';

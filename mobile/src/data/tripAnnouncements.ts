@@ -47,9 +47,9 @@ export function tripNotificationContent(guidance: NavigationGuidance, now = Date
   if (guidance.phase === 'riding' && guidance.remainingStops !== null && !stopIsNext(guidance)) parts.push(`${stopsLabel(guidance.remainingStops)} left`);
   const timing = guidance.timing;
   const expired = timing?.expiresAt != null && timing.expiresAt <= now;
-  if (timing && (timing.arrivalTime === null || expired || timing.confidence === 'unavailable' || timing.confidence === 'stale')) parts.push('Arrival updating');
+  if (timing && (timing.arrivalTime === null || timing.confidence === 'unavailable')) parts.push('Arrival updating');
   else {
-    const label = timing?.confidence === 'scheduled' ? 'Scheduled arrival' : timing?.confidence === 'estimated' ? 'Expected arrival' : 'Arrive';
+    const label = timing?.confidence === 'scheduled' ? 'Scheduled arrival' : timing?.confidence === 'estimated' || timing?.confidence === 'stale' || expired ? 'Expected arrival' : 'Arrive';
     parts.push(`${label} ${formatTripClock(timing?.arrivalTime ?? guidance.arrivalTime)}`);
   }
   return { title: guidance.currentAction, body: parts.map((part) => part.replace(/\.$/, '')).join('. ') };

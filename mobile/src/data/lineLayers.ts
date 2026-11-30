@@ -68,17 +68,42 @@ export function lineLayerRouteKey(route: { agencyId: string; routeId: string }):
 type AgencyLinesResponse = { lines: { routeId: string; shortName: string; color: string; path: [number, number][] }[] };
 const getAgencyLinesCallable = callable<{ agencyId: AgencyId }, AgencyLinesResponse>('getAgencyLines');
 const agencyLinesCache = new Map<AgencyId, Promise<MapLine[]>>();
+const savedLinesKey = (agencyId: AgencyId) => `pathly.mapLines.v1.${agencyId}`;
+/** Lines hardly ever change: this device's copy is drawn at once, and replaced once it's a week old. */
+const SAVED_LINES_FRESH_MS = 7 * 24 * 60 * 60_000;
+const SAVED_LINES_MAX_AGE_MS = 180 * 24 * 60 * 60_000;
+
+/** Test isolation only. */
+export function resetAgencyLinesForTests(): void {
+  agencyLinesCache.clear();
+}
 
 function routeColor(color: string): string {
   const hex = color.replace(/^#/, '');
   return /^[0-9a-f]{6}$/i.test(hex) ? `#${hex}` : '#6B7280';
 }
 
-/** Every line of one agency, for a "show all" switch. Cached for the session; a failure isn't. */
+async function downloadAgencyLines(agencyId: AgencyId): Promise<AgencyLinesResponse['lines']> {
+  const { data } = await getAgencyLinesCallable({ agencyId });
+  if (data.lines.length > 0) void writeCache(savedLinesKey(agencyId), data.lines);
+  return data.lines;
+}
+
+async function agencyLines(agencyId: AgencyId): Promise<AgencyLinesResponse['lines']> {
+  const fresh = await readCache<AgencyLinesResponse['lines']>(savedLinesKey(agencyId), SAVED_LINES_FRESH_MS);
+  if (fresh) return fresh;
+  const old = await readCache<AgencyLinesResponse['lines']>(savedLinesKey(agencyId), SAVED_LINES_MAX_AGE_MS);
+  if (!old) return downloadAgencyLines(agencyId);
+  // Drawn now; the new copy is for next time.
+  downloadAgencyLines(agencyId).catch(() => undefined);
+  return old;
+}
+
+/** Every line of one agency, for a "show all" switch. Kept on the device, and for the session; a failure isn't. */
 export function fetchAgencyLines(agencyId: AgencyId): Promise<MapLine[]> {
   const cached = agencyLinesCache.get(agencyId);
   if (cached) return cached;
-  const promise = getAgencyLinesCallable({ agencyId }).then(({ data }) => data.lines.map((line): MapLine => ({
+  const promise = agencyLines(agencyId).then((lines) => lines.map((line): MapLine => ({
     key: lineLayerRouteKey({ agencyId, routeId: line.routeId }),
     color: routeColor(line.color),
     path: line.path.map(([latitude, longitude]) => ({ latitude, longitude })),
@@ -101,10 +126,18 @@ export async function fetchRouteLine(route: LineLayerRoute): Promise<MapLine | n
   };
 }
 
-/** The lines to draw for a choice: each switched-on group's agencies, then single lines not already drawn. */
-export async function loadMapLines(choice: LineLayerChoice): Promise<MapLine[]> {
+/**
+ * The lines to draw for a choice: each switched-on group's agencies, then single lines not already
+ * drawn. `onPartial` gets what has loaded so far, so one slow agency doesn't hold up the others.
+ */
+export async function loadMapLines(choice: LineLayerChoice, onPartial?: (lines: MapLine[]) => void): Promise<MapLine[]> {
   const agencies = LINE_LAYER_GROUPS.filter((group) => choice.groups.includes(group.id)).flatMap((group) => group.agencies);
-  const groupLines = (await Promise.all(agencies.map((agencyId) => fetchAgencyLines(agencyId).catch(() => [])))).flat();
+  const byAgency = agencies.map((): MapLine[] => []);
+  await Promise.all(agencies.map(async (agencyId, index) => {
+    byAgency[index] = await fetchAgencyLines(agencyId).catch(() => []);
+    if (byAgency[index]!.length > 0) onPartial?.(byAgency.flat());
+  }));
+  const groupLines = byAgency.flat();
   const drawn = new Set(groupLines.map((line) => line.key));
   const single = await Promise.all(choice.routes.filter((route) => !drawn.has(lineLayerRouteKey(route))).map((route) => fetchRouteLine(route).catch(() => null)));
   return [...groupLines, ...single.filter((line): line is MapLine => line !== null)];

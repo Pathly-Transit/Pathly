@@ -7,7 +7,6 @@ import { gtfsServiceDaysFor } from './gtfsServiceTime';
 import { agencySnapshotVersion, isAgencyAvailable, prepareAgencyStaticData, readRoutingTimetableFile } from './gtfsStaticData';
 import { decodeRoutingTimetable } from './routingTimetable';
 import {
-  STATION_ACCESS_SECONDS,
   TRANSFER_DETOUR,
   TransitNetwork,
   WALK_METERS_PER_SECOND,
@@ -71,6 +70,21 @@ const WALK_SAVED_FOR_EXTRA_RIDE_SECONDS = 5 * 60;
  */
 const CUMULATIVE_BAN_SEARCHES = 3;
 const SINGLE_BAN_SEARCHES = 2;
+/** The same main line with other lines for the rest of the trip: how many times to look for another. */
+const CONNECTION_SEARCHES = 3;
+/** With fewer than this to offer, look further, up to this many times. */
+const ENOUGH_JOURNEYS = 4;
+const MORE_SEARCHES = 2;
+/** A trip on other lines is offered though a similar one beats it, when it's within this of it... */
+const ALTERNATIVE_SECONDS = 10 * 60;
+/** ...and walks no more than this much farther. */
+const ALTERNATIVE_WALK_SECONDS = 5 * 60;
+/** Departures offered of the very same lines, so other lines have room. */
+const MAX_SAME_LINES = 2;
+/** Another service counts as running "around then" this close to the ride. */
+const EXPRESS_WINDOW_SECONDS = 45 * 60;
+/** Stops an express must save over the local to be told apart from it. */
+const EXPRESS_STOPS_SAVED = 2;
 /** Bound routing work, returning only journeys whose transfer walks have been validated. */
 const MAX_WALK_CHECK_PASSES = 12;
 const MAX_TRANSFER_WALK_CHECKS = 128;
@@ -158,6 +172,11 @@ async function currentNetwork(): Promise<LoadedNetwork | null> {
   return result;
 }
 
+/** Loads every timetable and builds the network, so this instance's first plan doesn't wait for it. */
+export async function warmTripPlanner(): Promise<void> {
+  await currentNetwork();
+}
+
 // ---------------------------------------------------------------------------------------------
 // Service days: the planner's clock is seconds after the base day's GTFS midnight in New York.
 
@@ -191,6 +210,8 @@ type PlanContext = {
   /** Seconds after the base day's midnight: leaving at, or arriving by. */
   time: number;
   bannedRuns?: ReadonlySet<string>;
+  /** Lines to plan around (suspended or delayed). */
+  avoidedRoutes?: ReadonlySet<number>;
   firstRoutes?: ReadonlySet<number>;
   incomingRide?: SearchOptions['incomingRide'];
   incomingDate?: number;
@@ -199,7 +220,7 @@ type PlanContext = {
 };
 
 const walkSecondsFor = (network: TransitNetwork, stop: number, meters: number) => (
-  Math.round(meters / WALK_METERS_PER_SECOND) + (network.stopMode[stop] === 'subway' ? STATION_ACCESS_SECONDS : 0)
+  Math.round(meters / WALK_METERS_PER_SECOND) + network.accessSeconds(stop)
 );
 
 /** The stops a rider can walk to from a point within `maxMeters` along the streets, and how long each walk takes. */
@@ -248,7 +269,8 @@ function incomingAccess(network: TransitNetwork, transfers: TransferResolver, st
 
 function search(context: PlanContext, time: number, extra: Partial<SearchOptions> = {}): Journey[] {
   if (context.incomingRide) context.access = incomingAccess(context.network, context.transfers, context.incomingRide.stop);
-  const options: SearchOptions = { days: context.days, maxRounds: MAX_ROUNDS, modes: context.modes, horizonSeconds: HORIZON_SECONDS, transfers: context.transfers.resolve, ...(context.bannedRuns ? { bannedRuns: context.bannedRuns } : {}), ...(context.firstRoutes ? { firstRoutes: context.firstRoutes } : {}), ...(context.incomingRide ? { incomingRide: context.incomingRide } : {}), ...extra };
+  const options: SearchOptions = { days: context.days, maxRounds: MAX_ROUNDS, modes: context.modes, horizonSeconds: HORIZON_SECONDS, transfers: context.transfers.resolve, ...(context.bannedRuns ? { bannedRuns: context.bannedRuns } : {}), ...(context.firstRoutes ? { firstRoutes: context.firstRoutes } : {}), ...(context.incomingRide ? { incomingRide: context.incomingRide } : {}), ...extra,
+    ...(context.avoidedRoutes ? { bannedRoutes: new Set([...context.avoidedRoutes, ...(extra.bannedRoutes ?? [])]) } : {}) };
   const journeys = context.arriveBy
     ? context.router.backward(time, context.access, context.egress, options, context.active)
     : context.router.forward(time, context.access, context.egress, options, context.active);
@@ -273,7 +295,8 @@ function mainRoute(network: TransitNetwork, journey: Journey): number {
 /**
  * The fastest search; the next departure after it (or, arriving by a time, the one before); the
  * other lines between the same places (leaving out the best trip's main line, then the next
- * best's too, and so on); and trips around each of the fastest trip's other lines.
+ * best's too, and so on); trips around each of the fastest trip's other lines; and the same main
+ * line with other lines before and after it.
  */
 function runSearches(context: PlanContext): Journey[] {
   const { network, arriveBy } = context;
@@ -298,6 +321,29 @@ function runSearches(context: PlanContext): Journey[] {
     if (banned.has(route) || singles >= SINGLE_BAN_SEARCHES) continue;
     singles += 1;
     all.push(...search(context, context.time, { bannedRoutes: new Set([route]) }));
+  }
+
+  const main = mainRoute(network, best);
+  const connecting = new Set<number>();
+  let varied: Journey | undefined = best;
+  for (let index = 0; index < CONNECTION_SEARCHES && varied; index += 1) {
+    const others: RideLeg[] = rides(varied).filter((ride) => network.patternRoute[ride.pattern] !== main);
+    if (others.length === 0) break;
+    const longest = others.reduce((a, b) => (b.arrives - b.departs > a.arrives - a.departs ? b : a));
+    connecting.add(network.patternRoute[longest.pattern]!);
+    const alternatives = search(context, context.time, { bannedRoutes: new Set(connecting) });
+    all.push(...alternatives);
+    varied = bestOf(alternatives.filter((journey) => mainRoute(network, journey) === main), arriveBy);
+  }
+
+  // Few are worth offering (a quick trip with an extra ride can hide the simple ones): look a little
+  // later, and around the lines offered.
+  for (let index = 0; index < MORE_SEARCHES; index += 1) {
+    const offered = chooseJourneys(all, arriveBy, context.time, lineKeyOf(network));
+    if (offered.length === 0 || offered.length >= ENOUGH_JOURNEYS) break;
+    const next = arriveBy ? Math.min(...offered.map((journey) => journey.arrives)) - 60 : Math.max(...offered.map((journey) => journey.departs)) + 60;
+    all.push(...search(context, next));
+    all.push(...search(context, context.time, { bannedRoutes: new Set(offered.map((journey) => mainRoute(network, journey))) }));
   }
   return all;
 }
@@ -347,8 +393,12 @@ function transferJourney(context: PlanContext, journey: Journey): Journey {
 const walkingSecondsOf = (journey: Journey) => journey.legs.reduce((sum, leg) => sum + (leg.kind === 'walk' ? leg.seconds : 0), 0);
 const journeyKey = (journey: Journey) => rides(journey).map((ride) => `${ride.trip}:${ride.day}:${ride.boardStop}:${ride.alightStop}`).join('>');
 
-/** Distinct journeys worth offering: none clearly worse than another, none far slower than the best, in arrival order. */
-export function chooseJourneys(journeys: readonly Journey[], arriveBy: boolean, time: number): Journey[] {
+/**
+ * Distinct journeys worth offering: none clearly worse than another, none far slower than the best,
+ * in arrival order. With `linesOf`, one on other lines is kept though a similar one is a little
+ * better, so the rider can choose between lines.
+ */
+export function chooseJourneys(journeys: readonly Journey[], arriveBy: boolean, time: number, linesOf?: (journey: Journey) => string): Journey[] {
   const unique = new Map<string, Journey>();
   for (const journey of journeys) {
     const key = journeyKey(journey);
@@ -357,7 +407,10 @@ export function chooseJourneys(journeys: readonly Journey[], arriveBy: boolean, 
   }
   const list = [...unique.values()];
   if (list.length === 0) return [];
-  const dominated = (a: Journey, b: Journey) => (
+  const alternative = (a: Journey, b: Journey) => linesOf !== undefined && linesOf(a) !== linesOf(b) && a.rides <= b.rides
+    && a.arrives - b.arrives <= ALTERNATIVE_SECONDS && b.departs - a.departs <= ALTERNATIVE_SECONDS
+    && walkingSecondsOf(a) - walkingSecondsOf(b) <= ALTERNATIVE_WALK_SECONDS;
+  const dominated = (a: Journey, b: Journey) => !alternative(a, b) && (
     b.arrives <= a.arrives && b.departs >= a.departs && b.rides <= a.rides && walkingSecondsOf(b) <= walkingSecondsOf(a)
     && (b.arrives < a.arrives || b.departs > a.departs || b.rides < a.rides || walkingSecondsOf(b) < walkingSecondsOf(a))
   );
@@ -378,8 +431,18 @@ export function chooseJourneys(journeys: readonly Journey[], arriveBy: boolean, 
     const slack = Math.max(MIN_SLACK_SECONDS, SLACK_SHARE * (earliest - time));
     kept = kept.filter((journey) => journey.arrives <= earliest + slack).sort((a, b) => a.arrives - b.arrives || b.departs - a.departs);
   }
+  if (linesOf) {
+    const shown = new Map<string, number>();
+    kept = kept.filter((journey) => {
+      const key = linesOf(journey);
+      shown.set(key, (shown.get(key) ?? 0) + 1);
+      return shown.get(key)! <= MAX_SAME_LINES;
+    });
+  }
   return kept.slice(0, MAX_ITINERARIES);
 }
+
+const lineKeyOf = (network: TransitNetwork) => (journey: Journey) => rides(journey).map((ride) => network.patternRoute[ride.pattern]).join('>');
 
 // ---------------------------------------------------------------------------------------------
 // Itineraries
@@ -505,6 +568,51 @@ function rideDepartures(context: PlanContext, ride: RideLeg, iso: (seconds: numb
   return sorted.slice(start, start + MAX_OPTIONS).map(({ at: _at, ...option }) => option);
 }
 
+/**
+ * Whether a subway ride runs express (other trains around then make stops it passes by) or local
+ * (others pass by stops it makes); undefined when there's nothing to tell it from.
+ */
+function subwayService(context: PlanContext, ride: RideLeg): 'express' | 'local' | undefined {
+  const { network } = context;
+  if (network.agencyOfStop(ride.boardStop) !== 'subway') return undefined;
+  const base = network.patternStopStart[ride.pattern]!;
+  const mine = [...network.patternStops.subarray(base + ride.boardPosition, base + ride.alightPosition + 1)];
+  const offset = context.days[ride.day]!.offset;
+  const runsThen = (pattern: number, position: number) => {
+    for (let trip = network.patternTripStart[pattern]!; trip < network.patternTripStart[pattern + 1]!; trip += 1) {
+      if (context.active[ride.day]![network.tripService[trip]!] === 1
+        && Math.abs(network.departure(trip, position) + offset - ride.departs) <= EXPRESS_WINDOW_SECONDS) return true;
+    }
+    return false;
+  };
+  let passedBy = 0;
+  let local = false;
+  mine.slice(0, -1).forEach((stop, index) => {
+    const later = new Map(mine.slice(index + 1).map((id, ahead) => [id, ahead]));
+    let between = 0;
+    for (let slot = network.stopPatternStart[stop]!; slot < network.stopPatternStart[stop + 1]!; slot += 1) {
+      const pattern = network.stopPatternPattern[slot]!;
+      const from = network.stopPatternPosition[slot]!;
+      if (pattern === ride.pattern) continue;
+      const start = network.patternStopStart[pattern]!;
+      const end = network.patternStopStart[pattern + 1]!;
+      // The other train's next stop that this ride makes too.
+      let to = start + from + 1;
+      while (to < end && !later.has(network.patternStops[to]!)) to += 1;
+      if (to === end) continue;
+      const theirStops = to - (start + from) - 1;
+      const myStops = later.get(network.patternStops[to]!)!;
+      const slower = myStops === 0 && theirStops > between;
+      const faster = theirStops === 0 && myStops >= EXPRESS_STOPS_SAVED;
+      if ((!slower && !faster) || !runsThen(pattern, from)) continue;
+      if (slower) between = theirStops;
+      else local = true;
+    }
+    passedBy += between;
+  });
+  return passedBy >= EXPRESS_STOPS_SAVED ? 'express' : local ? 'local' : undefined;
+}
+
 function transitStep(context: PlanContext, ride: RideLeg, iso: (seconds: number) => string): TransitStep {
   if (context.baseline && context.recovery) {
     const originalTrip = context.recovery.baselineTrips.get(ride.trip)!;
@@ -530,6 +638,7 @@ function transitStep(context: PlanContext, ride: RideLeg, iso: (seconds: number)
   }
   const direction = network.patternDirection[ride.pattern]!;
   const agencyId = network.agencyOfStop(ride.boardStop);
+  const service = subwayService(context, ride);
   const step: TransitStep = {
     kind: 'transit',
     mode: route.mode,
@@ -545,6 +654,7 @@ function transitStep(context: PlanContext, ride: RideLeg, iso: (seconds: number)
     from: { name: network.stopName(ride.boardStop), location: stopPoint(network, ride.boardStop), time: iso(ride.departs) },
     to: { name: network.stopName(ride.alightStop), location: stopPoint(network, ride.alightStop), time: iso(ride.arrives) },
     stopCount: ride.alightPosition - ride.boardPosition,
+    ...(service ? { service } : {}),
     durationSeconds: ride.arrives - ride.departs,
     path: simplifiedPath(network.pathBetween(ride.pattern, ride.boardPosition, ride.alightPosition)),
     ...(intermediate.length > 0 ? { stops: intermediate } : {}),
@@ -636,6 +746,8 @@ export type PlanTransitInput = {
   estimateFare?: FareEstimator;
   /** Deterministic recovery tests; production uses the shared provider cache. */
   recoveryFeedLookup?: Parameters<typeof recoveryNetwork>[6];
+  /** Lines to plan around, as "agency:route" (suspended or delayed, see tripLive.ts). */
+  avoidRoutes?: ReadonlySet<string>;
 };
 
 const recoveryCoverages = new WeakMap<Itinerary[], RecoveryCoverage>();
@@ -668,7 +780,7 @@ function modesFor(request: PlanTripRequest): Set<TransitMode> {
  * Transit itineraries between two points, fastest first (or, arriving by a time, latest leaving
  * first). Empty when no trip within reach gets there.
  */
-export async function planTransitTrip({ request, origin, destination, nowMs, estimateFare, recoveryFeedLookup }: PlanTransitInput): Promise<Itinerary[]> {
+export async function planTransitTrip({ request, origin, destination, nowMs, estimateFare, recoveryFeedLookup, avoidRoutes }: PlanTransitInput): Promise<Itinerary[]> {
   const current = await currentNetwork();
   if (!current) return [];
   const { network, router, walks } = current;
@@ -740,6 +852,10 @@ export async function planTransitTrip({ request, origin, destination, nowMs, est
     if (context.firstRoutes && runSearches(context).length === 0) context.firstRoutes = undefined;
   }
 
+  if (avoidRoutes?.size) {
+    context.avoidedRoutes = new Set(context.network.routes.flatMap((route, index) => (avoidRoutes.has(`${route.agencyId}:${route.routeId}`) ? [index] : [])));
+  }
+
   let journeys: Journey[] = [];
   const settled: Journey[] = [];
   let checkedWalks = 0;
@@ -757,7 +873,7 @@ export async function planTransitTrip({ request, origin, destination, nowMs, est
       context.firstRoutes = undefined;
       reachable = reachableJourneys();
     }
-    journeys = chooseJourneys(reachable, arriveBy, context.time);
+    journeys = chooseJourneys(reachable, arriveBy, context.time, lineKeyOf(context.network));
     const validation = context.transfers.validate(journeys.map((journey) => transferJourney(context, journey)), MAX_TRANSFER_WALK_CHECKS - checkedWalks);
     checkedWalks += validation.checks;
     settled.push(...journeys.filter((journey) => context.transfers.isValidated(transferJourney(context, journey))));
@@ -766,7 +882,7 @@ export async function planTransitTrip({ request, origin, destination, nowMs, est
   if (journeys.some((journey) => !context.transfers.isValidated(transferJourney(context, journey)))) {
     logger.info('Omitted unresolved transfer candidates after bounded walking validation', { event: 'trip_planner_walk_validation_limited', checkedWalks });
   }
-  journeys = chooseJourneys(settled.filter((journey) => context.transfers.isValidated(transferJourney(context, journey))), arriveBy, context.time);
+  journeys = chooseJourneys(settled.filter((journey) => context.transfers.isValidated(transferJourney(context, journey))), arriveBy, context.time, lineKeyOf(context.network));
   const itineraries = journeys.map((journey) => itineraryFor(context, journey, request.destination.label, estimateFare));
   if (context.recovery) recoveryCoverages.set(itineraries, rejectedBaseline
     ? { ...context.recovery.coverage, state: 'partial', reasons: [...context.recovery.coverage.reasons, 'baseline-timing-conflict'] }

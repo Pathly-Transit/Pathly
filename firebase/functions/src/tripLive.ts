@@ -213,6 +213,62 @@ export function alertAffectsLeg(alert: LineAlert, step: TransitStep, ref: LiveTr
   return alert.stopIds.some((stopId) => rideStops.has(stationOf(stopId)));
 }
 
+/** How badly a line's alerts hit a leg: 'out' isn't running there, 'delayed' is running badly. */
+export type LegDisruption = 'out' | 'delayed';
+const alertDisruptions = new WeakMap<TransitStep, LegDisruption>();
+/** An unplanned problem says nothing about a ride later than this: those alerts rarely give an end. */
+const UNPLANNED_LOOKAHEAD_MS = 2 * 3600_000;
+
+/** "Part suspended" that doesn't say which stops may be somewhere else on the line: not known to be out. */
+export function alertDisruption(alert: Pick<LineAlert, 'kind' | 'mtaType' | 'stopIds'>): LegDisruption | null {
+  const type = (alert.mtaType ?? '').toLowerCase();
+  if (alert.kind === 'suspended' || type.includes('substitute buses') || type.includes('no scheduled service')) {
+    return /part|substitute/.test(type) && alert.stopIds.length === 0 ? 'delayed' : 'out';
+  }
+  return alert.kind === 'delays' ? 'delayed' : null;
+}
+
+/** What addLiveStatus found wrong with a leg: its own trip cancelled (or skipping a stop), or its line's alerts. */
+export function legDisruption(step: TransitStep): LegDisruption | null {
+  if (step.live?.status === 'cancelled' || step.live?.status === 'skips-stop') return 'out';
+  return alertDisruptions.get(step) ?? null;
+}
+
+const transitLegs = (itinerary: { steps: { kind: string }[] }) => itinerary.steps.filter((step): step is TransitStep => step.kind === 'transit');
+
+function tripDisruption(itinerary: { steps: { kind: string }[] }): LegDisruption | null {
+  const found = transitLegs(itinerary).map(legDisruption);
+  return found.includes('out') ? 'out' : found.includes('delayed') ? 'delayed' : null;
+}
+
+/** The lines (as "agency:route") whose alerts hit a trip: planning around them may find better ones. */
+export function disruptedLines(itineraries: readonly { steps: { kind: string }[] }[]): Set<string> {
+  return new Set(itineraries.flatMap((itinerary) => transitLegs(itinerary)
+    .filter((step) => alertDisruptions.has(step) && step.liveRoute)
+    .map((step) => `${step.liveRoute!.agencyId}:${step.liveRoute!.routeId}`)));
+}
+
+/** A trip around a delayed line must still arrive within this of the delayed one to come before it. */
+const AROUND_DELAYS_MS = 45 * 60_000;
+
+/**
+ * Trips on lines running normally first, then delayed ones, then ones whose own train is cancelled
+ * (the line's next one may do); ones on a suspended line only when there's nothing else.
+ */
+export function orderByDisruption<T extends { id: string; arrivalTime: string; steps: { kind: string }[] }>(itineraries: readonly T[], max: number): T[] {
+  const unique = [...new Map(itineraries.map((itinerary) => [itinerary.id, itinerary])).values()];
+  const kinds = new Map(unique.map((itinerary) => [itinerary, tripDisruption(itinerary)]));
+  const suspended = (itinerary: T) => transitLegs(itinerary).some((step) => alertDisruptions.get(step) === 'out');
+  const usable = unique.filter((itinerary) => !suspended(itinerary));
+  if (usable.length === 0) return unique.slice(0, max);
+  const cancelled = usable.filter((itinerary) => kinds.get(itinerary) === 'out');
+  const delayed = usable.filter((itinerary) => kinds.get(itinerary) === 'delayed');
+  const latest = delayed.length > 0 ? Math.min(...delayed.map((itinerary) => Date.parse(itinerary.arrivalTime))) + AROUND_DELAYS_MS : Infinity;
+  const clean = usable.filter((itinerary) => kinds.get(itinerary) === null);
+  const near = clean.filter((itinerary) => Date.parse(itinerary.arrivalTime) <= latest);
+  return [...near, ...delayed, ...clean.filter((itinerary) => !near.includes(itinerary)), ...cancelled].slice(0, max);
+}
+
 /**
  * Adds live status to every checkable leg and the line alerts that touch each matched leg (one
  * lookup per line), then judges each itinerary's connections.
@@ -259,9 +315,13 @@ export async function addLiveStatus<T extends { steps: { kind: string }[] }>(
       if (alerts === 'timeout' || alerts.length === 0) return;
       for (const step of steps) {
         const stepRef = refFor(step) ?? ref;
+        const affecting = alerts.filter((alert) => alertAffectsLeg(alert, step, stepRef));
+        const soon = Date.parse(step.from.time) <= nowMs + UNPLANNED_LOOKAHEAD_MS;
+        const disruptions = affecting.filter((alert) => soon || /^planned/i.test(alert.mtaType ?? '')).map(alertDisruption);
+        if (disruptions.includes('out')) alertDisruptions.set(step, 'out');
+        else if (disruptions.includes('delayed')) alertDisruptions.set(step, 'delayed');
         // Labeled as in effect: by the ride's time it is, even if it starts later today.
-        const legAlerts: LegAlert[] = alerts
-          .filter((alert) => alertAffectsLeg(alert, step, stepRef))
+        const legAlerts: LegAlert[] = affecting
           .map(({ id, header, description, kind, mtaType }) => ({ id, header, description, ...alertLabel(kind, false, mtaType), upcoming: false }));
         if (legAlerts.length > 0) step.alerts = legAlerts;
       }

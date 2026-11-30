@@ -275,6 +275,7 @@ export function HomeScreen() {
     retry: retryTrip,
     start: startActiveTrip,
     applyRecovery: applyRouteRecovery,
+    changeDepartures,
   } = trip;
   // The ride page a Route View GO trip is followed on, kept on the device so Resume (or reopening
   // the app) goes back to that page instead of the separate navigation screen.
@@ -498,9 +499,10 @@ export function HomeScreen() {
   }, []);
   useEffect(() => {
     let cancelled = false;
-    void loadMapLines(lineChoice).then((lines) => {
+    const show = (lines: MapLine[]) => {
       if (!cancelled) setMapLines(lines);
-    });
+    };
+    void loadMapLines(lineChoice, show).then(show);
     return () => {
       cancelled = true;
     };
@@ -1011,6 +1013,7 @@ export function HomeScreen() {
     userLocation: navigationFix ? navigationFix.point : null,
     userLocationStale: enrouteLocationState !== 'located',
     hurry: hurryUp,
+    cursor: activeTrip.cursor,
     ride: tripRide,
     startedAutomatically: autoStartedTripId === activeTrip.itinerary.id,
     rideFix: rideFixFrom(navigationFix, enrouteLocationState === 'stale' || enrouteLocationState === 'unavailable' || enrouteLocationState === 'loading'),
@@ -1046,6 +1049,8 @@ export function HomeScreen() {
             isFavorite={false}
             itinerary={activeTrip.itinerary}
             timing={activeTiming}
+            remainingWalkSeconds={remainingWalkSeconds(activeTrip, navigationFix, selectedStatus.now)}
+            onChangeDepartures={(itinerary) => void changeDepartures({ sessionId: activeTrip.sessionId, selectionFingerprint: activeTrip.selection.fingerprint, itinerary })}
             disruption={disruptions.notice}
             onDismissDisruption={disruptions.dismiss}
             live={liveFollow}

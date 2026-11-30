@@ -1,6 +1,6 @@
 import type { transit_realtime } from 'gtfs-realtime-bindings';
 
-import { sourceFreshness, timestampMilliseconds, type RealtimeFeed } from './gtfsRealtime';
+import { predictionFreshness, sourceFreshness, timestampMilliseconds, type RealtimeFeed } from './gtfsRealtime';
 import type { ResolvedTripRun, TripLegObservation, TripLiveReason, TripRunRef } from './tripLiveTypes';
 
 type Update = transit_realtime.TripUpdate;
@@ -146,12 +146,16 @@ export function observeSelectedRun(feeds: readonly RealtimeFeed[], run: Resolved
   const tied = candidates.filter((candidate) => candidate.measured === chosen.measured);
   if (tied.some((candidate) => JSON.stringify(candidate.update) !== JSON.stringify(chosen.update))) return unknown('ambiguous-run');
   const { update, feed } = chosen;
-  const freshness = sourceFreshness(feed.observedAt, timestampMilliseconds(update.timestamp), nowMs);
-  if (freshness.state === 'unknown') return vehicleOnly() ?? unknown(feed.observedAt === null && timestampMilliseconds(update.timestamp) === null ? 'missing-timestamp' : 'future-timestamp');
-  if (freshness.state === 'stale' && passed) return vehicleOnly()!;
+  const measuredAt = timestampMilliseconds(update.timestamp);
+  const cancelled = update.trip.scheduleRelationship === 3 || update.trip.scheduleRelationship === 7;
+  const notStarted = run.stops.length > 0 && Date.parse(run.stops[0]!.departs) > nowMs;
+  const freshness = predictionFreshness(feed.observedAt, measuredAt, cancelled || notStarted, nowMs);
+  if (freshness.state === 'unknown') return vehicleOnly() ?? unknown(feed.observedAt === null && measuredAt === null ? 'missing-timestamp' : 'future-timestamp');
+  // A vehicle seen running past the stop outweighs an older prediction or cancellation.
+  if (passed && (freshness.state === 'stale' || (cancelled && sourceFreshness(feed.observedAt, measuredAt, nowMs).state === 'stale'))) return vehicleOnly()!;
   const base = { legKey, runRef: ref, ...freshness, ...(freshness.state === 'stale' ? { reason: 'stale' as const } : {}),
     ...(passed && freshness.state === 'fresh' ? { boardPassed: true, vehicleLocation: passed.vehicleLocation } : {}) };
-  if (update.trip.scheduleRelationship === 3 || update.trip.scheduleRelationship === 7) return { ...base, status: 'cancelled' };
+  if (cancelled) return { ...base, status: 'cancelled' };
   const board = endpointUpdate(update, run, 'board');
   const alight = endpointUpdate(update, run, 'alight');
   if (board.ambiguous || alight.ambiguous) return unknown('ambiguous-run');

@@ -10,6 +10,13 @@ import { DEBUG_STORAGE_KEY } from '../src/debug/DebugContext';
 jest.mock('react-native-safe-area-context', () => mockSafeAreaContext);
 jest.mock('@expo-google-fonts/nunito/useFonts', () => ({ useFonts: () => [true] }));
 // One deterministic Google place; no network in tests.
+// Opening search also calls planTrip to warm it (backendWarmup.test.tsx); here that call would pass for a plan.
+const mockWarmTripSearch = jest.fn();
+jest.mock('../src/data/backendWarmup', () => ({
+  ...jest.requireActual('../src/data/backendWarmup'),
+  warmTripSearch: () => mockWarmTripSearch(),
+}));
+
 jest.mock('../src/data/placesSearch', () => {
   const terry = { id: 'terry-road-smithtown', title: '123 Terry Rd', subtitle: 'Smithtown, NY, USA' };
   return {

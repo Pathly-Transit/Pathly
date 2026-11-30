@@ -99,3 +99,19 @@ test('a selected-leg batch reuses the shared feed and cached HTTP data cannot re
     AGENCY_CONFIGS.lirr.feedRequestsForRoute = originalRequests;
   }
 });
+
+test('a suspension on the ride counts as cancelled; one elsewhere, planned or over does not', async () => {
+  const alert = (extra = {}) => ({ id: 'a', header: 'No trains', description: null, kind: 'suspended', upcoming: false, periods: [{ start: NOW / 1000 - 60, end: 0 }], stopIds: [], mtaType: 'Suspended', ...extra });
+  const status = async (alerts, feed = feeds()) => (await selectedTripStatus(request(), { resolveRun: async (ref) => run(ref), feedsFor: async () => feed, alertsFor: async () => alerts, nowMs: NOW })).legs[0];
+  const suspended = await status([alert()]);
+  assert.deepEqual([suspended.state, suspended.status, suspended.reason], ['fresh', 'cancelled', 'line-suspended']);
+  assert.ok(suspended.expiresAt > NOW);
+  assert.equal((await status([alert({ mtaType: 'Part Suspended', stopIds: ['B'] })])).status, 'cancelled');
+  for (const other of [alert({ mtaType: 'Part Suspended' }), alert({ mtaType: 'Part Suspended', stopIds: ['Z'] }), alert({ mtaType: 'Planned - Suspended' }),
+    alert({ upcoming: true }), alert({ periods: [{ start: 1, end: NOW / 1000 - 60 }] }), alert({ kind: 'delays', mtaType: 'Delays' })]) {
+    assert.equal((await status([other])).status, 'predicted');
+  }
+  // Alerts that can't be read leave the live feed's word.
+  const failed = await selectedTripStatus(request(), { resolveRun: async (ref) => run(ref), feedsFor: async () => feeds(), alertsFor: async () => { throw new Error('offline'); }, nowMs: NOW });
+  assert.equal(failed.legs[0].status, 'predicted');
+});

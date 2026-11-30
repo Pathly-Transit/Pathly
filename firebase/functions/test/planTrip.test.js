@@ -56,6 +56,12 @@ test.afterEach(() => {
   setSharedRateLimitConsumerForTests(undefined);
 });
 
+test('a warm-up readies the planner without planning a trip, for signed-in riders only', async () => {
+  assert.deepEqual(await run({ warmup: true }), { warmed: true });
+  assert.equal(planned.length, 0);
+  await assert.rejects(run({ warmup: true }, null), { code: 'unauthenticated' });
+});
+
 /** Answers Google Places' place-details request with `location` (and records it). */
 function stubPlace(location, status = 200) {
   global.fetch = async (url, init) => {
@@ -164,4 +170,53 @@ test('the backend service area matches the app\'s', () => {
   for (const [side, value] of Object.entries(SERVICE_AREA_BOUNDS)) {
     assert.match(mobile, new RegExp(`${side}: ${String(value).replace('.', '\\.')},`), `mobile ${side} is ${value}`);
   }
+});
+
+/** A one-ride trip on a subway line, `minutes` from now. */
+function trip(line, minutes, length = 30) {
+  const { liveTripRefs } = require('../lib/tripLive');
+  const at = (later) => new Date(Date.now() + later * 60_000).toISOString();
+  const step = { kind: 'transit', mode: 'subway', agency: { name: 'MTA' }, line: { name: line, shortName: line }, from: { name: 'One', time: at(minutes), location: PENN }, to: { name: 'Two', time: at(minutes + length), location: PENN }, stopCount: 4, durationSeconds: length * 60, path: [], liveRoute: { agencyId: 'subway', routeId: line, boardStopId: '1N', alightStopId: '2N', directionId: 0 } };
+  liveTripRefs.set(step, { agencyId: 'subway', routeId: line, tripId: `${line}-${minutes}`, boardStopId: '1N', alightStopId: '2N', directionId: 0, stopIdsBetween: [] });
+  return { id: `${line}-${minutes}`, departureTime: step.from.time, arrivalTime: step.to.time, durationSeconds: length * 60, transfers: 0, steps: [step] };
+}
+const lineAlert = (kind, mtaType) => ({ id: kind, header: mtaType, description: null, kind, label: mtaType, warning: true, upcoming: false, postedMs: null, periods: [], stopIds: [], mtaType });
+
+function planWith(alerts, around) {
+  setTripAlertsLookupForTests(async ({ routeId }) => alerts[routeId] ?? []);
+  setTransitPlannerForTests(async (input) => {
+    planned.push(input);
+    return input.avoidRoutes ? around() : [trip('1', 5), trip('2', 6)];
+  });
+  return run(validData);
+}
+const ids = ({ itineraries }) => itineraries.map(({ id }) => id);
+
+test('a delayed line is planned around, and comes after the lines running normally', async () => {
+  const result = await planWith({ 1: [lineAlert('delays', 'Delays')] }, () => [trip('2', 6), trip('3', 9)]);
+  assert.deepEqual([...planned[1].avoidRoutes], ['subway:1']);
+  assert.deepEqual(ids(result), ['2-6', '3-9', '1-5']);
+});
+
+test('a suspended line is left out, unless there is nothing else', async () => {
+  const suspended = [lineAlert('suspended', 'Suspended')];
+  assert.deepEqual(ids(await planWith({ 1: suspended }, () => [trip('2', 6)])), ['2-6']);
+  assert.deepEqual(ids(await planWith({ 1: suspended, 2: suspended }, () => [])), ['1-5', '2-6']);
+  // Planning around it failing leaves what was found.
+  assert.deepEqual(ids(await planWith({ 1: suspended }, () => { throw new Error('busy'); })), ['2-6']);
+});
+
+test('a way around that takes far longer comes after the delayed line', async () => {
+  const result = await planWith({ 1: [lineAlert('delays', 'Delays')], 2: [lineAlert('delays', 'Delays')] }, () => [trip('3', 20, 120)]);
+  assert.deepEqual(ids(result), ['1-5', '2-6', '3-20']);
+});
+
+test('with no disruption the planner runs once', async () => {
+  assert.deepEqual(ids(await planWith({}, () => [])), ['1-5', '2-6']);
+  assert.equal(planned.length, 1);
+});
+
+test('a trip whose own train is cancelled comes last', async () => {
+  setTripLiveLookupForTests(async ({ routeId }) => (routeId === '1' ? { status: 'cancelled' } : undefined));
+  assert.deepEqual(ids(await planWith({}, () => [])), ['2-6', '1-5']);
 });

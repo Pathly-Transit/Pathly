@@ -7,7 +7,7 @@ import { formatTripTimeChoice, type RoutePreference, type TripTimeChoice } from 
 import {
   badgeMode,
   CURRENT_LOCATION_LABEL,
-  fareLabel,
+  itineraryFareLabel,
   type TripFare,
   filterItinerariesByMode,
   filterItinerariesByWalk,
@@ -509,7 +509,7 @@ export function RouteResultsView({
             // The ride badges in order, with a walk icon wherever there's real walking to do.
             const parts = itinerary.steps.filter((step) => step.kind === 'transit' || step.durationSeconds >= SHOWN_WALK_SECONDS);
             const duration = formatDurationMinutes(tripMinutes(itinerary.durationSeconds));
-            const fare = fareLabel(itinerary.fare, travelPreferences.fareType);
+            const fare = itineraryFareLabel(itinerary, travelPreferences.fareType);
             const leavesIn = Math.round((Date.parse(itinerary.departureTime) - now) / 60_000);
             const span = `${formatTripClock(itinerary.departureTime)} - ${formatTripClock(itinerary.arrivalTime)}`;
             const leaves = leavesIn > 0 ? `Leave within ${leavesIn} min` : 'Leave now';
