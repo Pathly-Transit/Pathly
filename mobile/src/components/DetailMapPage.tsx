@@ -9,6 +9,8 @@ import { useAppSettings, useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
 import { creditBesideButton, MapCredit } from '../map/MapCredit';
 import { MapSheetInsetContext, useScrollSheetInset } from '../map/mapSheetInset';
+import { MapBearingContext, useMapBearingStore } from '../map/mapBearing';
+import { MapCompassButton } from './MapCompassButton';
 import { MAP_CONTROL_SIZE } from './MapControlButton';
 import { mapPageMapHeight } from './mapSheetLayout';
 import { SHEET_AT_REST_TOLERANCE, SheetHandle } from './SheetHandle';
@@ -137,6 +139,7 @@ export function DetailMapPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the request only
   }, [revealMapRequest]);
   // The map stays its full size; the sheet scrolled over it only pads it (mapSheetInset.ts).
+  const mapBearing = useMapBearingStore();
   const sheetInset = useScrollSheetInset(scrollY, mapHeight);
   const sheetMap = <MapSheetInsetContext.Provider value={sheetInset}>{map}</MapSheetInsetContext.Provider>;
   const restingTop = mapHeight - ACTION_HEIGHT - ACTION_GAP - thumb.mapBottomClearance;
@@ -158,6 +161,7 @@ export function DetailMapPage({
   });
 
   return (
+    <MapBearingContext.Provider value={mapBearing}>
     <View style={styles.viewport}>
       <View style={styles.screen} testID={testID}>
         <View
@@ -205,7 +209,22 @@ export function DetailMapPage({
                   with the sheet exactly as they do: level with the location button, or the GO action. */}
               <MapCredit bottomInset={action ? creditBesideButton(ACTION_GAP + thumb.mapBottomClearance, ACTION_HEIGHT) : creditBesideButton(14 + thumb.mapBottomClearance, MAP_CONTROL_SIZE)} />
               {action && !actionSticks ? <View pointerEvents="box-none" style={[styles.action, thumb.anchor(18), { top: restingTop }]}>{action}</View> : null}
-              {mapButtons ? <View pointerEvents="box-none" style={[styles.mapButtons, mapButtonsTop != null ? { right: TOP_BUTTONS_INSET, top: insets.top + mapButtonsTop } : thumb.anchor(16), mapButtonsTop != null ? { flexDirection: thumb.row } : { flexDirection: thumb.row, bottom: (action ? ACTION_HEIGHT + ACTION_GAP + 10 : 14) + thumb.mapBottomClearance }]} testID={`${scrollTestID}-map-buttons`}>{mapButtons}</View> : null}
+              {mapButtons ? (
+                <View
+                  pointerEvents="box-none"
+                  style={[
+                    styles.mapButtons,
+                    // The compass comes and goes on the far side of the others, so they never move.
+                    mapButtonsTop != null
+                      ? { right: TOP_BUTTONS_INSET, top: insets.top + mapButtonsTop, alignItems: 'flex-end' }
+                      : { ...thumb.anchor(16), bottom: (action ? ACTION_HEIGHT + ACTION_GAP + 10 : 14) + thumb.mapBottomClearance, alignItems: thumb.leftHanded ? 'flex-start' : 'flex-end', flexDirection: 'column-reverse' },
+                  ]}
+                  testID={`${scrollTestID}-map-buttons`}
+                >
+                  <View pointerEvents="box-none" style={[styles.mapButtonRow, { flexDirection: thumb.row }]}>{mapButtons}</View>
+                  <MapCompassButton />
+                </View>
+              ) : null}
             </View>
             <SafeAreaView edges={footer ? [] : ['bottom']} style={[styles.sheet, { minHeight: fitContent ? Math.max(0, height - mapHeight) : height }, stickyMap && styles.sheetOverStickyMap, contentStyle, handle && styles.sheetWithHandle]} testID={contentTestID}>
               {handle ? <SheetHandle {...handle} onPress={toggleExpanded} /> : null}
@@ -231,6 +250,7 @@ export function DetailMapPage({
         {footer}
       </View>
     </View>
+    </MapBearingContext.Provider>
   );
 }
 
@@ -246,7 +266,8 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   stickyMap: { ...(Platform.OS === 'web' ? { position: 'sticky', top: 0 } : null), overflow: 'hidden', backgroundColor: colors.blueSoft } as unknown as ViewStyle,
   // Above a native sticky header, which React Native draws at zIndex 10.
   sheetOverStickyMap: { zIndex: 12 },
-  mapButtons: { position: 'absolute', alignItems: 'center', gap: 10 },
+  mapButtons: { position: 'absolute', gap: 10 },
+  mapButtonRow: { alignItems: 'center', gap: 10 },
   scroll: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 3, backgroundColor: 'transparent' },
   sheet: {
     backgroundColor: colors.surface,

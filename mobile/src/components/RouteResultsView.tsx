@@ -3,6 +3,7 @@ import { Platform, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { SearchPlace } from '../data/placesSearch';
+import { rideLineKey, rideLines } from '../data/tripDepartures';
 import { formatTripTimeChoice, type RoutePreference, type TripTimeChoice } from '../data/transit';
 import {
   badgeMode,
@@ -544,15 +545,21 @@ export function RouteResultsView({
                             {step.kind === 'walk' ? (
                               <Icon color={colors.mutedInk} name="travel" size={18} testID={`itinerary-walk-${itinerary.id}-${partIndex}`} />
                             ) : (
-                              <RouteBadge
-                                agency={step.agency.name}
-                                alert={!!step.alerts?.length}
-                                color={step.line.color ?? colors.primary}
-                                mode={badgeMode(step)}
-                                shortName={lineBadge(step)}
-                                size="small"
-                                textColor={step.line.textColor}
-                              />
+                              // Lines that go the same way are one ride: "R or W".
+                              rideLines(step).map((line, lineIndex) => (
+                                <View key={rideLineKey(line)} style={styles.segmentGroup}>
+                                  {lineIndex > 0 ? <Text style={styles.orLine}>or</Text> : null}
+                                  <RouteBadge
+                                    agency={line.agency.name}
+                                    alert={!!line.alerts?.length}
+                                    color={line.line.color ?? colors.primary}
+                                    mode={badgeMode(line)}
+                                    shortName={lineBadge(line)}
+                                    size="small"
+                                    textColor={line.line.textColor}
+                                  />
+                                </View>
+                              ))
                             )}
                             {partIndex < parts.length - 1 ? <Icon color={colors.mutedInk} name="forward" size={14} /> : null}
                           </View>
@@ -663,6 +670,7 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   segmentColumn: { minWidth: 0, flex: 1 },
   segmentColumnLargeText: { flexGrow: 0 },
   segmentRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4 },
+  orLine: { color: colors.mutedInk, ...typography.metadata, fontSize: 11 },
   segmentGroup: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   nextRide: { marginTop: 6, color: colors.mutedInk, ...typography.metadata, fontSize: 10 },
   nextRideLive: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start' },

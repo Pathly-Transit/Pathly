@@ -173,6 +173,8 @@ describe('TripDemoControls', () => {
     const onCheckpoint = jest.fn();
     const onReset = jest.fn();
     const screen = render(<TestProviders><TripDemoControls checkpoints={plan.checkpoints} initialIndex={0} onCheckpoint={onCheckpoint} onReset={onReset} /></TestProviders>);
+    expect(screen.queryByTestId('trip-demo-checkpoint-2')).toBeNull();
+    fireEvent.press(screen.getByTestId('trip-demo-toggle'));
     fireEvent.press(screen.getByTestId('trip-demo-checkpoint-2'));
     expect(onCheckpoint).toHaveBeenLastCalledWith(plan.checkpoints[2], 2);
     fireEvent.press(screen.getByTestId('trip-demo-next'));
@@ -181,6 +183,7 @@ describe('TripDemoControls', () => {
     expect(onCheckpoint).toHaveBeenLastCalledWith(plan.checkpoints[2], 2);
     fireEvent.press(screen.getByTestId('trip-demo-reset'));
     expect(onReset).toHaveBeenCalledTimes(1);
+    fireEvent.press(screen.getByTestId('trip-demo-toggle'));
     expect(screen.getByTestId('trip-demo-checkpoint-0').props.accessibilityState).toEqual({ selected: true });
   });
 });

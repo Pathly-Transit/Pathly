@@ -51,6 +51,10 @@ import { useTripLiveStatus } from '../hooks/useTripLiveStatus';
 import { useTripDisruptions } from '../hooks/useTripDisruptions';
 import { projectNavigationTiming, projectTripTiming } from '../data/tripTiming';
 import { remainingWalkSeconds } from '../data/tripRecovery';
+import { MapBearingContext, useMapBearingStore } from '../map/mapBearing';
+import { MapCompassButton } from './MapCompassButton';
+import { useMissedDeparture } from '../hooks/useMissedDeparture';
+import { leaveBy } from '../data/leaveWithin';
 import { useAutomaticTripRecovery } from '../hooks/useAutomaticTripRecovery';
 import { tripRunRefKey } from '../data/tripRunRef';
 import { useNow } from '../hooks/useNow';
@@ -303,6 +307,7 @@ export function HomeScreen() {
   const [savedPlaceState, setSavedPlaceState] = useState<{ uid: string; locations: readonly SavedLocation[] } | null>(null);
   const savedLocations = savedPlaceState && savedPlaceState.uid === uid ? savedPlaceState.locations : NO_SAVED_LOCATIONS;
   const { height } = useViewportSize();
+  const mapBearing = useMapBearingStore();
   const { location, mocked: locationMocked, navigationFix, navigationStale, provisional: locationProvisional, refresh: refreshLocation, status: locationStatus } = useCurrentLocation(trip.active != null);
   const selectedStatus = useTripLiveStatus({ uid: user?.uid, sessionId: trip.active?.sessionId, itinerary: trip.active?.itinerary });
   const activeTiming = useMemo(() => trip.active ? projectTripTiming(trip.active.itinerary, selectedStatus.statuses, selectedStatus.now,
@@ -317,6 +322,8 @@ export function HomeScreen() {
     setActiveView((view) => view?.name === 'rideGuide' && recoveredFromId && isRideGuideTrip(view.request, recoveredFromId) ? { name: 'activeTrip' } : view);
     input.beforePublish?.();
   } }), [applyRouteRecovery, recoveredFromId]);
+  const firstWalkLeft = useMemo(() => (trip.active ? remainingWalkSeconds(trip.active, navigationFix, selectedStatus.now) : undefined), [trip.active, navigationFix, selectedStatus.now]);
+  useMissedDeparture(trip.active, activeTiming?.projectedItinerary ?? null, firstWalkLeft, changeDepartures);
   useAutomaticTripRecovery(trip.active, selectedStatus.statuses, navigationFix, applyRecoveredTrip);
   // Shares the ride the trip's on, wherever in the app the rider is, Route View included.
   const tripStep = trip.active && (trip.active.cursor.phase === 'waiting-to-board' || trip.active.cursor.phase === 'riding')
@@ -1034,6 +1041,7 @@ export function HomeScreen() {
     userLocationStale: enrouteLocationState !== 'located',
     hurry: hurryUp,
     cursor: activeTrip.cursor,
+    leavesAt: activeTiming ? leaveBy(activeTiming.projectedItinerary, activeTrip.cursor, firstWalkLeft) : null,
     ride: tripRide,
     startedAutomatically: autoStartedTripId === activeTrip.itinerary.id,
     rideFix: rideFixFrom(navigationFix, enrouteLocationState === 'stale' || enrouteLocationState === 'unavailable' || enrouteLocationState === 'loading'),
@@ -1069,7 +1077,7 @@ export function HomeScreen() {
             isFavorite={false}
             itinerary={activeTrip.itinerary}
             timing={activeTiming}
-            remainingWalkSeconds={remainingWalkSeconds(activeTrip, navigationFix, selectedStatus.now)}
+            remainingWalkSeconds={firstWalkLeft}
             onChangeDepartures={(itinerary) => void changeDepartures({ sessionId: activeTrip.sessionId, selectionFingerprint: activeTrip.selection.fingerprint, itinerary })}
             disruption={disruptions.notice}
             onDismissDisruption={disruptions.dismiss}
@@ -1356,6 +1364,7 @@ export function HomeScreen() {
             }}
             selected={isLocationCentered}
           />
+          <MapCompassButton />
     </View>
   );
 
@@ -1388,6 +1397,7 @@ export function HomeScreen() {
           padding={{ top: homeHeaderInset }}
           recenterRequest={recenterRequest}
           savedLocations={savedLocations}
+          locating={locationStatus === 'loading'}
           locationKnown={locationStatus === 'located'}
           simulatedLocation={locationMocked}
         />
@@ -1495,6 +1505,7 @@ export function HomeScreen() {
           </View>
         </SafeAreaView>
 
+        <MapBearingContext.Provider value={mapBearing}>
         <TransitSheet
           activeTab={homeTab}
           findRoute={findRoute}
@@ -1515,6 +1526,7 @@ export function HomeScreen() {
           savedRouteIds={savedRouteIds}
           scrollY={homeScrollY}
         />
+        </MapBearingContext.Provider>
         {savePlaceSheet}
         <Toast message={actionFeedback?.uid === uid ? actionFeedback : null} onHidden={() => setActionFeedback(null)} />
         {/* Admin tools' preview of a new account's onboarding (it saves for real). */}
@@ -1567,7 +1579,7 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     zIndex: 4,
     elevation: 4,
     alignItems: 'center',
-    gap: 10,
+    flexDirection: 'column-reverse', gap: 10,
   },
   tapCoords: { position: 'absolute', alignSelf: 'center', paddingVertical: 8, paddingHorizontal: 14, borderRadius: radii.pill, backgroundColor: colors.ink, zIndex: 4 },
   tapCoordsText: { color: colors.surface, fontFamily: fontFamilies.bold, fontSize: 13 },

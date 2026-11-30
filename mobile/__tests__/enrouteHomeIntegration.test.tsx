@@ -346,6 +346,7 @@ describe('Home active-trip MVP integration', () => {
     expect(plan.checkpoints.some((checkpoint) => checkpoint.stepIndex === finalStepIndex && checkpoint.kind === 'walk')).toBe(true);
     expect(plan.checkpoints[destinationIndex]?.stepIndex).toBe(finalStepIndex);
     expect(screen.getByTestId('trip-demo-controls')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('trip-demo-toggle'));
     let lastOrdinal = (await currentDocument()).active?.cursor.checkpointOrdinal ?? 0;
     let checkedBackwardMove = false;
 

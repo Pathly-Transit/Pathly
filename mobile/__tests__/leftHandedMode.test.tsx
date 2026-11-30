@@ -1,7 +1,7 @@
 import { act, fireEvent, render, renderHook, waitFor } from '@testing-library/react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { ReactNode } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View, type ViewStyle } from 'react-native';
 import mockSafeAreaContext from 'react-native-safe-area-context/jest/mock';
 
 import { DetailMapPage } from '../src/components/DetailMapPage';
@@ -35,9 +35,17 @@ function renderPage() {
     </DetailMapPage>,
     { wrapper },
   );
+  const styleAbove = (testID: string, matches: (style: ViewStyle) => boolean): ViewStyle => {
+    for (let node = screen.getByTestId(testID).parent; node; node = node.parent) {
+      const style = StyleSheet.flatten(node.props.style) as ViewStyle | undefined;
+      if (style && matches(style)) return style;
+    }
+    return {};
+  };
   return {
     ...screen,
-    placed: (testID: string) => StyleSheet.flatten(screen.getByTestId(testID).parent?.parent?.props.style),
+    placed: (testID: string) => styleAbove(testID, (style) => style.position === 'absolute'),
+    row: (testID: string) => styleAbove(testID, (style) => style.flexDirection !== undefined).flexDirection,
   };
 }
 
@@ -92,7 +100,8 @@ describe('left-handed mode', () => {
   it('keeps the map buttons and sticky action on the right when off', async () => {
     const screen = renderPage();
     await act(async () => undefined);
-    expect(screen.placed('the-button')).toMatchObject({ right: 16, bottom: 86, flexDirection: 'row' });
+    expect(screen.placed('the-button')).toMatchObject({ right: 16, bottom: 86 });
+    expect(screen.row('the-button')).toBe('row');
     expect(screen.placed('the-button').left).toBeUndefined();
     expect(screen.placed('the-action')).toMatchObject({ right: 18 });
   });
@@ -100,7 +109,8 @@ describe('left-handed mode', () => {
   it('moves them to the left when on, lifted clear of the map logo', async () => {
     await savedDisplay(true);
     const screen = renderPage();
-    await waitFor(() => expect(screen.placed('the-button')).toMatchObject({ left: 16, bottom: 86 + MAP_LOGO_CLEARANCE, flexDirection: 'row-reverse' }));
+    await waitFor(() => expect(screen.placed('the-button')).toMatchObject({ left: 16, bottom: 86 + MAP_LOGO_CLEARANCE }));
+    expect(screen.row('the-button')).toBe('row-reverse');
     expect(screen.placed('the-button').right).toBeUndefined();
     expect(screen.placed('the-action')).toMatchObject({ left: 18 });
     expect(screen.placed('the-action').right).toBeUndefined();

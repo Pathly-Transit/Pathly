@@ -16,6 +16,7 @@ import { useLayoutEase } from '../theme/motion';
 import type { Palette } from '../theme/colors';
 import { fontFamilies, typography } from '../theme/typography';
 import { SheetModal, SheetPanel } from './SheetPanel';
+import { Collapsible, FadeSwap } from './SmoothChange';
 import { StepFreeBadge } from './StepFreeBadge';
 import { FareSheet } from './FareSheet';
 import type { FareType, TripFare } from '../data/tripPlanning';
@@ -61,7 +62,10 @@ export function legKindLabel(agency: string, mode: TransitMode): string {
 export type TripDetailWalk = { minutes: number; distance: string; toName: string };
 
 /** A stop the leg passes without the rider getting off. */
-export type TripDetailStop = { name: string; time: string; point: { lat: number; lng: number } };
+export type TripDetailStop = { name: string; time: string;
+  /** Which of the leg's lines stop here, when not all do ("R only"). */
+  lines?: string;
+  point: { lat: number; lng: number } };
 /** Where to go into or out of a station ("Exit by the stair at the NE corner"), shown on the map when pressed. */
 export type TripDetailEntrance = {
   /** The card's heading, when it isn't Best Entrance or Best Exit. */
@@ -75,8 +79,27 @@ export type TripDetailEntrance = {
 /** One departure in a leg's departure box. `key` identifies it to `onSelectDeparture`. */
 export type TripDetailDeparture = { key: string; time: string; arriveTime: string; selected: boolean; reachable: boolean };
 
+/** One of the lines that go a leg's way: `selectKey` is the departure taking it picks (none can be made when absent). */
+export type TripDetailLine = {
+  key: string;
+  agency: string;
+  color: string;
+  mode: TransitMode;
+  shortName: string;
+  textColor?: string;
+  selected: boolean;
+  /** Its departure taken, or the next one that can be. */
+  time?: string;
+  arriveTime?: string;
+  selectKey?: string;
+  /** Stops in between it makes that the others don't. */
+  ownStops: readonly string[];
+};
+
 export type TripDetailLeg = {
   agency: string;
+  /** The lines that go this way, when there's more than one. */
+  lines?: readonly TripDetailLine[];
   /** Departures to choose between (planned trips): the box shows a few, and all on request. */
   departures?: readonly TripDetailDeparture[];
   /** The few `departures` shown before "All departures". */
@@ -159,6 +182,8 @@ type SharedTripDetailViewProps = {
   onBack: () => void;
   onToggleFavorite: () => void;
   rootTestID: string;
+  /** Between the map's top buttons (the admin's checkpoint stepper). */
+  mapPanel?: ReactNode;
   /** A real map for the trip; recent trips keep the illustrated one. */
   map?: ReactNode;
   /** Recent trips keep the service-alert row; planned trips have no real alert data for it. */
@@ -291,6 +316,57 @@ function DepartureChip({ color, departure, live = false, onPress, testID, textCo
   );
 }
 
+/** Own stops named for a line before the rest are counted. */
+const MAX_OWN_STOPS = 4;
+
+/** The lines that go a leg's way, to choose between, and the stops that tell them apart. */
+function LineChooser({ lines, onSelect, testID }: { lines: readonly TripDetailLine[]; onSelect?: (key: string) => void; testID: string }) {
+  const styles = useThemedStyles(createStyles);
+  const { colors } = useTheme();
+  const tint = useRouteColor();
+  const apart = lines.filter((line) => line.ownStops.length > 0);
+  return (
+    <View style={styles.lineChooser} testID={testID}>
+      <View accessibilityRole="radiogroup" style={styles.lineChoices}>
+        {lines.map((line) => {
+          const pick = !line.selected && line.selectKey !== undefined && onSelect ? () => onSelect(line.selectKey!) : undefined;
+          const available = line.selected || line.selectKey !== undefined;
+          return (
+            <PressableScale
+              key={line.key}
+              accessibilityLabel={`Take the ${lineInWords(line.shortName)}${line.time ? `, departs ${line.time}, arrives ${line.arriveTime}` : ', no departure to make'}`}
+              accessibilityRole="radio"
+              accessibilityState={{ checked: line.selected, disabled: !line.selected && !pick }}
+              disabled={!pick}
+              onPress={pick}
+              style={[styles.lineChoice, line.selected && { borderColor: tint(line.color), backgroundColor: withAlpha(tint(line.color), 0.12) }, !available && styles.departureUnreachable]}
+              testID={`${testID}-${line.key}`}
+            >
+              <RouteBadge agency={line.agency} color={tint(line.color)} mode={line.mode} shortName={line.shortName} size="small" textColor={line.textColor} />
+              <View>
+                <Text style={styles.lineChoiceTime}>{line.time ?? 'None soon'}</Text>
+                {line.arriveTime ? <Text style={styles.lineChoiceArrive}>{`arrive ${line.arriveTime}`}</Text> : null}
+              </View>
+              {line.selected ? <Icon color={tint(line.color)} name="check" size={16} /> : null}
+            </PressableScale>
+          );
+        })}
+      </View>
+      {apart.length === 0 ? (
+        <Text style={styles.lineNote} testID={`${testID}-note`}>Same stops on {lines.length > 2 ? 'every line' : 'either line'}.</Text>
+      ) : apart.map((line) => (
+        <View key={line.key} style={styles.lineOwnStops} testID={`${testID}-stops-${line.key}`}>
+          <View style={[styles.lineOwnDot, { backgroundColor: tint(line.color) }]} />
+          <Text style={styles.lineNote}>
+            <Text style={[styles.lineNoteName, { color: colors.ink }]}>{`Only the ${lineInWords(line.shortName)} stops at: `}</Text>
+            {line.ownStops.slice(0, MAX_OWN_STOPS).join(', ')}{line.ownStops.length > MAX_OWN_STOPS ? ` and ${line.ownStops.length - MAX_OWN_STOPS} more` : ''}
+          </Text>
+        </View>
+      ))}
+    </View>
+  );
+}
+
 /** A ride's service alerts: one row naming the most pressing, opening onto each alert's details. */
 function LegAlerts({ alerts, expanded, onToggle, testID }: { alerts: readonly ServiceAlert[]; expanded: boolean; onToggle: () => void; testID: string }) {
   const styles = useThemedStyles(createStyles);
@@ -313,7 +389,7 @@ function LegAlerts({ alerts, expanded, onToggle, testID }: { alerts: readonly Se
         {ordered.length > 1 ? <Text style={styles.legAlertsCount}>{`+${ordered.length - 1} more`}</Text> : null}
         <Icon color={colors.mutedInk} name={expanded ? 'collapse' : 'expand'} size={14} />
       </PressableScale>
-      {expanded ? (
+      <Collapsible open={expanded}>
         <View style={styles.legAlertsList} testID={`${testID}-list`}>
           {ordered.map((alert) => (
             <View key={alert.id} style={styles.legAlert}>
@@ -322,13 +398,15 @@ function LegAlerts({ alerts, expanded, onToggle, testID }: { alerts: readonly Se
             </View>
           ))}
         </View>
-      ) : null}
+      </Collapsible>
     </View>
   );
 }
 
 /** The "Leave within" card shows for trips leaving within this long. */
 const LEAVE_WITHIN_HORIZON_MIN = 90;
+/** Clear of the button at each end of the top row. */
+const MAP_PANEL_INSET = 14 + MAP_CONTROL_SIZE + 8;
 /** Just below the top row of map buttons (its 8 pt top padding, a button, then a gap). */
 const TOP_ROW_BOTTOM = 8 + MAP_CONTROL_SIZE + 12;
 // GO's touch area reaches past its edge, and a press survives the finger drifting this far.
@@ -447,7 +525,12 @@ function stopCountLabel({ stopCount }: Pick<TripDetailLeg, 'stopCount'>): string
   return `${stopCount} ${stopCount === 1 ? 'stop' : 'stops'}`;
 }
 
-export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, current = null, endStopPicker, interactiveMap = false, isFavorite, locationSelected, map: tripMap, model, onAction, onBack, onCenterOnLocation, onFocusStop, onSelectDeparture, onToggleFavorite, rootTestID, showFavorite = true, showServiceAlerts = true, testPrefix, tone = 'planned' }: SharedTripDetailViewProps) {
+/** Which departure, on which line, a leg takes: changes when another is picked, not as live times move. */
+function takenKeyOf(leg: TripDetailLeg): string {
+  return `${leg.lines?.find((line) => line.selected)?.key ?? leg.shortName}|${leg.departures?.find((departure) => departure.selected)?.key ?? ''}`;
+}
+
+export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, current = null, endStopPicker, interactiveMap = false, isFavorite, locationSelected, map: tripMap, mapPanel, model, onAction, onBack, onCenterOnLocation, onFocusStop, onSelectDeparture, onToggleFavorite, rootTestID, showFavorite = true, showServiceAlerts = true, testPrefix, tone = 'planned' }: SharedTripDetailViewProps) {
   const insets = useSafeAreaInsets();
   const tint = useRouteColor();
   const styles = useThemedStyles(createStyles);
@@ -468,7 +551,6 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
   // An address destination is already named by its street above, so only the rest of it shows.
   const destinationAddress = model.destinationAddress ? addressAfterHeading(model.destination, model.destinationAddress) : '';
   const toggleLegAlerts = (index: number) => {
-    ease();
     setOpenAlertLegs((current) => {
       const next = new Set(current);
       if (!next.delete(index)) next.add(index);
@@ -485,7 +567,6 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
     });
   };
   const toggleLeg = (index: number) => {
-    ease();
     setExpandedLegs((current) => {
       const next = new Set(current);
       if (next.has(index)) next.delete(index);
@@ -501,6 +582,7 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
   const stackLargeTextMetrics = fontScale >= 1.5;
   const isEndAction = actionLabel.startsWith('End');
   const totalDuration = formatDurationMinutes(model.durationMinutes);
+  const tripKey = model.legs.map(takenKeyOf).join('>');
 
   // This view only ever shows legs from the static demo catalog (its own illustrative map
   // path), never a dynamically-discovered route — a `.find` (rather than `routeById[id]`)
@@ -572,6 +654,7 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
       handle={{ accessibilityHint: 'Expands or collapses the trip details.', accessibilityLabel: 'Trip details handle', testID: `${testPrefix}-sheet-handle` }}
       map={map}
       mapButtons={locateButton}
+      mapOverlay={mapPanel ? <View pointerEvents="box-none" style={[styles.mapPanel, { top: insets.top + 8 }]}>{mapPanel}</View> : undefined}
       // GO (or END) rides the sheet's edge, so Locate moves up under the top row, clear of it.
       // With no save button (a guided ride), Locate takes the top-right corner itself.
       mapButtonsTop={showFavorite ? TOP_ROW_BOTTOM : 8}
@@ -608,7 +691,17 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                     <Icon color={colors.mutedInk} name="travel" size={16} />
                     <Text style={styles.walkChipText}>{part.minutes >= 60 ? walkDuration.visible : part.minutes}</Text>
                   </View>
-                ) : part.kind === 'leg' ? <RouteBadge agency={part.leg.agency} alert={!!part.leg.alerts?.length} color={tint(part.leg.color)} mode={part.leg.mode} shortName={part.leg.shortName} size="small" textColor={part.leg.textColor} /> : null}
+                ) : part.kind === 'leg' ? (
+                  <View style={styles.modeItem}>
+                    <RouteBadge agency={part.leg.agency} alert={!!part.leg.alerts?.length} color={tint(part.leg.color)} mode={part.leg.mode} shortName={part.leg.shortName} size="small" textColor={part.leg.textColor} />
+                    {part.leg.lines?.filter((line) => !line.selected).map((line) => (
+                      <View key={line.key} style={styles.modeItem}>
+                        <Text style={styles.orLine}>or</Text>
+                        <RouteBadge agency={line.agency} color={tint(line.color)} mode={line.mode} shortName={line.shortName} size="small" textColor={line.textColor} />
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
                 {index < parts.length - 1 ? <Icon color={colors.mutedInk} name="forward" size={16} style={styles.modeArrow} /> : null}
               </View>
             );
@@ -626,21 +719,18 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
       </View>
 
       {model.leavesAt ? <LeaveWithinCard leavesAt={model.leavesAt} model={model} testID={`${testPrefix}-leave-within`} /> : null}
-      <View style={styles.timeCard}>
+      <FadeSwap style={styles.timeCard} swapKey={tripKey}>
         <View><Text style={styles.timeLabel}>Leave</Text><Text style={styles.timeValue} testID={`${testPrefix}-leave-time`}>{model.leaveTime}</Text></View>
         <Icon color={colors.border} name="forward" size={22} />
         <View style={styles.arriveTime}><Text style={styles.timeLabel}>{model.arrivalLabel ?? 'Arrive'}</Text><Text style={styles.timeValue} testID={`${testPrefix}-arrive-time`}>{model.arriveTime}</Text></View>
-      </View>
+      </FadeSwap>
 
       {showServiceAlerts ? (
-        <PressableScale accessibilityLabel="Service alerts" accessibilityRole="button" accessibilityState={{ expanded: alertsOpen }} onPress={() => {
-          ease();
-          setAlertsOpen((value) => !value);
-        }} style={styles.alertButton} testID={`${testPrefix}-service-alerts`}>
+        <PressableScale accessibilityLabel="Service alerts" accessibilityRole="button" accessibilityState={{ expanded: alertsOpen }} onPress={() => setAlertsOpen((value) => !value)} style={styles.alertButton} testID={`${testPrefix}-service-alerts`}>
           <Icon color={colors.success} name="ok" size={18} style={styles.alertIcon} /><Text style={styles.alertText}>Service alerts</Text><Text style={styles.alertStatus}>No delays</Text><Icon color={colors.mutedInk} name={alertsOpen ? 'collapse' : 'expand'} size={18} style={styles.chevron} />
         </PressableScale>
       ) : null}
-      {showServiceAlerts && alertsOpen ? <Text style={styles.alertBody}>No active service advisories affect this trip.</Text> : null}
+      {showServiceAlerts ? <Collapsible open={alertsOpen}><Text style={styles.alertBody}>No active service advisories affect this trip.</Text></Collapsible> : null}
       {model.detailNote ? <Text style={styles.detailNote}>{model.detailNote}</Text> : null}
       {beforeSteps}
 
@@ -653,6 +743,7 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
           const quick = leg.quickDepartures ?? leg.departures?.slice(0, 3) ?? [];
           const selectedDeparture = leg.departures?.findIndex((departure) => departure.selected) ?? -1;
           const selectDeparture = onSelectDeparture ? (key: string) => onSelectDeparture(index, key) : undefined;
+          const takenKey = takenKeyOf(leg);
           const duration = formatDurationMinutes(leg.durationMinutes);
           const transferWait = leg.waitBeforeMinutes !== undefined ? formatDurationMinutes(leg.waitBeforeMinutes) : null;
           return (
@@ -669,6 +760,7 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
               {leg.enter ? <EntranceCard entrance={leg.enter} onFocusStop={onFocusStop} testID={`${testPrefix}-enter-${index}`} use="enter" /> : null}
               <View style={[styles.stepCard, { borderColor: shade(tint(leg.color), colors.surface, 0.3), backgroundColor: shade(tint(leg.color), colors.surface, isDark ? 0.14 : 0.07) }, riding && styles.currentCard]} testID={`${testPrefix}-${tone === 'recent' ? 'leg' : 'step'}-${index}`}>
                 {/* Grouped for screen readers; the departures and stop list below stay separately operable. */}
+                <FadeSwap swapKey={takenKey}>
                 <View accessibilityLabel={`${riding ? 'You are here. ' : ''}${leg.routeName}, ${leg.direction}, ${duration.accessibility}, ${leg.startTime} to ${leg.endTime}`} accessible={true} style={styles.stepHeader}>
                   <RouteBadge agency={leg.agency} alert={!!leg.alerts?.length} color={tint(leg.color)} mode={leg.mode} shortName={leg.shortName} size="large" textColor={leg.textColor} />
                   <View style={styles.routeCopy}>
@@ -693,6 +785,7 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                     {leg.live ? <LiveSignal color={colors.green} style={styles.segmentDurationSignal} /> : null}
                   </View>
                 </View>
+                </FadeSwap>
                 {/* "Live · on time" is left to the green signals; late, cancelled and connection warnings show. */}
                 {leg.notes && leg.notes.some((note) => note.tone !== 'live') ? (
                   <View style={styles.legNotes} testID={`${testPrefix}-notes-${index}`}>
@@ -703,9 +796,11 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                   <LegAlerts alerts={leg.alerts} expanded={openAlertLegs.has(index)} onToggle={() => toggleLegAlerts(index)} testID={`${testPrefix}-alerts-${index}`} />
                 ) : null}
 
+                {leg.lines && leg.lines.length > 1 ? <LineChooser lines={leg.lines} onSelect={selectDeparture} testID={`${testPrefix}-lines-${index}`} /> : null}
+
                 {leg.departures && leg.departures.length > 1 ? (
                   <View style={styles.departureBox} testID={`${testPrefix}-departures-${index}`}>
-                    <View style={styles.departureChips}>
+                    <FadeSwap style={styles.departureChips} swapKey={takenKey}>
                       {quick.map((departure) => (
                         <DepartureChip
                           key={departure.key}
@@ -729,7 +824,7 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                       >
                         <Text style={styles.allDeparturesText}>More</Text>
                       </PressableScale> : null}
-                    </View>
+                    </FadeSwap>
                     {/* Every departure, in a popup from the bottom; picking one closes it. */}
                     <SheetModal backdropLabel="Close departures" backdropTestID={`${testPrefix}-departure-backdrop-${index}`} onClose={() => toggleAllDepartures(index)} visible={allDepartures}>
                       <SheetPanel style={styles.linesSheet}>
@@ -770,7 +865,7 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                   </View>
                 ) : null}
 
-                <View style={styles.segmentTimeline}>
+                <FadeSwap style={styles.segmentTimeline} swapKey={takenKey}>
                   <View style={styles.timelineRow}>
                     <Rail color={tint(leg.color)} dot="terminal" from={false} />
                     <View style={styles.stopRow}><View style={styles.stopNameRow}><Text style={styles.stopNameText}>{leg.startName}</Text>{leg.startNotStepFree ? <StepFreeBadge accessible={false} testID={`${testPrefix}-not-step-free-start-${index}`} /> : null}</View><View style={styles.stopTimeLive}><Text style={styles.stopTime}>{leg.startTime}</Text>{leg.live ? <LiveSignal color={colors.green} style={styles.stopTimeSignal} /> : null}</View></View>
@@ -792,13 +887,13 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                           <Icon color={colors.mutedInk} name={expanded ? 'collapse' : 'expand'} size={16} />
                         </PressableScale>
                       </View>
-                      {expanded ? (
+                      <Collapsible open={expanded}>
                         <View testID={`${testPrefix}-stops-${index}`}>
                           {stops.map((stop, stopIndex) => (
                             <PressableScale
                               key={`${stop.name}-${stopIndex}`}
                               accessibilityHint="Shows this stop on the map"
-                              accessibilityLabel={`${stop.name}, ${stop.time}`}
+                              accessibilityLabel={`${stop.name}, ${stop.time}${stop.lines ? `, ${stop.lines}` : ''}`}
                               accessibilityRole="button"
                               disabled={!onFocusStop}
                               onPress={() => onFocusStop?.(stop)}
@@ -808,12 +903,13 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                               <Rail color={tint(leg.color)} dot="via" />
                               <View style={styles.viaRow}>
                                 <Text numberOfLines={1} style={styles.viaName}>{stop.name}</Text>
+                                {stop.lines ? <View style={[styles.viaLines, { backgroundColor: withAlpha(tint(leg.color), 0.16) }]}><Text style={styles.viaLinesText}>{stop.lines}</Text></View> : null}
                                 <Text style={styles.viaTime}>{stop.time}</Text>
                               </View>
                             </PressableScale>
                           ))}
                         </View>
-                      ) : null}
+                      </Collapsible>
                     </>
                   ) : (
                     <View style={styles.timelineRow}>
@@ -886,7 +982,7 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                       <View style={styles.stopRow}><View style={styles.stopNameRow}><Text style={styles.stopNameText}>{leg.endName}</Text>{leg.endNotStepFree ? <StepFreeBadge accessible={false} testID={`${testPrefix}-not-step-free-end-${index}`} /> : null}</View><Text style={styles.stopTime}>{leg.endTime}</Text></View>
                     </View>
                   )}
-                </View>
+                </FadeSwap>
                 {riding ? <CurrentBorder color={tint(leg.color)} /> : null}
               </View>
               {leg.exit ? <EntranceCard entrance={leg.exit} onFocusStop={onFocusStop} testID={`${testPrefix}-exit-${index}`} use="exit" /> : null}
@@ -951,6 +1047,18 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   walkMeta: { marginTop: 2, color: colors.mutedInk, ...typography.metadata },
   walkChip: { flexDirection: 'row', alignItems: 'center', gap: 1 },
   walkChipText: { color: colors.ink, fontFamily: fontFamilies.extraBold, fontSize: 12 },
+  lineChooser: { gap: 6, paddingHorizontal: 14, paddingTop: 12 },
+  lineChoices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  lineChoice: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 6, borderWidth: 1.5, borderColor: colors.border, borderRadius: radii.control, backgroundColor: colors.surface },
+  lineChoiceTime: { color: colors.ink, fontFamily: fontFamilies.extraBold, fontSize: 13, fontVariant: ['tabular-nums'] },
+  lineChoiceArrive: { color: colors.mutedInk, ...typography.metadata, fontSize: 11, fontVariant: ['tabular-nums'] },
+  lineNote: { flexShrink: 1, color: colors.mutedInk, ...typography.metadata, fontSize: 12, lineHeight: 17 },
+  lineNoteName: { fontFamily: fontFamilies.extraBold },
+  lineOwnStops: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  lineOwnDot: { width: 8, height: 8, marginTop: 5, borderRadius: 4 },
+  viaLines: { flexShrink: 0, paddingHorizontal: 6, paddingVertical: 2, borderRadius: radii.pill },
+  viaLinesText: { color: colors.ink, fontFamily: fontFamilies.bold, fontSize: 10 },
+  orLine: { marginHorizontal: 4, color: colors.mutedInk, ...typography.metadata, fontSize: 11 },
   departureBox: { paddingHorizontal: 14, paddingTop: 12, paddingBottom: 4 },
   departureChips: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
   departureChipLive: { flexDirection: 'row', alignItems: 'center' },
@@ -1008,6 +1116,7 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   viaDot: { zIndex: 1, width: 10, height: 10, borderRadius: 5 },
   viaName: { flex: 1, color: colors.ink, ...typography.body, fontSize: 14 },
   viaTime: { color: colors.mutedInk, ...typography.metadata, fontVariant: ['tabular-nums'] },
+  mapPanel: { position: 'absolute', right: MAP_PANEL_INSET, left: MAP_PANEL_INSET, zIndex: 2 },
   topBar: { flexDirection: 'row', justifyContent: 'space-between', paddingTop: 8, paddingHorizontal: 14 }, mapActions: { gap: 10 },
   goButton: { minWidth: 104, height: 60, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 18, borderWidth: 3, borderColor: colors.blueSoft, borderRadius: 30, backgroundColor: colors.primary, shadowColor: colors.shadow, shadowOffset: { width: 0, height: 5 }, shadowOpacity: 0.28, shadowRadius: 10, elevation: 9 }, endTripAction: { borderColor: '#992D38', backgroundColor: colors.red }, goButtonPressed: { opacity: 0.88, transform: [{ scale: 0.97 }] }, goButtonText: { color: colors.onPrimary, fontFamily: fontFamilies.extraBold, fontSize: 18 },
   content: { padding: 16, paddingTop: 20, paddingBottom: 28, backgroundColor: colors.surfaceMuted }, summaryHeader: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }, summaryHeaderLargeText: { flexDirection: 'column', alignItems: 'stretch' }, modeStrip: { minWidth: 0, flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', rowGap: 6, paddingTop: 4 }, modeStripLargeText: { flexGrow: 0 }, modeItem: { flexDirection: 'row', alignItems: 'center' }, modeArrow: { marginHorizontal: 3 }, primaryMetrics: { minWidth: 0, flexShrink: 0, flexDirection: 'row', alignItems: 'baseline', justifyContent: 'flex-end', gap: 14 }, primaryMetricsLargeText: { alignSelf: 'stretch', flexShrink: 1, justifyContent: 'space-between' }, fare: { color: colors.primary, fontFamily: fontFamilies.extraBold, fontSize: 13 }, metricValue: { color: colors.ink, fontFamily: fontFamilies.extraBold, fontSize: 10 }, minutes: { flexShrink: 1, fontSize: 25, lineHeight: 27, textAlign: 'right' },

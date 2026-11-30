@@ -97,6 +97,8 @@ export function RideGuideView({ follow: followTrip = null, live = null, timing =
   const departures = useMemo(() => (departureBase && !boarded ? legDepartureOptions(departureBase, choices, now) : []), [boarded, choices, now, departureBase]);
   const projection = useMemo(() => itinerary ? (followingSelection && timing ? timing : projectTripTiming(itinerary, null, clock)) : null, [clock, followingSelection, itinerary, timing]);
   const { vehicles, approachLines } = useTripVehicles(itinerary, colors.primary);
+  // The trip has taken the pick: if it moves on later (that departure missed), the page goes with it.
+  if (edited && live && candidate && sameRide(candidate, live.itinerary)) setEdited(false);
   // Once the ride is under way the map follows the rider, as Trip Details does.
   const following = live ? followTrip : null;
   const follow = useLiveFollow(following != null);
@@ -111,8 +113,8 @@ export function RideGuideView({ follow: followTrip = null, live = null, timing =
 
   // An explicit edit can replace the selected run; clock ticks never restart an active ride.
   const followPage = useEffectEvent(() => {
-    if (!itinerary || !live || !edited) return;
-    if (sameRide(itinerary, live.itinerary)) { requestedSelection.current = null; return; }
+    if (!itinerary || !live) return;
+    if (!edited || sameRide(itinerary, live.itinerary)) { requestedSelection.current = null; return; }
     const leg = rideOf(itinerary)!;
     const key = `${itinerary.id}:${leg.runSeed ? rideRunSeedKey(leg.runSeed) : leg.from.time}`;
     if (requestedSelection.current === key) return;
@@ -139,6 +141,8 @@ export function RideGuideView({ follow: followTrip = null, live = null, timing =
     // No fare is known for a ride picked this way; the page doesn't guess one.
     fare: '',
     contextLabel: 'Ride',
+    // Under way, only until the rider has set off.
+    ...(following ? { leavesAt: following.leavesAt ?? undefined } : {}),
   };
   const vehicle = vehicles.find((candidate) => candidate.tripId === vehicleId) ?? null;
   const vehicleMode = request.mode === 'ferry' ? 'ferry' : request.mode === 'bus' ? 'bus' : request.mode === 'subway' ? 'subway' : 'rail';
@@ -162,10 +166,11 @@ export function RideGuideView({ follow: followTrip = null, live = null, timing =
           setAlightIndex(index);
         },
       }}
-      beforeSteps={<>{live && disruption && onDismissDisruption ? <TripDisruptionNotice notice={disruption} onDismiss={onDismissDisruption} /> : null}{following ? <>{following.adminPanel}<ActiveTripNotices hurry={following.hurry} reportRoute={following.currentRoute} reportTripId={reportTripId} ride={following.ride} rideFix={following.rideFix} /></> : null}</>}
+      beforeSteps={<>{live && disruption && onDismissDisruption ? <TripDisruptionNotice notice={disruption} onDismiss={onDismissDisruption} /> : null}{following ? <><ActiveTripNotices hurry={following.hurry} reportRoute={following.currentRoute} reportTripId={reportTripId} ride={following.ride} rideFix={following.rideFix} /></> : null}</>}
       current={live && following?.cursor && followingSelection ? currentCard(live.itinerary, following.cursor) : null}
       interactiveMap={true}
       isFavorite={false}
+      mapPanel={following?.adminPanel}
       locationSelected={following ? follow.following : centered}
       map={(
         <TripMap

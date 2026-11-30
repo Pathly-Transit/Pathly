@@ -10,7 +10,9 @@ import {
   loadPreparedRouteGeometry,
   loadRouteStopCounts,
   loadRouteStopTimes,
+  gtfsTimeToSeconds,
 } from './gtfsStaticData';
+import { gtfsServiceDaysFor } from './gtfsServiceTime';
 import { displayRouteColor } from './routeColors';
 import { stationEntrances } from './stationEntrances';
 import subwayTransferRows from './subwayTransfers.json';
@@ -70,12 +72,15 @@ export type { RouteGeometry, RouteGeometryStop } from './gtfsGeometry';
 
 /** See computeRouteGeometry. Reads the route's prepared geometry when available. */
 export async function getRouteGeometry(agencyId: AgencyId, routeId: string, directionId: 0 | 1): Promise<RouteGeometry | null> {
-  const prepared = loadPreparedRouteGeometry(agencyId, routeId);
-  if (prepared) return (await prepared)?.[directionId] ?? null;
+  const preparing = loadPreparedRouteGeometry(agencyId, routeId);
+  const prepared = await preparing;
+  // A prepared subway geometry from before lines were drawn as they usually run is computed afresh.
+  const stale = agencyId === 'subway' && prepared && !prepared.usualService;
+  if (preparing && !stale) return prepared?.[directionId] ?? null;
   const { tripsById, stopsById } = loadAgencyStaticData(agencyId);
   const { byTrip } = await loadRouteStopTimes(agencyId, routeId);
   return computeRouteGeometry(
-    { directionalStops: agencyConfig(agencyId).directionalStops, stopsById, tripsById, byTrip, shapes: () => loadAgencyShapes(agencyId) },
+    { directionalStops: agencyConfig(agencyId).directionalStops, stopsById, tripsById, byTrip, shapes: () => loadAgencyShapes(agencyId), usualService: agencyId === 'subway' },
     directionId,
   );
 }
@@ -133,6 +138,25 @@ export function pickWalkingNearest<T extends CandidateStop>(
     if (meters !== null && (!best || meters < best.walkMeters)) best = { stop, walkMeters: meters };
   }
   return best ?? { stop: nearest, walkMeters: null };
+}
+
+/** The hours a subway line runs as it does by day, in seconds past midnight. */
+const DAY_SECONDS = [6 * 3600, 22 * 3600] as const;
+
+/** Per direction, how many of the route's trips call at each stop by day. */
+async function daytimeStopCounts(agencyId: AgencyId, routeId: string): Promise<Record<0 | 1, Map<string, number>>> {
+  const { tripsById } = loadAgencyStaticData(agencyId);
+  const { byTrip } = await loadRouteStopTimes(agencyId, routeId);
+  const counts: Record<0 | 1, Map<string, number>> = { 0: new Map(), 1: new Map() };
+  for (const [tripId, stopTimes] of byTrip) {
+    const directionId = tripsById.get(tripId)?.directionId;
+    if (directionId !== 0 && directionId !== 1) continue;
+    for (const stopTime of stopTimes) {
+      const at = gtfsTimeToSeconds(stopTime.departureTime || stopTime.arrivalTime) % 86_400;
+      if (at >= DAY_SECONDS[0] && at < DAY_SECONDS[1]) counts[directionId].set(stopTime.stopId, (counts[directionId].get(stopTime.stopId) ?? 0) + 1);
+    }
+  }
+  return counts;
 }
 
 /** Per direction, the stops some trip of the route leaves from (every stop but a trip's last). */
@@ -204,7 +228,8 @@ export async function getNearestStopForRoute(agencyId: AgencyId, routeId: string
 }
 
 /** A stop one direction of a route calls at regularly, and how many stops that direction has after it (null if unknown). */
-export type ServedStop = { stopId: string; name: string; lat: number; lon: number; stopsAhead: number | null };
+/** `lateOnly`: the line calls there only late at night, when it runs local (the A at 72 St). */
+export type ServedStop = { stopId: string; name: string; lat: number; lon: number; stopsAhead: number | null; lateOnly?: true };
 /** One direction of a route as Nearby reads it: its headsign and the stops it calls at regularly. */
 export type ServedDirection = { headsign: string | null; stops: ServedStop[] };
 /** Both directions, by GTFS direction_id. */
@@ -235,6 +260,7 @@ function headsignFor(agencyId: AgencyId, routeId: string, directionId: 0 | 1): s
 export async function routeDirectionStops(agencyId: AgencyId, routeId: string): Promise<RouteDirectionStops> {
   const { stopsById } = loadAgencyStaticData(agencyId);
   const tripCountByDirectionAndStop = await loadRouteStopCounts(agencyId, routeId);
+  const daytimeCounts = agencyId === 'subway' ? await daytimeStopCounts(agencyId, routeId) : null;
   const departureStops = agencyConfig(agencyId).terminalShuttle ? await departureStopsByDirection(agencyId, routeId) : null;
 
   const MIN_SERVICE_FRACTION = 0.1;
@@ -247,7 +273,9 @@ export async function routeDirectionStops(agencyId: AgencyId, routeId: string): 
       if (departureStops && !departureStops[directionId].has(stopId)) continue;
       const stop = stopsById.get(stopId);
       if (!stop) continue;
-      stops.push({ stopId, name: stop.name, lat: stop.lat, lon: stop.lon, stopsAhead: null });
+      const daytime = daytimeCounts?.[directionId];
+      const lateOnly = daytime !== undefined && (daytime.get(stopId) ?? 0) < Math.max(0, ...daytime.values()) * MIN_SERVICE_FRACTION;
+      stops.push({ stopId, name: stop.name, lat: stop.lat, lon: stop.lon, stopsAhead: null, ...(lateOnly ? { lateOnly } : {}) });
     }
     if (stops.length === 0) return { headsign: null, stops };
     // Where each stop sits along its direction, so riders at the end of a line can be shown the
@@ -257,8 +285,12 @@ export async function routeDirectionStops(agencyId: AgencyId, routeId: string): 
       if (geometry) {
         for (const stop of stops) {
           const station = stopsById.get(stop.stopId)?.parentStation ?? null;
-          const index = geometry.stops.findIndex((candidate) => candidate.stopId === stop.stopId || candidate.stopId === station);
-          if (index >= 0) stop.stopsAhead = geometry.stops.length - 1 - index;
+          for (const { stops: line } of [geometry, ...(geometry.branches ?? [])]) {
+            const index = line.findIndex((candidate) => candidate.stopId === stop.stopId || candidate.stopId === station);
+            if (index < 0) continue;
+            stop.stopsAhead = line.length - 1 - index;
+            break;
+          }
         }
       }
     } catch {
@@ -271,10 +303,13 @@ export async function routeDirectionStops(agencyId: AgencyId, routeId: string): 
 }
 
 /** Each direction's stop nearest (lat, lon), on foot where walkable (pickWalkingNearest). Null when neither direction has one. */
-export function nearestOnRoute(directions: RouteDirectionStops, lat: number, lon: number): NearestRouteStop | null {
+export function nearestOnRoute(directions: RouteDirectionStops, lat: number, lon: number, nowMs = Date.now()): NearestRouteStop | null {
+  const seconds = gtfsServiceDaysFor(nowMs, [0])[0]!.seconds;
+  const late = seconds < DAY_SECONDS[0] || seconds >= DAY_SECONDS[1];
   const nearestInDirection = (directionId: 0 | 1): RouteDirectionStop | null => {
     const { headsign, stops } = directions[directionId];
-    const candidates = stops.map((stop) => ({ ...stop, distanceMeters: haversineMeters(lat, lon, stop.lat, stop.lon) }));
+    const serving = late ? stops : stops.filter((stop) => !stop.lateOnly);
+    const candidates = (serving.length > 0 ? serving : stops).map((stop) => ({ ...stop, distanceMeters: haversineMeters(lat, lon, stop.lat, stop.lon) }));
     candidates.sort((a, b) => a.distanceMeters - b.distanceMeters);
     const picked = pickWalkingNearest(candidates, lat, lon);
     if (!picked) return null;
@@ -611,13 +646,15 @@ export function getRouteTransfers(agencyId: AgencyId, routeId: string, direction
     const result: Record<string, StopTransfer[]> = {};
     const geometry = await getRouteGeometry(agencyId, routeId, directionId);
     if (!geometry) return result;
+    // Its branches' stops too, each once.
+    const stops = [...new Map([...geometry.stops, ...(geometry.branches ?? []).flatMap((branch) => branch.stops)].map((stop) => [stop.stopId, stop])).values()];
     for (const other of availableAgencyIds()) {
       const { routesById } = loadAgencyStaticData(other);
-      for (const [id, indexes] of await transferStops(agencyId, geometry.stops, other)) {
+      for (const [id, indexes] of await transferStops(agencyId, stops, other)) {
         const route = routesById.get(id);
         if (!route || (other === agencyId && id === routeId)) continue;
         const transfer: StopTransfer = { agencyId: other, agencyDisplayName: agencyConfig(other).displayName, routeId: id, shortName: route.shortName, color: displayRouteColor(other, route) };
-        for (const index of indexes) (result[geometry.stops[index]!.stopId] ??= []).push(transfer);
+        for (const index of indexes) (result[stops[index]!.stopId] ??= []).push(transfer);
       }
     }
     for (const transfers of Object.values(result)) transfers.sort((a, b) => MODE_RANK[a.agencyId] - MODE_RANK[b.agencyId] || a.shortName.localeCompare(b.shortName, undefined, { numeric: true }));

@@ -465,7 +465,7 @@ function displayDirection(geometry: RouteGeometry | null): RouteGeometry | null 
 }
 
 function displayGeometry(geometry: DerivedRouteGeometry): DerivedRouteGeometry {
-  return { 0: displayDirection(geometry[0]), 1: displayDirection(geometry[1]) };
+  return { ...geometry, 0: displayDirection(geometry[0]), 1: displayDirection(geometry[1]) };
 }
 
 export function loadPreparedRouteGeometry(agencyId: AgencyId, routeId: string): Promise<DerivedRouteGeometry | null> | undefined {

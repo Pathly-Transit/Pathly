@@ -6,6 +6,7 @@ The app is a React Native + Expo client (`mobile/`) backed by Firebase Cloud Fun
 
 Project documents are in `docs/`:
 
+- `Final Report.ipynb`: the final report (M6)
 - `M4 Design.ipynb`: the current M4 design document
 - `M3 Design.ipynb`: the M3 design
 - `M2 Design.ipynb`: the M2 design

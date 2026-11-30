@@ -1,7 +1,7 @@
 import { savedPlaceIcon } from '../src/components/FavoritesStrip';
 import { stopRevealZoom, zoomForRegion } from '../src/data/stopDeclutter';
 import { viaRevealZooms, type TripMapStop } from '../src/data/tripMap';
-import { legDepartureOptions, quickDepartureOptions, retimeItinerary } from '../src/data/tripDepartures';
+import { departureChoiceKey, legDepartureOptions, quickDepartureOptions, retimeItinerary, rideLines, stopsApart } from '../src/data/tripDepartures';
 import { createTripSelectionIdentity, sameTripSelection } from '../src/data/enrouteNavigation';
 import type { Itinerary, TransitStep, WalkStep } from '../src/data/tripPlanning';
 
@@ -226,4 +226,38 @@ it('a changed departure drops the old train\'s tracks', () => {
   const changed = transit(retimeItinerary(tracked, new Map([[0, at(20)]]), Date.parse(at(0))));
   expect(changed[0]!.boardTrack).toBeUndefined();
   expect(changed[0]!.alightTrack).toBeUndefined();
+});
+
+describe('lines that go the same way', () => {
+  const mid = (name: string, lat: number) => ({ name, location: { lat, lng: -73.9 }, time: at(12) });
+  const line = (name: string, departs: number, arrives: number, departures: [number, number][], stops: ReturnType<typeof mid>[]): TransitStep => {
+    const { alternatives: _none, ...ride } = leg(departs, arrives, departures);
+    return { ...ride, line: { name, shortName: name }, stops };
+  };
+  const s79 = line('S79', 10, 20, [[10, 20], [30, 40]], [mid('Shared', 40.75), mid('Only S79', 40.76)]);
+  const s59 = line('S59', 14, 26, [[14, 26], [34, 46]], [mid('Shared', 40.75), mid('Only S59', 40.78)]);
+  const both: Itinerary = { ...trip, arrivalTime: at(20), steps: [walk(5), { ...s79, alternatives: [s59] }] };
+
+  it('offers every line its departures', () => {
+    const options = legDepartureOptions(both, new Map(), now)[0]!;
+    expect(new Set(options.map((option) => option.lineKey)).size).toBe(2);
+    expect(options).toHaveLength(4);
+    expect(rideLines(transit(both)[0]!).map((ride) => ride.line.name)).toEqual(['S79', 'S59']);
+  });
+
+  it('puts the trip on the line picked, keeping the other to go back to', () => {
+    const pick = legDepartureOptions(both, new Map(), now)[0]!.find((option) => option.departs === at(14))!;
+    const moved = transit(retimeItinerary(both, new Map([[0, departureChoiceKey(pick)]]), now))[0]!;
+    expect(moved.line.name).toBe('S59');
+    expect(moved.from.time).toBe(at(14));
+    expect(moved.alternatives!.map((ride) => ride.line.name)).toEqual(['S79']);
+  });
+
+  it('takes the other line once the planned departure is missed', () => {
+    expect(transit(retimeItinerary(both, new Map(), Date.parse(at(6))))[0]!.line.name).toBe('S59');
+  });
+
+  it('tells which stops are on one line only', () => {
+    expect(stopsApart(s79, [s59])).toEqual([{ name: 'Only S79', index: 1, only: true }]);
+  });
 });

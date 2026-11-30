@@ -4,7 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { distanceMeters, type NavigationCursor } from '../data/enrouteNavigation';
 import { legNotes } from '../data/tripLive';
 import { entranceName, legEntrances, type StationEntrance } from '../data/stationEntrances';
-import { departureChoiceKey, legDepartureOptions, quickDepartureOptions, retimeItinerary, type DepartureChoices, type DeparturesUnderWay, type LegDepartureOption } from '../data/tripDepartures';
+import { departureChoiceKey, legDepartureOptions, quickDepartureOptions, retimeItinerary, rideLineKey, rideLines, selectedLineOptions, stopsApart, type DepartureChoices, type DeparturesUnderWay, type LegDepartureOption } from '../data/tripDepartures';
 
 import {
   badgeMode,
@@ -26,7 +26,7 @@ import { useTripLiveStatus } from '../hooks/useTripLiveStatus';
 import { projectTripTiming, tripTimingNote, type TripTimingProjection } from '../data/tripTiming';
 import type { TripDisruption } from '../data/tripDisruptions';
 import { useTheme } from '../theme/AppSettings';
-import { SharedTripDetailView, tripDetailMapPadding, type TripDetailCurrent, type TripDetailDeparture, type TripDetailEntrance, type TripDetailLeg, type TripDetailModel, type TripDetailWalk } from './SharedTripDetailView';
+import { SharedTripDetailView, tripDetailMapPadding, type TripDetailCurrent, type TripDetailDeparture, type TripDetailEntrance, type TripDetailLeg, type TripDetailLine, type TripDetailModel, type TripDetailStop, type TripDetailWalk } from './SharedTripDetailView';
 import { TripMap } from './TripMap';
 import { TripVehicleSheet } from './TripVehicleSheet';
 import { useTripVehicles } from '../hooks/useTripVehicles';
@@ -62,7 +62,9 @@ export type LiveTripFollow = {
   rideFix: RideFix | null;
   /** The ride the rider is on or waiting for, for ride reports. */
   currentRoute?: { agencyId: string; routeId: string; boardStopId: string };
-  /** Admin only: the trip's checkpoint stepper (TripDemoControls). */
+  /** When to set off for the first ride (ISO); null once the rider has. */
+  leavesAt?: string | null;
+  /** Admin only: the trip's checkpoint stepper (TripDemoControls), on the map. */
   adminPanel?: ReactNode;
   /** The trip started itself because the rider was already on their way (useAutoStartFollow). */
   startedAutomatically?: boolean;
@@ -176,6 +178,47 @@ function departureRow(option: LegDepartureOption): TripDetailDeparture {
   return { key: departureChoiceKey(option), time: formatTripClock(option.departs), arriveTime: formatTripClock(option.arrives), selected: option.selected, reachable: option.reachable };
 }
 
+/** A leg's departures on the line it takes, and the lines to choose between when others go its way. */
+function departureFields(options: readonly LegDepartureOption[], step: TransitStep | undefined, primary: string): Pick<TripDetailLeg, 'departures' | 'quickDepartures' | 'lines'> {
+  const own = selectedLineOptions(options);
+  const lines = step ? rideLines(step) : [];
+  return {
+    ...(own.length > 1 ? { departures: own.map(departureRow), quickDepartures: quickDepartureOptions(own).map(departureRow) } : {}),
+    ...(step && lines.length > 1 ? {
+      lines: lines.map((line): TripDetailLine => {
+        const key = rideLineKey(line);
+        const ofLine = options.filter((option) => option.lineKey === key);
+        const selected = key === rideLineKey(step);
+        const next = ofLine.find((option) => option.selected) ?? ofLine.find((option) => option.reachable);
+        return {
+          key,
+          agency: line.agency.name,
+          color: line.line.color ?? primary,
+          mode: badgeMode(line),
+          shortName: lineBadge(line),
+          ...(line.line.textColor ? { textColor: line.line.textColor } : {}),
+          selected,
+          ...(next ? { time: formatTripClock(next.departs), arriveTime: formatTripClock(next.arrives) } : selected ? { time: formatTripClock(line.from.time), arriveTime: formatTripClock(line.to.time) } : {}),
+          ...(!selected && next ? { selectKey: departureChoiceKey(next) } : {}),
+          ownStops: stopsApart(line, lines.filter((other) => other !== line)).filter((stop) => stop.only).map((stop) => stop.name),
+        };
+      }).sort((a, b) => a.shortName.localeCompare(b.shortName, undefined, { numeric: true })),
+    } : {}),
+  };
+}
+
+/** The leg's stops in between, with the lines that make the ones not all of its lines do. */
+function stopRows(step: TransitStep): TripDetailStop[] {
+  const others = step.alternatives ?? [];
+  const apart = new Map(stopsApart(step, others).map((stop) => [stop.index, stop]));
+  return (step.stops ?? []).map((stop, index) => {
+    const own = apart.get(index);
+    const makers = own ? [step, ...others.filter((other) => !stopsApart(step, [other]).some((each) => each.index === index))] : [];
+    return { name: stop.name, time: formatTripClock(stop.time), point: stop.location,
+      ...(own ? { lines: own.only ? `${lineBadge(step)} only` : makers.map(lineBadge).join(' and ') } : {}) };
+  });
+}
+
 /**
  * A real itinerary in the shared trip-detail shape: walks, legs, and the waits between them.
  * `departures` are each transit leg's departure choices (legDepartureOptions), by leg.
@@ -200,7 +243,7 @@ export function toTripDetailModel(itinerary: Itinerary, origin: string, destinat
     const notes = legNotes(step);
     legs.push({
       agency: step.agency.name,
-      ...(options.length > 1 ? { departures: options.map(departureRow), quickDepartures: quickDepartureOptions(options).map(departureRow) } : {}),
+      ...departureFields(options, step, primary),
       routeId: step.line.name,
       color: step.line.color ?? primary,
       ...(step.line.textColor ? { textColor: step.line.textColor } : {}),
@@ -208,7 +251,7 @@ export function toTripDetailModel(itinerary: Itinerary, origin: string, destinat
       direction: legHeadsign(step) ? `Toward ${legHeadsign(step)}` : lineInWords(step.line.name),
       ...(legHeadsign(step) ? { headsign: legHeadsign(step) } : {}),
       stopCount: step.stopCount,
-      ...(step.stops && step.stops.length > 0 ? { stops: step.stops.map((stop) => ({ name: stop.name, time: formatTripClock(stop.time), point: stop.location })) } : {}),
+      ...(step.stops && step.stops.length > 0 ? { stops: stopRows(step) } : {}),
       durationMinutes: tripMinutes(step.durationSeconds),
       routeName: step.line.name,
       shortName: lineBadge(step),
@@ -302,9 +345,6 @@ export function PlannedTripDetailView({ destination, destinationAddress, destina
   const [centered, setCentered] = useState(false);
   // Under way, the map follows the rider from the start.
   const follow = useLiveFollow(live != null);
-  // The rides' live vehicles on the map, so the rider can watch theirs come in.
-  const { vehicles, approachLines } = useTripVehicles(planned, colors.primary);
-  const { shown: shownVehicles, reportTripId } = useLiveVehicles(vehicles, live);
   const userLocation = live ? live.userLocation : riderLocation ? { lat: riderLocation.latitude, lng: riderLocation.longitude } : null;
   // Departures the rider picked from the legs' boxes; the trip's times follow them. Under way, a
   // pick changes the trip itself, from the next ride on.
@@ -312,6 +352,9 @@ export function PlannedTripDetailView({ destination, destinationAddress, destina
   // Which departures can still be made moves with the (admin-mockable) clock.
   const now = useClock(30_000);
   const itinerary = useMemo(() => (isActive ? planned : retimeItinerary(planned, choices, now)), [choices, isActive, now, planned]);
+  // The rides' live vehicles on the map, so the rider can watch theirs come in.
+  const { vehicles, approachLines } = useTripVehicles(itinerary, colors.primary);
+  const { shown: shownVehicles, reportTripId } = useLiveVehicles(vehicles, live);
   const { user } = useAuth();
   const selectedStatus = useTripLiveStatus({ uid: user?.uid, itinerary, enabled: !isActive });
   const projection = useMemo(() => timing ?? projectTripTiming(itinerary, selectedStatus.statuses, selectedStatus.now),
@@ -322,6 +365,7 @@ export function PlannedTripDetailView({ destination, destinationAddress, destina
     ...(destinationAddress ? { destinationAddress } : {}), ...(destinationLines?.length ? { destinationLines } : {}),
     arriveTime: projection.arrivalTime ? formatTripClock(projection.arrivalTime) : 'Updating…',
     detailNote: tripTimingNote(projection),
+    ...(live?.leavesAt ? { leavesAt: live.leavesAt } : {}),
   }, liveFresh);
   const cursor = live?.cursor;
   const projectedSteps = projection.projectedItinerary.steps;
@@ -329,6 +373,7 @@ export function PlannedTripDetailView({ destination, destinationAddress, destina
     [cursor, isActive, onChangeDepartures, planned, projectedSteps, remainingWalkSeconds]);
   const departures = useMemo(() => (!isActive ? legDepartureOptions(planned, choices, now)
     : underWay ? legDepartureOptions(planned, NO_CHOICES, now, underWay) : []), [choices, isActive, now, planned, underWay]);
+  const projectedRides = projectedSteps.filter((step): step is TransitStep => step.kind === 'transit');
   const selectDeparture = isActive
     ? underWay && onChangeDepartures ? (legIndex: number, key: string) => {
       const changed = retimeItinerary(planned, new Map([[legIndex, key]]), now, underWay);
@@ -343,9 +388,10 @@ export function PlannedTripDetailView({ destination, destinationAddress, destina
       interactiveMap={true}
       actionLabel={isActive ? 'End current trip' : `Start trip to ${destination}`}
       backLabel={isActive ? 'Back to Home; the trip will stay active' : 'Back to route results'}
-      beforeSteps={<>{isActive && disruption && onDismissDisruption ? <TripDisruptionNotice notice={disruption} onDismiss={onDismissDisruption} /> : null}{live ? <>{live.adminPanel}<ActiveTripNotices hurry={live.hurry} reportRoute={live.currentRoute} reportTripId={reportTripId} ride={live.ride} rideFix={live.rideFix} startedAutomatically={live.startedAutomatically} /></> : null}</>}
+      beforeSteps={<>{isActive && disruption && onDismissDisruption ? <TripDisruptionNotice notice={disruption} onDismiss={onDismissDisruption} /> : null}{live ? <><ActiveTripNotices hurry={live.hurry} reportRoute={live.currentRoute} reportTripId={reportTripId} ride={live.ride} rideFix={live.rideFix} startedAutomatically={live.startedAutomatically} /></> : null}</>}
       current={cursor ? currentCard(planned, cursor) : null}
       isFavorite={isFavorite}
+      mapPanel={live?.adminPanel}
       locationSelected={live ? follow.following : centered}
       map={(
         <TripMap
@@ -369,7 +415,11 @@ export function PlannedTripDetailView({ destination, destinationAddress, destina
           vehicles={shownVehicles}
         />
       )}
-      model={{ ...model, legs: model.legs.map((leg, index) => ({ ...leg, ...((departures[index]?.length ?? 0) > 1 ? { departures: departures[index]!.map(departureRow), quickDepartures: quickDepartureOptions(departures[index]!).map(departureRow) } : {}) })) }}
+      model={{ ...model, legs: model.legs.map((leg, index) => ({
+        ...leg,
+        // Boarded (or done), there's nothing left to choose.
+        ...(underWay && index < underWay.lockedLegs ? { lines: undefined } : departureFields(departures[index] ?? [], projectedRides[index], colors.primary)),
+      })) }}
       onAction={isActive ? onEnd : () => onStart(itinerary)}
       onBack={onBack}
       onCenterOnLocation={() => {

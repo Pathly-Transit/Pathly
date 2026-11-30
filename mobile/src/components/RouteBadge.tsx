@@ -88,6 +88,8 @@ type RouteBadgeProps = {
   /** The vehicle mode, when the agency name alone can't tell (e.g. a planned trip's Google agency). */
   mode?: TransitMode;
   shortName: string;
+  /** Floats over a map: a soft shadow in the sign's own shape. */
+  raised?: boolean;
   size?: keyof typeof sizes;
   /** Label color on the badge; white by default. */
   textColor?: string;
@@ -115,11 +117,15 @@ function isLightColor(color: string): boolean {
   return 0.299 * r! + 0.587 * g! + 0.114 * b! > 0.6;
 }
 
-/** The express sign's diamond, behind its letter: a square turned 45°, as wide as the line's circle. */
-export function ExpressDiamond({ color, size }: { color: string; size: number }) {
+/**
+ * The express sign's diamond, behind its letter: a square turned 45°, as wide as the line's circle.
+ * `raised` gives the diamond itself a shadow (one on the box around it would show as a square).
+ */
+export function ExpressDiamond({ color, raised = false, size }: { color: string; raised?: boolean; size: number }) {
+  const styles = useThemedStyles(createStyles);
   const side = Math.round(size / Math.SQRT2);
   const inset = (size - side) / 2;
-  return <View style={{ position: 'absolute', top: inset, left: inset, width: side, height: side, borderRadius: 2, backgroundColor: color, transform: [{ rotate: '45deg' }] }} />;
+  return <View style={[{ position: 'absolute', top: inset, left: inset, width: side, height: side, borderRadius: 2, backgroundColor: color, transform: [{ rotate: '45deg' }] }, raised && styles.raisedDiamond]} testID="express-diamond" />;
 }
 
 export function RouteBadge({
@@ -127,6 +133,7 @@ export function RouteBadge({
   alert = false,
   color,
   mode: modeOverride,
+  raised = false,
   shortName,
   size = 'medium',
   style,
@@ -167,7 +174,7 @@ export function RouteBadge({
         style={[styles.badge, { width: metrics.height, height: metrics.height }, style]}
         testID={testID}
       >
-        <ExpressDiamond color={routeColor} size={metrics.height} />
+        <ExpressDiamond color={routeColor} raised={raised} size={metrics.height} />
         <Text style={[styles.text, { fontSize: metrics.fontSize }, labelColor ? { color: labelColor } : null]}>{expressLine}</Text>
         {alertDot}
       </View>
@@ -184,6 +191,7 @@ export function RouteBadge({
         mode === 'subway' && { width: metrics.height, borderRadius: metrics.height / 2 },
         // Only subway lines get the MTA's round sign; buses, trains and ferries share one text badge.
         mode !== 'subway' && { paddingHorizontal: metrics.padding, borderRadius: Math.round(metrics.height * 0.4) },
+        raised && styles.raised,
         style,
       ]}
       testID={testID}
@@ -202,6 +210,9 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     gap: 3,
     flexShrink: 0,
   },
+  raised: { shadowColor: colors.shadow, shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.16, shadowRadius: 8, elevation: 4 },
+  // The shadow turns with the diamond, so this points it straight down.
+  raisedDiamond: { shadowColor: colors.shadow, shadowOffset: { width: 2.1, height: 2.1 }, shadowOpacity: 0.16, shadowRadius: 8, elevation: 4 },
   alertDot: {
     position: 'absolute',
     top: -4,

@@ -1,6 +1,6 @@
 import 'maplibre-gl/dist/maplibre-gl.css';
 import * as maplibregl from 'maplibre-gl';
-import { createContext, forwardRef, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createContext, forwardRef, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { StyleSheet, View } from 'react-native';
 
@@ -8,7 +8,9 @@ import { CurrentLocationMarker } from '../components/CurrentLocationMarker';
 import { HEADING_BEAM_SIZE, HeadingBeam } from '../components/HeadingBeam';
 import { useTheme } from '../theme/AppSettings';
 import { sheetPaddingExtra, useSheetInset } from './mapSheetInset';
+import { usePublishedBearing } from './mapBearing';
 import { SheetMapCredit } from './MapCredit';
+import { MapCover, useMapReveal } from './mapReveal';
 import { WEB_ICON_PIXEL_RATIO, WEB_MAP_ICONS } from './mapIcons';
 import { mapLandColor, overlaySlotId, pathlyMapStyle, STOP_LAYER_IDS } from './mapStyle';
 import {
@@ -21,6 +23,7 @@ import {
   walkDotZoom,
   walkingDots,
   mapStopOf,
+  type CameraCommand,
   type MapCanvasProps,
   type MapCanvasRef,
   type MapCirclesProps,
@@ -39,6 +42,8 @@ import {
 /** Taps within this many px of a dot count as tapping it (fingers are wider than dots). */
 const TAP_SLOP_PX = 10;
 const LONG_PRESS_MS = 600;
+/** Turning back to north. */
+const NORTH_MS = 350;
 
 type TapTarget = { layerId: string; onPress: (key: string) => void };
 
@@ -103,7 +108,7 @@ function removeOverlay(map: maplibregl.Map, layerId: string, sourceId: string) {
 }
 
 export const MapCanvas = forwardRef<MapCanvasRef, MapCanvasProps>(function MapCanvas(
-  { children, initialCamera, interactive = true, maxBounds, minZoom, onCameraIdle, onLongPress, onPress, onReady, onStopPress, onUserGesture, padding, testID },
+  { children, initialCamera, interactive = true, maxBounds, minZoom, onCameraIdle, onLongPress, onPress, onReady, onShown, onStopPress, onUserGesture, padding, settling = false, testID },
   ref,
 ) {
   const { isDark, mapTheme, transitIcons } = useTheme();
@@ -112,10 +117,43 @@ export const MapCanvas = forwardRef<MapCanvasRef, MapCanvasProps>(function MapCa
   const [styleKey, setStyleKey] = useState(0);
   const [tapTargets] = useState(() => new Map<string, TapTarget>());
   // The latest props, for the map's own event handlers (bound once).
-  const latest = useRef({ onCameraIdle, onLongPress, onPress, onStopPress, onUserGesture, maxBounds });
+  const latest = useRef({ onCameraIdle, onLongPress, onPress, onReady, onStopPress, onUserGesture, maxBounds });
   useLayoutEffect(() => {
-    latest.current = { onCameraIdle, onLongPress, onPress, onStopPress, onUserGesture, maxBounds };
+    latest.current = { onCameraIdle, onLongPress, onPress, onReady, onStopPress, onUserGesture, maxBounds };
   });
+  const { shown, shownRef, setReady } = useMapReveal(settling, onShown);
+  // Set once the map has loaded; a move asked for before then is made as it does.
+  const loadedMap = useRef<maplibregl.Map | null>(null);
+  const opening = useRef<CameraCommand | null>(null);
+  const pageBearing = usePublishedBearing(() => loadedMap.current?.easeTo({ bearing: 0, duration: NORTH_MS }));
+  const moveCamera = useCallback((command: CameraCommand) => {
+    const target = loadedMap.current;
+    if (!target) {
+      opening.current = command;
+      return;
+    }
+    if (command.type === 'fit') {
+      const { padding: fitPadding = {}, durationMs = 0, maxZoom } = command.options;
+      const container = target.getContainer();
+      let bounds = boundsOfPoints(command.points);
+      if (maxZoom !== undefined) bounds = boundsForMaxZoom(bounds, maxZoom, { width: container.clientWidth, height: container.clientHeight }, fitPadding);
+      target.fitBounds(bounds, {
+        padding: { top: fitPadding.top ?? 0, right: fitPadding.right ?? 0, bottom: fitPadding.bottom ?? 0, left: fitPadding.left ?? 0 },
+        duration: shownRef.current ? durationMs : 0,
+        ...(maxZoom !== undefined ? { maxZoom: toMapLibreZoom(maxZoom) } : {}),
+      });
+      return;
+    }
+    const { center, zoom, bearing, pitch, durationMs = 300 } = command.options;
+    const options = {
+      ...(center ? { center: lngLatOf(center) } : {}),
+      ...(zoom !== undefined ? { zoom: toMapLibreZoom(zoom) } : {}),
+      ...(bearing !== undefined ? { bearing } : {}),
+      ...(pitch !== undefined ? { pitch } : {}),
+    };
+    if (durationMs === 0 || !shownRef.current) target.jumpTo(options);
+    else target.easeTo({ ...options, duration: durationMs });
+  }, [shownRef]);
   const themeAtCreation = useRef({ isDark, mapTheme, transitIcons });
   // Set while the sheet's padding is applied: that move isn't the camera's own.
   const paddingMove = useRef(false);
@@ -134,13 +172,12 @@ export const MapCanvas = forwardRef<MapCanvasRef, MapCanvasProps>(function MapCa
       // The map's credit is added below, on the left.
       attributionControl: false,
       interactive,
-      // Flat and north-up: the map never turns or tilts.
-      dragRotate: false,
+      // Flat: the map turns (two fingers, or a right-button drag), but never tilts.
+      dragRotate: interactive,
       pitchWithRotate: false,
       touchPitch: false,
       maxPitch: 0,
     });
-    instance.touchZoomRotate.disableRotation();
     // Keyboard arrows would also scroll the page around the map.
     instance.keyboard.disable();
 
@@ -163,9 +200,21 @@ export const MapCanvas = forwardRef<MapCanvasRef, MapCanvasProps>(function MapCa
       }).catch(() => undefined);
     });
     instance.once('load', () => {
+      loadedMap.current = instance;
+      if (opening.current) moveCamera(opening.current);
       setMap(instance);
-      onReady?.();
+      setReady();
+      latest.current.onReady?.();
     });
+    // A right-button drag turns the map, so its end isn't a right-click.
+    let turnedByDrag = false;
+    instance.on('mousedown', () => {
+      turnedByDrag = false;
+    });
+    instance.on('rotatestart', () => {
+      turnedByDrag = true;
+    });
+    instance.on('rotate', () => pageBearing?.set(instance.getBearing()));
     instance.on('movestart', (event) => {
       if (paddingMove.current) return;
       cancelLongPress();
@@ -222,7 +271,9 @@ export const MapCanvas = forwardRef<MapCanvasRef, MapCanvasProps>(function MapCa
       latest.current.onPress?.(pointOf(event.lngLat));
     });
     // A long press: right-click, or a press held still.
-    instance.on('contextmenu', (event) => latest.current.onLongPress?.(pointOf(event.lngLat)));
+    instance.on('contextmenu', (event) => {
+      if (!turnedByDrag) latest.current.onLongPress?.(pointOf(event.lngLat));
+    });
     const startLongPress = (event: maplibregl.MapMouseEvent | maplibregl.MapTouchEvent) => {
       cancelLongPress();
       if (!latest.current.onLongPress) return;
@@ -234,6 +285,7 @@ export const MapCanvas = forwardRef<MapCanvasRef, MapCanvasProps>(function MapCa
     for (const type of ['mouseup', 'touchend', 'touchcancel', 'touchmove', 'dragstart'] as const) instance.on(type, cancelLongPress);
     return () => {
       cancelLongPress();
+      loadedMap.current = null;
       setMap(null);
       instance.remove();
     };
@@ -272,27 +324,9 @@ export const MapCanvas = forwardRef<MapCanvasRef, MapCanvasProps>(function MapCa
   }, [map, paddingKey, sheetInset]);
 
   useImperativeHandle(ref, () => ({
-    easeTo({ center, zoom, bearing, pitch, durationMs = 300 }) {
-      if (!map) return;
-      const options = {
-        ...(center ? { center: lngLatOf(center) } : {}),
-        ...(zoom !== undefined ? { zoom: toMapLibreZoom(zoom) } : {}),
-        ...(bearing !== undefined ? { bearing } : {}),
-        ...(pitch !== undefined ? { pitch } : {}),
-      };
-      if (durationMs === 0) map.jumpTo(options);
-      else map.easeTo({ ...options, duration: durationMs });
-    },
-    fitPoints(points, { padding: fitPadding = {}, durationMs = 0, maxZoom } = {}) {
-      if (!map || points.length === 0) return;
-      const container = map.getContainer();
-      let bounds = boundsOfPoints(points);
-      if (maxZoom !== undefined) bounds = boundsForMaxZoom(bounds, maxZoom, { width: container.clientWidth, height: container.clientHeight }, fitPadding);
-      map.fitBounds(bounds, {
-        padding: { top: fitPadding.top ?? 0, right: fitPadding.right ?? 0, bottom: fitPadding.bottom ?? 0, left: fitPadding.left ?? 0 },
-        duration: durationMs,
-        ...(maxZoom !== undefined ? { maxZoom: toMapLibreZoom(maxZoom) } : {}),
-      });
+    easeTo: (options) => moveCamera({ type: 'ease', options }),
+    fitPoints(points, options = {}) {
+      if (points.length > 0) moveCamera({ type: 'fit', points, options });
     },
     async getCamera() {
       if (!map) return null;
@@ -304,13 +338,14 @@ export const MapCanvas = forwardRef<MapCanvasRef, MapCanvasProps>(function MapCa
       const box = map.getContainer().getBoundingClientRect();
       return { x: box.left + x, y: box.top + y };
     },
-  }), [map]);
+  }), [map, moveCamera]);
 
   const context = useMemo(() => (map ? { map, styleKey, tapTargets } : null), [map, styleKey, tapTargets]);
   return (
     <View style={[StyleSheet.absoluteFill, { backgroundColor: mapLandColor(isDark, mapTheme) }]} testID={testID}>
       <div ref={containerRef} style={{ position: 'absolute', inset: 0 }} />
       {context ? <MapContext.Provider value={context}>{children}</MapContext.Provider> : null}
+      <MapCover color={mapLandColor(isDark, mapTheme)} shown={shown} />
       {/* The map's credit, in the app's own button style (MapLibre's is turned off above). */}
       <SheetMapCredit bottomInset={padding?.bottom ?? 0} />
     </View>

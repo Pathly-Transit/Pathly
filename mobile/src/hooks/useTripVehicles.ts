@@ -54,8 +54,17 @@ function legLines(itinerary: Itinerary | null | undefined, fallbackColor: string
 
 /** The ride's stretch of its line's shape: cut at the boarding stop, and at the stop after it nearest where the rider gets off. */
 function lineReach(geometry: RouteGeometry, line: LegLine): LineReach | null {
-  const { stops } = geometry;
-  const path = geometry.path && geometry.path.length > 1 ? geometry.path : stops;
+  // The way its trains run that comes nearest to where the rider gets off: the line's usual one, or a branch.
+  const ways = [geometry, ...(geometry.branches ?? [])].flatMap((way) => {
+    const board = way.stops.findIndex((stop) => stop.stopId === line.boardStopId);
+    if (board < 0) return [];
+    const off = Math.min(...way.stops.slice(board + 1).map((stop) => distanceMeters(stop, { lat: line.alight.lat, lon: line.alight.lng })));
+    return [{ way, off }];
+  });
+  if (ways.length === 0) return null;
+  const { way } = ways.reduce((best, candidate) => (candidate.off < best.off ? candidate : best));
+  const { stops } = way;
+  const path = way.path && way.path.length > 1 ? way.path : stops;
   const boardIndex = stops.findIndex((stop) => stop.stopId === line.boardStopId);
   if (boardIndex < 0) return null;
   const alight = { lat: line.alight.lat, lon: line.alight.lng };

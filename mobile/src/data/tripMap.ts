@@ -54,7 +54,7 @@ export type TripMapProps = {
 };
 
 /** Where an interactive trip map rests: its center and zoom (a region span, from older maps). */
-export type TripMapCamera = { latitude: number; longitude: number; latitudeDelta?: number; longitudeDelta?: number; zoom?: number };
+export type TripMapCamera = { latitude: number; longitude: number; latitudeDelta?: number; longitudeDelta?: number; zoom?: number; bearing?: number };
 
 /** `indoor`: the part of a walk inside a station, between its platform and the entrance or exit taken, drawn thin. */
 export type TripMapLeg = { path: LatLng[]; walk: boolean; color?: string; indoor?: boolean };

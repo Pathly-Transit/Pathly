@@ -8,8 +8,9 @@ import type { Palette } from '../theme/colors';
 import { typography } from '../theme/typography';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Icon } from './Icon';
-import { MapControlButton } from './MapControlButton';
+import { MAP_CONTROL_SIZE, MapControlButton } from './MapControlButton';
 import { PressableScale } from './PressableScale';
+import { Collapsible } from './SmoothChange';
 import { radii } from '../theme/shape';
 
 /**
@@ -36,10 +37,15 @@ type TripDemoControlsProps = {
   onReset: () => void;
 };
 
-/** Admin only: moves the mock location through the trip's checkpoints, to walk a trip without walking it. */
+/**
+ * Admin only: moves the mock location through the trip's checkpoints, to walk a trip without walking
+ * it. A small bar on the map, so the map shows each move as it's made; its middle opens the list.
+ */
 export function TripDemoControls({ checkpoints, initialIndex, onCheckpoint, onReset }: TripDemoControlsProps) {
   const styles = useThemedStyles(createStyles);
+  const { colors } = useTheme();
   const [demoIndex, setDemoIndex] = useState(Math.max(0, initialIndex));
+  const [open, setOpen] = useState(false);
   const moveDemo = (index: number) => {
     const bounded = Math.max(0, Math.min(checkpoints.length - 1, index));
     const checkpoint = checkpoints[bounded];
@@ -47,42 +53,65 @@ export function TripDemoControls({ checkpoints, initialIndex, onCheckpoint, onRe
     setDemoIndex(bounded);
     onCheckpoint(checkpoint, bounded);
   };
+  const first = demoIndex === 0;
+  const last = demoIndex >= checkpoints.length - 1;
   return (
-    <View style={styles.demoPanel} testID="trip-demo-controls">
-      <View style={styles.demoHeadingRow}>
-        <Text style={styles.demoTitle}>Admin trip checkpoints</Text>
-        <PressableScale accessibilityLabel="Reset trip simulation" accessibilityRole="button" onPress={() => {
-          setDemoIndex(0);
-          onReset();
-        }} style={styles.demoReset} testID="trip-demo-reset">
-          <Icon name="refresh" size={16} />
-          <Text style={styles.demoResetText}>Reset</Text>
+    <View pointerEvents="box-none" testID="trip-demo-controls">
+      <View style={styles.demoBar}>
+        <PressableScale accessibilityLabel="Previous demo checkpoint" accessibilityRole="button" disabled={first} hitSlop={6} onPress={() => moveDemo(demoIndex - 1)} style={[styles.demoStep, first && styles.disabled]} testID="trip-demo-previous">
+          <Icon color={colors.primary} name="back" size={20} />
+        </PressableScale>
+        <PressableScale
+          accessibilityHint={open ? 'Hides the checkpoints' : 'Lists every checkpoint'}
+          accessibilityLabel={`Checkpoint ${demoIndex + 1} of ${checkpoints.length}, ${checkpoints[demoIndex]?.label ?? ''}`}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: open }}
+          onPress={() => setOpen((value) => !value)}
+          style={styles.demoCurrent}
+          testID="trip-demo-toggle"
+        >
+          <Text numberOfLines={1} style={styles.demoLabel}>{checkpoints[demoIndex]?.label ?? ''}</Text>
+          <View style={styles.demoCountRow}>
+            <Text style={styles.demoCount}>{`${demoIndex + 1} of ${checkpoints.length}`}</Text>
+            <Icon color={colors.mutedInk} name={open ? 'collapse' : 'expand'} size={12} />
+          </View>
+        </PressableScale>
+        <PressableScale accessibilityLabel="Next demo checkpoint" accessibilityRole="button" disabled={last} hitSlop={6} onPress={() => moveDemo(demoIndex + 1)} style={[styles.demoStep, last && styles.disabled]} testID="trip-demo-next">
+          <Icon color={colors.primary} name="forward" size={20} />
         </PressableScale>
       </View>
-      <ScrollView contentContainerStyle={styles.checkpointList} horizontal={true} showsHorizontalScrollIndicator={false}>
-        {checkpoints.map((checkpoint, index) => (
-          <PressableScale
-            key={checkpoint.key}
-            accessibilityLabel={`Move mock location to ${checkpoint.label}`}
-            accessibilityRole="button"
-            accessibilityState={{ selected: index === demoIndex }}
-            onPress={() => moveDemo(index)}
-            style={[styles.checkpoint, index === demoIndex && styles.selectedCheckpoint]}
-            testID={`trip-demo-checkpoint-${index}`}
-          >
-            <Text style={[styles.checkpointText, index === demoIndex && styles.selectedCheckpointText]}>{checkpoint.label}</Text>
+      <Collapsible open={open}>
+        <View style={styles.demoList}>
+          <ScrollView nestedScrollEnabled={true} style={styles.demoScroll}>
+            {checkpoints.map((checkpoint, index) => {
+              const selected = index === demoIndex;
+              return (
+                <PressableScale
+                  key={checkpoint.key}
+                  accessibilityLabel={`Move mock location to ${checkpoint.label}`}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  onPress={() => moveDemo(index)}
+                  pressedScale={0.99}
+                  style={[styles.demoRow, selected && styles.demoRowSelected]}
+                  testID={`trip-demo-checkpoint-${index}`}
+                >
+                  <View style={[styles.demoDot, index < demoIndex && styles.demoDotPassed, selected && styles.demoDotSelected]} />
+                  <Text numberOfLines={1} style={[styles.demoRowText, selected && styles.demoRowTextSelected]}>{checkpoint.label}</Text>
+                </PressableScale>
+              );
+            })}
+          </ScrollView>
+          <PressableScale accessibilityLabel="Reset trip simulation" accessibilityRole="button" onPress={() => {
+            setDemoIndex(0);
+            setOpen(false);
+            onReset();
+          }} style={styles.demoReset} testID="trip-demo-reset">
+            <Icon color={colors.primary} name="refresh" size={15} />
+            <Text style={styles.demoResetText}>Start over</Text>
           </PressableScale>
-        ))}
-      </ScrollView>
-      <View style={styles.demoActions}>
-        <PressableScale accessibilityLabel="Previous demo checkpoint" accessibilityRole="button" disabled={demoIndex === 0} onPress={() => moveDemo(demoIndex - 1)} style={[styles.demoStep, demoIndex === 0 && styles.disabled]} testID="trip-demo-previous">
-          <Icon name="back" size={18} /><Text style={styles.demoStepText}>Previous</Text>
-        </PressableScale>
-        <Text style={styles.demoCount}>{`${demoIndex + 1} / ${checkpoints.length}`}</Text>
-        <PressableScale accessibilityLabel="Next demo checkpoint" accessibilityRole="button" disabled={demoIndex >= checkpoints.length - 1} onPress={() => moveDemo(demoIndex + 1)} style={[styles.demoStep, demoIndex >= checkpoints.length - 1 && styles.disabled]} testID="trip-demo-next">
-          <Text style={styles.demoStepText}>Next</Text><Icon name="forward" size={18} />
-        </PressableScale>
-      </View>
+        </View>
+      </Collapsible>
     </View>
   );
 }
@@ -145,19 +174,22 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   recoveryPrimaryText: { color: colors.onPrimary, ...typography.bodyStrong },
   recoveryEnd: { minHeight: 44, alignItems: 'center', justifyContent: 'center', marginTop: 8, paddingHorizontal: 20 },
   recoveryEndText: { color: colors.red, ...typography.bodyStrong },
-  demoPanel: { marginBottom: 12, padding: 15, borderWidth: 1, borderColor: colors.accent, borderRadius: radii.card, backgroundColor: colors.blueSoft },
-  demoHeadingRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
-  demoTitle: { color: colors.ink, ...typography.bodyStrong, fontSize: 16 },
-  demoReset: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 7, borderRadius: radii.pill, backgroundColor: colors.surface },
-  demoResetText: { color: colors.primary, ...typography.metadata },
-  checkpointList: { gap: 8, paddingVertical: 12 },
-  checkpoint: { maxWidth: 170, paddingHorizontal: 11, paddingVertical: 8, borderWidth: 1, borderColor: colors.border, borderRadius: radii.control, backgroundColor: colors.surface },
-  selectedCheckpoint: { borderColor: colors.primary, backgroundColor: colors.primary },
-  checkpointText: { color: colors.ink, ...typography.metadata },
-  selectedCheckpointText: { color: colors.onPrimary },
-  demoActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
-  demoStep: { minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 11, borderRadius: radii.control, backgroundColor: colors.surface },
-  demoStepText: { color: colors.primary, ...typography.bodyStrong, fontSize: 13 },
-  demoCount: { color: colors.mutedInk, ...typography.metadata },
+  demoBar: { height: MAP_CONTROL_SIZE, flexDirection: 'row', alignItems: 'center', borderRadius: MAP_CONTROL_SIZE / 2, backgroundColor: colors.mapControl, shadowColor: colors.shadow, shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.14, shadowRadius: 8, elevation: 4 },
+  demoStep: { width: 42, height: MAP_CONTROL_SIZE, alignItems: 'center', justifyContent: 'center' },
+  demoCurrent: { minWidth: 0, flex: 1, height: MAP_CONTROL_SIZE, alignItems: 'center', justifyContent: 'center' },
+  demoLabel: { maxWidth: '100%', color: colors.ink, ...typography.bodyStrong, fontSize: 13, lineHeight: 17 },
+  demoCountRow: { flexDirection: 'row', alignItems: 'center', gap: 3 },
+  demoCount: { color: colors.mutedInk, ...typography.metadata, fontSize: 11, lineHeight: 14 },
+  demoList: { marginTop: 8, overflow: 'hidden', borderRadius: 18, backgroundColor: colors.mapControl, shadowColor: colors.shadow, shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.14, shadowRadius: 8, elevation: 4 },
+  demoScroll: { maxHeight: 176, paddingVertical: 4 },
+  demoRow: { minHeight: 40, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14 },
+  demoRowSelected: { backgroundColor: colors.blueSoft },
+  demoDot: { width: 9, height: 9, borderWidth: 2, borderColor: colors.border, borderRadius: 5 },
+  demoDotPassed: { borderColor: colors.mutedInk, backgroundColor: colors.mutedInk },
+  demoDotSelected: { borderColor: colors.primary, backgroundColor: colors.primary },
+  demoRowText: { flex: 1, color: colors.ink, ...typography.metadata, fontSize: 13 },
+  demoRowTextSelected: { ...typography.bodyStrong, fontSize: 13 },
+  demoReset: { minHeight: 42, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+  demoResetText: { color: colors.primary, ...typography.bodyStrong, fontSize: 13 },
   disabled: { opacity: 0.4 },
 });

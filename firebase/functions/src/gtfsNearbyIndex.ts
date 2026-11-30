@@ -35,7 +35,7 @@ const BUILD_CONCURRENCY = 8;
 const COVERAGE_RECHECK_MS = 5 * 60_000;
 
 type EncodedStop = [stopId: string, name: string, lat: number, lon: number];
-type EncodedDirection = [headsign: string | null, stops: [stop: number, stopsAhead: number | null][]];
+type EncodedDirection = [headsign: string | null, stops: [stop: number, stopsAhead: number | null, lateOnly?: 1][]];
 type EncodedRoute = [routeId: string, name: string, shortName: string, color: string, direction0: EncodedDirection, direction1: EncodedDirection];
 type EncodedAgency = {
   format: number;
@@ -75,7 +75,7 @@ export async function buildAgencyNearbyIndex(agencyId: AgencyId, snapshotVersion
     return index;
   };
   const encodeDirection = ({ headsign, stops: served }: ServedDirection): EncodedDirection =>
-    [headsign, served.map((stop) => [stopRef(stop.stopId, stop.name, stop.lat, stop.lon), stop.stopsAhead])];
+    [headsign, served.map((stop) => [stopRef(stop.stopId, stop.name, stop.lat, stop.lon), stop.stopsAhead, ...(stop.lateOnly ? [1 as const] : [])] as [number, number | null, 1?])];
 
   const file: EncodedAgency = {
     format: NEARBY_INDEX_FORMAT,
@@ -124,7 +124,7 @@ export function decodeAgencyNearbyIndex(file: EncodedAgency): NearbyAgencyData {
     return { stopId, stopName: name, lat, lon, routeIds };
   });
   const decodeDirection = ([headsign, served]: EncodedDirection): ServedDirection =>
-    ({ headsign, stops: served.map(([index, stopsAhead]) => ({ ...stop(index), stopsAhead })) });
+    ({ headsign, stops: served.map(([index, stopsAhead, lateOnly]) => ({ ...stop(index), stopsAhead, ...(lateOnly ? { lateOnly: true as const } : {}) })) });
   const encodedRoutes = new Map(file.routes.map((route) => [route[0], route]));
   return {
     stations,

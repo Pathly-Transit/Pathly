@@ -25,7 +25,7 @@ const RECENTER_MS = 400;
  * Where the home map's camera rests, so it can be restored when the map is rebuilt (returning from
  * a route). Older resting cameras carried a region span instead of a zoom.
  */
-export type HomeMapCamera = { latitude: number; longitude: number; latitudeDelta?: number; longitudeDelta?: number; zoom?: number };
+export type HomeMapCamera = { latitude: number; longitude: number; latitudeDelta?: number; longitudeDelta?: number; zoom?: number; bearing?: number };
 
 type Padding = { bottom?: number; left?: number; right?: number; top?: number };
 
@@ -59,6 +59,8 @@ type HomeMapProps = {
   onOpenStop?: (stop: MapStop) => void;
   /** `location` is a real fix (not the service-area fallback), so the rider's dot is drawn there. */
   locationKnown?: boolean;
+  /** The rider's location is still being found: the map waits a moment to open there. */
+  locating?: boolean;
   /** `location` is an admin's mock location (always drawn). */
   simulatedLocation?: boolean;
   testID?: string;
@@ -87,6 +89,7 @@ export function HomeMap({
   recenterRequest = 0,
   savedLocations = [],
   selectedStop = null,
+  locating = false,
   locationKnown = false,
   simulatedLocation = false,
   testID = 'home-map',
@@ -94,8 +97,9 @@ export function HomeMap({
   const mapRef = useRef<MapCanvasRef>(null);
   const { isDark } = useTheme();
   const [openedOn] = useState(() => (initialCamera
-    ? { center: { latitude: initialCamera.latitude, longitude: initialCamera.longitude }, zoom: cameraZoom(initialCamera, 390) }
+    ? { center: { latitude: initialCamera.latitude, longitude: initialCamera.longitude }, zoom: cameraZoom(initialCamera, 390), ...(initialCamera.bearing ? { bearing: initialCamera.bearing } : {}) }
     : { center: { latitude: location.latitude, longitude: location.longitude }, zoom: HOME_ZOOM }));
+  const [restored] = useState(initialCamera != null);
   // Followed so saved-place pins can stack once zooming out would make them collide.
   const [zoom, setZoom] = useState(openedOn.zoom);
 
@@ -109,9 +113,9 @@ export function HomeMap({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the request only; `location` is read at request time
   }, [recenterRequest]);
 
-  const onCameraIdle = useCallback(({ center, zoom: restingZoom, userInteraction }: MapCameraChange) => {
+  const onCameraIdle = useCallback(({ bearing, center, zoom: restingZoom, userInteraction }: MapCameraChange) => {
     setZoom(restingZoom);
-    onCameraChange?.({ latitude: center.latitude, longitude: center.longitude, zoom: restingZoom });
+    onCameraChange?.({ latitude: center.latitude, longitude: center.longitude, zoom: restingZoom, ...(bearing ? { bearing } : {}) });
     // The center is the visible (padded) area's: where Nearby searches around.
     if (userInteraction) onUserMoveEnd?.(center);
   }, [onCameraChange, onUserMoveEnd]);
@@ -146,6 +150,7 @@ export function HomeMap({
       onUserGesture={onUserPan}
       padding={padding}
       ref={mapRef}
+      settling={locating && !restored}
       testID={testID}
     >
       {lines.map((line) => (

@@ -64,6 +64,12 @@ export type TransitStep = {
    * the same stops in between.
    */
   departures?: TripDeparture[];
+  /**
+   * Other lines that go the same way between the same two places (similarRides.ts), each as the ride
+   * it would be, so the rider can take whichever they like. `boardWalkSeconds`: the walk to its stop,
+   * when that's a few steps from this one's.
+   */
+  alternatives?: (TransitStep & { boardWalkSeconds?: number })[];
   /** The leg's GTFS line, direction and boarding stop, so the app can show its live vehicles. */
   liveRoute?: { agencyId: string; routeId: string; boardStopId: string; alightStopId?: string; directionId?: number };
   /** The boarding and alighting stations' ways in and out (stationEntrances.ts); absent where the agency publishes none. */

@@ -33,8 +33,8 @@ export type DirectionPrediction = {
 };
 export type StopPredictions = {
   /**
-   * Minutes from a departure's own stop to each one after it, by stop id as the route's stop list
-   * has them. Departures running alike share one.
+   * Minutes from a departure's own stop to each one it calls at after it (an express leaves out the
+   * stops it passes), by stop id as the route's stop list has them. Departures running alike share one.
    */
   rideTimes?: Record<string, number>[];
   towardDirection1: readonly DirectionPrediction[];
@@ -223,7 +223,28 @@ export async function getStopPredictions(
   };
   const rideTimes: Record<string, number>[] = [];
   const rideTimesIndex = new Map<string, number>();
+  const withTimes = (prediction: DirectionPrediction, times: Record<string, number>): DirectionPrediction => {
+    const key = JSON.stringify(times);
+    const index = rideTimesIndex.get(key) ?? rideTimes.push(times) - 1;
+    rideTimesIndex.set(key, index);
+    return { ...prediction, rideTimes: index };
+  };
   const withRideTimes = (prediction: DirectionPrediction): DirectionPrediction => {
+    // The subway's feed lists every stop a train still makes, which says whether it's running
+    // express or local and down which branch; the timetable's nearest train may not be it.
+    const tracked = prediction.live && agencyId === 'subway' ? trips.find((trip) => trip.tripId === prediction.tripId && trip.stops.some((stop) => stop.stopId === prediction.stopId)) : undefined;
+    if (tracked) {
+      const from = Date.parse(prediction.departureTime ?? '');
+      const ahead = tracked.stops.slice(tracked.stops.findIndex((stop) => stop.stopId === prediction.stopId) + 1);
+      const times: Record<string, number> = {};
+      let last = 0;
+      for (const stop of ahead) {
+        if (!stop.scheduledTime) continue;
+        last = Math.max(last, (Date.parse(stop.scheduledTime) - from) / 60_000);
+        times[listedStopId(stop.stopId)] ??= Math.round(last);
+      }
+      if (Object.keys(times).length > 0) return withTimes(prediction, times);
+    }
     const run = scheduledRunOf(prediction);
     const rows = run ? [...(byTrip.get(run.tripId) ?? [])].sort((a, b) => a.stopSequence - b.stopSequence).filter((row) => row.stopSequence >= run.stopSequence) : [];
     if (rows.length < 2) return prediction;
@@ -243,10 +264,7 @@ export async function getStopPredictions(
       const stopId = listedStopId(row.stopId);
       if (!(stopId in times)) times[stopId] = Math.round(last / 60);
     }
-    const key = JSON.stringify(times);
-    const index = rideTimesIndex.get(key) ?? rideTimes.push(times) - 1;
-    rideTimesIndex.set(key, index);
-    return { ...prediction, rideTimes: index };
+    return withTimes(prediction, times);
   };
 
   const towardDirection1 = merge(direction1Live, direction1Static);

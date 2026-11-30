@@ -1,4 +1,5 @@
-import type { Itinerary, TransitStep, TripDeparture, TripStep } from './tripPlanning';
+import { distanceMeters } from './enrouteNavigation';
+import type { AlternativeRide, Itinerary, TransitStep, TripDeparture, TripStep } from './tripPlanning';
 import { rideRunSeedKey, sameTripRunRef, tripRunRefKey } from './tripRunRef';
 
 /**
@@ -14,8 +15,46 @@ export type DepartureChoices = ReadonlyMap<number, string>;
 /** Native options distinguish two runs even when their departure clocks are identical. */
 export const departureChoiceKey = (option: TripDeparture): string => option.runSeed ? rideRunSeedKey(option.runSeed) : option.runRef ? tripRunRefKey(option.runRef) : option.departs;
 
-/** A departure as the leg's box offers it. */
-export type LegDepartureOption = TripDeparture & { selected: boolean; reachable: boolean };
+/** A departure as the leg's box offers it, and the line it's on when several go the leg's way. */
+export type LegDepartureOption = TripDeparture & { selected: boolean; reachable: boolean; lineKey: string };
+
+/** The leg's line, then the others that go the same way. */
+export const rideLines = (step: TransitStep): AlternativeRide[] => [step, ...(step.alternatives ?? [])];
+
+export const rideLineKey = (step: TransitStep): string => (step.liveRoute ? `${step.liveRoute.agencyId}:${step.liveRoute.routeId}` : `${step.agency.name}:${step.line.shortName ?? step.line.name}`);
+
+/** The leg on another of its lines; the one it was on becomes one of the others. */
+function onLine(step: TransitStep, lineKey: string): TransitStep {
+  const taken = step.alternatives?.find((line) => rideLineKey(line) === lineKey);
+  if (!taken || rideLineKey(step) === lineKey) return step;
+  const { boardWalkSeconds, alternatives: _none, minimumTransferSeconds: _own, ...ride } = taken;
+  const { alternatives = [], connection: _connection, ...left } = step;
+  return {
+    ...ride,
+    ...(step.minimumTransferSeconds !== undefined ? { minimumTransferSeconds: step.minimumTransferSeconds } : {}),
+    alternatives: [{ ...left, ...(boardWalkSeconds ? { boardWalkSeconds } : {}) }, ...alternatives.filter((line) => line !== taken)],
+  };
+}
+
+/** Walks end (and start again) at the stops of the line taken, which can be a few steps from the planned line's. */
+function walksToLines(steps: readonly TripStep[], before: readonly TripStep[]): TripStep[] {
+  const moved = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) => a.lat !== b.lat || a.lng !== b.lng;
+  return steps.map((step, index) => {
+    if (step.kind !== 'walk' || step.path.length < 2) return step;
+    const next = steps[index + 1];
+    const last = steps[index - 1];
+    const nextBefore = before[index + 1];
+    const lastBefore = before[index - 1];
+    let walk = step;
+    if (next?.kind === 'transit' && nextBefore?.kind === 'transit' && moved(next.from.location, nextBefore.from.location)) {
+      walk = { ...walk, toName: next.from.name, path: [...walk.path.slice(0, -1), next.from.location] };
+    }
+    if (last?.kind === 'transit' && lastBefore?.kind === 'transit' && moved(last.to.location, lastBefore.to.location)) {
+      walk = { ...walk, path: [last.to.location, ...walk.path.slice(1)] };
+    }
+    return walk;
+  });
+}
 
 /** Departures within this of each other are the same one. */
 const SAME_DEPARTURE_MS = 60_000;
@@ -28,8 +67,18 @@ function plannedDeparture(step: TransitStep): TripDeparture {
   return { departs: step.from.time, arrives: step.to.time, ...(step.stops ? { stopTimes: step.stops.map((stop) => stop.time) } : {}), ...(step.runRef ? { runRef: step.runRef } : {}), ...(step.runSeed ? { runSeed: step.runSeed } : {}) };
 }
 
-/** Every departure the leg could take, the planned one included, in time order. */
-function departuresOf(step: TransitStep): TripDeparture[] {
+type LineDeparture = TripDeparture & { lineKey: string; walkMs: number };
+
+/** Every departure the leg could take on any of its lines, the planned ones included, in time order. */
+function departuresOf(step: TransitStep): LineDeparture[] {
+  const lines = rideLines(step);
+  if (lines.length === 1) return lineDepartures(step).map((option) => ({ ...option, lineKey: rideLineKey(step), walkMs: 0 }));
+  return lines.flatMap((line) => lineDepartures(line).map((option) => ({ ...option, lineKey: rideLineKey(line), walkMs: (line.boardWalkSeconds ?? 0) * 1000 })))
+    .sort((a, b) => ms(a.departs) - ms(b.departs));
+}
+
+/** One line's departures, the planned one included, in time order. */
+function lineDepartures(step: TransitStep): TripDeparture[] {
   const listed = step.departures ?? [];
   const planned = plannedDeparture(step);
   const all = listed.some((option) => step.runSeed ? option.runSeed && rideRunSeedKey(option.runSeed) === rideRunSeedKey(step.runSeed)
@@ -51,7 +100,7 @@ function retimeStep(step: TransitStep, option: TripDeparture): TransitStep {
     from: { ...step.from, time: option.departs },
     to: { ...step.to, time: option.arrives },
     durationSeconds: Math.max(0, (ms(option.arrives) - ms(option.departs)) / 1000),
-    ...(step.stops ? {
+    ...(option.stops ? { stops: option.stops, stopCount: option.stops.length + 1 } : step.stops ? {
       stops: step.stops.map((stop, index) => ({
         ...stop,
         // The same stops in between have their own times; otherwise they move with the departure.
@@ -100,7 +149,7 @@ function retime(itinerary: Itinerary, choices: DepartureChoices, nowMs: number, 
   // Whether an earlier leg runs at other times than planned; until one does, the plan's own
   // connections stand.
   let shifted = false;
-  const steps = itinerary.steps.map((step): TripStep => {
+  const rides = itinerary.steps.map((step): TripStep => {
     if (step.kind !== 'transit') return step;
     const index = legIndex;
     legIndex += 1;
@@ -118,33 +167,43 @@ function retime(itinerary: Itinerary, choices: DepartureChoices, nowMs: number, 
     earliest.push(canMake);
     const options = departuresOf(step);
     const chosen = choices.get(index);
-    const picked = chosen !== undefined ? options.find((option) => (departureChoiceKey(option) === chosen || option.departs === chosen) && ms(option.departs) >= canMake) : undefined;
+    const canTake = (option: LineDeparture, from: number) => ms(option.departs) >= from + option.walkMs;
+    const picked = chosen === undefined ? undefined
+      : options.find((option) => departureChoiceKey(option) === chosen && canTake(option, canMake)) ?? options.find((option) => option.departs === chosen && canTake(option, canMake));
+    const ownDeparture: LineDeparture = { ...plannedDeparture(step), lineKey: rideLineKey(step), walkMs: 0 };
     let option = picked;
-    if (!option && underWay && !shifted) option = plannedDeparture(step);
+    if (!option && underWay && !shifted) option = ownDeparture;
     if (!option) {
-      const planned = plannedDeparture(step);
+      const planned = ownDeparture;
       // The first leg keeps its planned time unless the rider picks another, or can no longer walk
       // there in time: then it moves to the first departure they can still make, so the times and
       // "Leave within" follow the clock. A later leg after a moved one takes the first departure it
       // can make (with time to change when there's no walk), earlier or later than planned; after
       // unmoved legs, the plan's connection stands.
-      const firstMakeable = (from: number) => options.find((candidate) => ms(candidate.departs) >= from);
+      // Of several lines, whichever's next departure gets there first.
+      const firstMakeable = (from: number) => {
+        const next = new Map<string, LineDeparture>();
+        for (const candidate of options) if (!next.has(candidate.lineKey) && canTake(candidate, from)) next.set(candidate.lineKey, candidate);
+        return [...next.values()].reduce<LineDeparture | undefined>((best, candidate) => (!best || ms(candidate.arrives) < ms(best.arrives) ? candidate : best), undefined);
+      };
       option = previousArrival === null
         ? ms(planned.departs) >= canMake ? planned : firstMakeable(canMake) ?? planned
         : shifted
           ? firstMakeable(canMake + (walkMs > 0 ? 0 : TRANSFER_BUFFER_MS)) ?? firstMakeable(canMake) ?? planned
           : ms(planned.departs) >= canMake ? planned : firstMakeable(canMake) ?? planned;
     }
-    const kept = option.departs === step.from.time && option.arrives === step.to.time
+    const ride = onLine(step, option.lineKey);
+    const kept = ride === step && option.departs === step.from.time && option.arrives === step.to.time
       && (!option.runRef || sameTripRunRef(option.runRef, step.runRef))
       && (!option.runSeed || (step.runSeed && rideRunSeedKey(option.runSeed) === rideRunSeedKey(step.runSeed)));
     // After a moved leg, the planned connection into this one no longer holds either way.
-    const retimed = !kept ? retimeStep(step, option) : shifted && step.connection ? withoutConnection(step) : step;
+    const retimed = !kept ? retimeStep(ride, option) : shifted && step.connection ? withoutConnection(step) : step;
     if (!kept) shifted = true;
     previousArrival = ms(retimed.to.time);
     return retimed;
   });
 
+  const steps = walksToLines(rides, itinerary.steps);
   const original = itinerary.steps.filter((step): step is TransitStep => step.kind === 'transit');
   const updated = steps.filter((step): step is TransitStep => step.kind === 'transit');
   const first = original[0];
@@ -174,14 +233,17 @@ export function legDepartureOptions(itinerary: Itinerary, choices: DepartureChoi
   const original = itinerary.steps.filter((step): step is TransitStep => step.kind === 'transit');
   const updated = retimed.steps.filter((step): step is TransitStep => step.kind === 'transit');
   return original.map((step, index) => {
-    if (!step.departures || step.departures.length < 2 || (underWay && index < underWay.lockedLegs)) return [];
+    if (underWay && index < underWay.lockedLegs) return [];
+    const options = departuresOf(step);
+    if (options.length < 2) return [];
     const selected = updated[index]!;
     const taken = ms(selected.from.time);
-    return departuresOf(step).map((option) => ({
+    const takenLine = rideLineKey(selected);
+    return options.map(({ walkMs, ...option }) => ({
       ...option,
-      selected: selected.runSeed ? Boolean(option.runSeed && rideRunSeedKey(option.runSeed) === rideRunSeedKey(selected.runSeed))
-        : selected.runRef ? sameTripRunRef(option.runRef, selected.runRef) : Math.abs(ms(option.departs) - taken) < SAME_DEPARTURE_MS,
-      reachable: ms(option.departs) >= (earliest[index] ?? 0),
+      selected: option.lineKey === takenLine && (selected.runSeed ? Boolean(option.runSeed && rideRunSeedKey(option.runSeed) === rideRunSeedKey(selected.runSeed))
+        : selected.runRef ? sameTripRunRef(option.runRef, selected.runRef) : Math.abs(ms(option.departs) - taken) < SAME_DEPARTURE_MS),
+      reachable: ms(option.departs) >= (earliest[index] ?? 0) + walkMs,
     }));
   });
 }
@@ -199,4 +261,21 @@ export function quickDepartureOptions(options: readonly LegDepartureOption[], co
   // The taken departure is always among them, even when it's later than the first few.
   if (selected && !shown.includes(selected)) shown.splice(count - 1, 1, selected);
   return shown;
+}
+
+/** The departures of the line the leg is on, of all its lines'. */
+export function selectedLineOptions(options: readonly LegDepartureOption[]): LegDepartureOption[] {
+  const line = options.find((option) => option.selected)?.lineKey;
+  return line === undefined ? [...options] : options.filter((option) => option.lineKey === line);
+}
+
+const SAME_STOP_METERS = 100;
+const samePlace = (a: { name: string; location: { lat: number; lng: number } }, b: { name: string; location: { lat: number; lng: number } }) => a.name === b.name || distanceMeters(a.location, b.location) <= SAME_STOP_METERS;
+
+/** The stops in between that `line` makes and at least one of `others` doesn't, and the ones only it makes. */
+export function stopsApart(line: TransitStep, others: readonly TransitStep[]): { name: string; index: number; only: boolean }[] {
+  return (line.stops ?? []).flatMap((stop, index) => {
+    const makers = others.filter((other) => [other.from, ...(other.stops ?? []), other.to].some((place) => samePlace(place, stop)));
+    return makers.length === others.length ? [] : [{ name: stop.name, index, only: makers.length === 0 }];
+  });
 }

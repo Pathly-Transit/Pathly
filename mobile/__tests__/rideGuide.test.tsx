@@ -113,9 +113,18 @@ describe('rideGuideItinerary', () => {
     const leg = ride(rideGuideItinerary(request({ departures }), 3));
     expect(leg.to.time).toBe(at(15));
     expect(leg.stops!.map(({ time }) => time)).toEqual([at(8), at(11)]);
-    // Oak Rd isn't known for the second: 5 minutes after Elm Ave, as usual.
-    expect(leg.departures!.map(({ arrives, stopTimes }) => [arrives, stopTimes])).toEqual([[at(15), [at(8), at(11)]], [at(59), [at(34), at(39)]], [at(66), [at(50), at(55)]]]);
-    expect(rideStopTimes(request({ departures }), at(26)).map(({ arrives }) => arrives)).toEqual([at(34), at(39), at(59)]);
+    // The second is an express past Oak Rd.
+    expect(leg.departures!.map(({ arrives, stopTimes }) => [arrives, stopTimes])).toEqual([[at(15), [at(8), at(11)]], [at(59), [at(34)]], [at(66), [at(50), at(55)]]]);
+    expect(rideStopTimes(request({ departures }), at(26)).map(({ arrives }) => arrives)).toEqual([at(34), at(59)]);
+    const express = ride(retimeItinerary(rideGuideItinerary(request({ departures }), 3)!, new Map([[0, at(26)]]), NOW));
+    expect(express.stops!.map(({ name }) => name)).toEqual(['Elm Ave']);
+    expect(express.stopCount).toBe(2);
+  });
+
+  it('leaves out departures that never reach where the rider gets off', () => {
+    const departures: RideGuideRequest['departures'] = [{ minutes: 6, live: true, stopMinutes: { b: 2, c: 5, d: 9 } }, { minutes: 26, live: false, stopMinutes: { b: 8, c: 12 } }];
+    expect(ride(rideGuideItinerary(request({ departures }), 3)).departures).toHaveLength(1);
+    expect(ride(rideGuideItinerary(request({ departures }), 2)).departures).toHaveLength(2);
   });
 });
 

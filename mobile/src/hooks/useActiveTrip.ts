@@ -78,6 +78,7 @@ export type ActiveTripCoordinator = ActiveTripState & {
 };
 
 const RESUME_ANCHOR_MATCH_METERS = 20;
+const SIMILAR_LINE_STOP_METERS = 150;
 
 function initialState(uid: string | null): ActiveTripState {
   return {
@@ -97,22 +98,25 @@ function endpointPoint(endpoint: TripEndpointReference) {
   return endpoint.kind === 'coordinate' ? endpoint.point : null;
 }
 
+const copyRide = <Ride extends TransitStep>(step: Ride): Ride => ({
+  ...step,
+  agency: { ...step.agency },
+  line: { ...step.line },
+  from: { ...step.from, location: { ...step.from.location } },
+  to: { ...step.to, location: { ...step.to.location } },
+  path: [...step.path],
+  ...(step.stops ? { stops: step.stops.map((stop) => ({ ...stop, location: { ...stop.location } })) } : {}),
+  ...(step.departures ? { departures: step.departures.map((option) => ({ ...option })) } : {}),
+  ...(step.alternatives ? { alternatives: step.alternatives.map(copyRide) } : {}),
+});
+
 /** The running trip's own copy of what was selected, with each ride's other departures to switch to. What's saved leaves those out (tripDepartureMenus keeps them). */
 function freezeSelectedItinerary(itinerary: Itinerary): Itinerary {
   return {
     ...itinerary,
     steps: itinerary.steps.map((step) => {
       if (step.kind === 'walk') return { ...step, path: [...step.path] };
-      return {
-        ...step,
-        agency: { ...step.agency },
-        line: { ...step.line },
-        from: { ...step.from, location: { ...step.from.location } },
-        to: { ...step.to, location: { ...step.to.location } },
-        path: [...step.path],
-        ...(step.stops ? { stops: step.stops.map((stop) => ({ ...stop, location: { ...stop.location } })) } : {}),
-        ...(step.departures ? { departures: step.departures.map((option) => ({ ...option })) } : {}),
-      };
+      return copyRide(step);
     }),
   };
 }
@@ -782,7 +786,8 @@ export function useActiveTrip(uid: string | undefined): ActiveTripCoordinator {
         const oldAnchor = previous.plan.checkpoints[previous.cursor.checkpointOrdinal];
         const retained = next.plan.checkpoints[previous.cursor.checkpointOrdinal];
         if (!oldAnchor || !retained || oldAnchor.kind !== retained.kind || oldAnchor.stepIndex !== retained.stepIndex
-          || distanceMeters(oldAnchor.point, retained.point) > 1) return false;
+          // Another line that goes the same way can leave from a bus stop a few steps away.
+          || distanceMeters(oldAnchor.point, retained.point) > (oldAnchor.kind === 'board' ? SIMILAR_LINE_STOP_METERS : 1)) return false;
         const runtime = { ...next, startedAt: previous.startedAt, cursor: { ...previous.cursor }, evidence: previous.evidence };
         let replaced = false;
         const document = await updateNavigationDocument(current.uid, (stored) => {

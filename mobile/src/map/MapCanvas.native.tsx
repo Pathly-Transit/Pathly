@@ -9,11 +9,13 @@ import {
   type MapRef,
   type ViewStateChangeEvent,
 } from '@maplibre/maplibre-react-native';
-import { createContext, forwardRef, useContext, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type ComponentRef } from 'react';
+import { createContext, forwardRef, useCallback, useContext, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type ComponentRef } from 'react';
 import { StyleSheet, View, type NativeSyntheticEvent } from 'react-native';
 
 import { useTheme } from '../theme/AppSettings';
+import { usePublishedBearing } from './mapBearing';
 import { SheetMapCredit } from './MapCredit';
+import { MapCover, useMapReveal } from './mapReveal';
 import { sheetPaddingExtra, useSheetInset } from './mapSheetInset';
 import { MAP_ICONS } from './mapIcons';
 import { mapLandColor, OVERLAY_SLOTS, overlaySlotId, pathlyMapStyle, STOP_LAYER_IDS } from './mapStyle';
@@ -27,6 +29,7 @@ import {
   walkDotZoom,
   walkingDots,
   mapStopOf,
+  type CameraCommand,
   type MapCamera,
   type MapCanvasProps,
   type MapCanvasRef,
@@ -98,6 +101,9 @@ function useMapBearing(enabled: boolean): number {
 
 const pointOf = ([longitude, latitude]: [number, number]): MapPoint => ({ latitude, longitude });
 
+/** Turning back to north. */
+const NORTH_MS = 350;
+
 /** Taps within this many points of a stop's icon count as tapping it. */
 const STOP_TAP_SLOP = 12;
 
@@ -112,7 +118,7 @@ function cameraOf(state: ViewStateChangeEvent): MapCamera {
 }
 
 export const MapCanvas = forwardRef<MapCanvasRef, MapCanvasProps>(function MapCanvas(
-  { children, initialCamera, interactive = true, maxBounds, minZoom, onCameraIdle, onLongPress, onPress, onReady, onStopPress, onUserGesture, padding, testID },
+  { children, initialCamera, interactive = true, maxBounds, minZoom, onCameraIdle, onLongPress, onPress, onReady, onShown, onStopPress, onUserGesture, padding, settling = false, testID },
   ref,
 ) {
   const { isDark, mapTheme, transitIcons } = useTheme();
@@ -133,28 +139,59 @@ export const MapCanvas = forwardRef<MapCanvasRef, MapCanvasProps>(function MapCa
     pitch: initialCamera.pitch ?? 0,
   }));
 
-  useImperativeHandle(ref, () => ({
-    easeTo({ center, zoom, bearing, pitch, durationMs = 300 }) {
-      const camera = cameraRef.current;
-      if (!camera) return;
-      const options = {
-        ...(zoom !== undefined ? { zoom: toMapLibreZoom(zoom) } : {}),
-        ...(bearing !== undefined ? { bearing } : {}),
-        ...(pitch !== undefined ? { pitch } : {}),
-        duration: durationMs,
-      };
-      if (center) {
-        if (durationMs === 0) camera.jumpTo({ center: [center.longitude, center.latitude], ...options });
-        else camera.easeTo({ center: [center.longitude, center.latitude], ...options, easing: 'ease' });
-      } else {
-        void camera.setStop({ ...options, easing: 'ease' }).catch(() => undefined);
-      }
-    },
-    fitPoints(points, { padding: fitPadding, durationMs = 0, maxZoom } = {}) {
-      if (points.length === 0 || !cameraRef.current) return;
-      let bounds = boundsOfPoints(points);
+  const { shown, shownRef, setReady } = useMapReveal(settling, onShown);
+  const pageBearing = usePublishedBearing(() => {
+    void cameraRef.current?.setStop({ bearing: 0, duration: NORTH_MS, easing: 'ease' }).catch(() => undefined);
+  });
+  const moveCamera = useCallback((command: CameraCommand) => {
+    const camera = cameraRef.current;
+    if (!camera) return;
+    if (command.type === 'fit') {
+      const { padding: fitPadding, durationMs = 0, maxZoom } = command.options;
+      let bounds = boundsOfPoints(command.points);
       if (maxZoom !== undefined) bounds = boundsForMaxZoom(bounds, maxZoom, size, fitPadding);
-      cameraRef.current.fitBounds(bounds, { ...(fitPadding ? { padding: fitPadding } : {}), duration: durationMs });
+      // Framing is worked out (and shown) north up.
+      camera.fitBounds(bounds, { ...(fitPadding ? { padding: fitPadding } : {}), ...(bearingStore.get() !== 0 ? { bearing: 0 } : {}), duration: shownRef.current ? durationMs : 0 });
+      return;
+    }
+    const { center, zoom, bearing, pitch, durationMs = 300 } = command.options;
+    const duration = shownRef.current ? durationMs : 0;
+    const options = {
+      ...(zoom !== undefined ? { zoom: toMapLibreZoom(zoom) } : {}),
+      ...(bearing !== undefined ? { bearing } : {}),
+      ...(pitch !== undefined ? { pitch } : {}),
+      duration,
+    };
+    if (center) {
+      if (duration === 0) camera.jumpTo({ center: [center.longitude, center.latitude], ...options });
+      else camera.easeTo({ center: [center.longitude, center.latitude], ...options, easing: 'ease' });
+    } else {
+      void camera.setStop({ ...options, easing: 'ease' }).catch(() => undefined);
+    }
+  }, [bearingStore, shownRef, size]);
+  // Where the map should be once loaded: the native map can open before its size and insets apply.
+  const opening = useRef<CameraCommand>({ type: 'ease', options: { ...initialCamera, durationMs: 0 } });
+  const loaded = useRef(false);
+  const onLoaded = () => {
+    if (!loaded.current) {
+      loaded.current = true;
+      moveCamera(opening.current);
+    }
+    setReady();
+    onReady?.();
+  };
+
+  useImperativeHandle(ref, () => ({
+    easeTo(options) {
+      const command: CameraCommand = { type: 'ease', options };
+      if (!loaded.current && options.center) opening.current = command;
+      moveCamera(command);
+    },
+    fitPoints(points, options = {}) {
+      if (points.length === 0) return;
+      const command: CameraCommand = { type: 'fit', points, options };
+      if (!loaded.current) opening.current = command;
+      moveCamera(command);
     },
     async getCamera() {
       try {
@@ -177,7 +214,7 @@ export const MapCanvas = forwardRef<MapCanvasRef, MapCanvasProps>(function MapCa
         return null;
       }
     },
-  }), [size]);
+  }), [moveCamera]);
 
   // A sheet over the map adds what it covers to the bottom padding, so the map never resizes and
   // its center stays in the middle of what's showing (mapSheetInset.ts).
@@ -209,7 +246,7 @@ export const MapCanvas = forwardRef<MapCanvasRef, MapCanvasProps>(function MapCa
         dragPan={interactive}
         logo={false}
         mapStyle={mapStyle}
-        onDidFinishLoadingMap={onReady ? () => onReady() : undefined}
+        onDidFinishLoadingMap={onLoaded}
         onLongPress={onLongPress ? (event) => onLongPress(pointOf(event.nativeEvent.lngLat)) : undefined}
         onPress={onPress || onStopPress ? (event) => {
           const lngLat = event.nativeEvent.lngLat;
@@ -229,6 +266,7 @@ export const MapCanvas = forwardRef<MapCanvasRef, MapCanvasProps>(function MapCa
         } : undefined}
         onRegionDidChange={(event: NativeSyntheticEvent<ViewStateChangeEvent>) => {
           bearingStore.set(event.nativeEvent.bearing);
+          pageBearing?.set(event.nativeEvent.bearing);
           zoomStore.set(fromMapLibreZoom(event.nativeEvent.zoom));
           const userInteraction = event.nativeEvent.userInteraction || gesture.current;
           gesture.current = false;
@@ -240,6 +278,7 @@ export const MapCanvas = forwardRef<MapCanvasRef, MapCanvasProps>(function MapCa
         }}
         onRegionIsChanging={(event: NativeSyntheticEvent<ViewStateChangeEvent>) => {
           bearingStore.set(event.nativeEvent.bearing);
+          pageBearing?.set(event.nativeEvent.bearing);
           zoomStore.set(fromMapLibreZoom(event.nativeEvent.zoom));
         }}
         onRegionWillChange={(event: NativeSyntheticEvent<ViewStateChangeEvent>) => {
@@ -248,9 +287,9 @@ export const MapCanvas = forwardRef<MapCanvasRef, MapCanvasProps>(function MapCa
           onUserGesture?.();
         }}
         ref={mapRef}
-        // Flat and north-up: the map never turns or tilts.
+        // Flat: the map turns, but never tilts.
         touchPitch={false}
-        touchRotate={false}
+        touchRotate={interactive}
         touchZoom={interactive}
       >
         <Images images={MAP_ICONS} />
@@ -262,6 +301,7 @@ export const MapCanvas = forwardRef<MapCanvasRef, MapCanvasProps>(function MapCa
         />
         <BearingContext.Provider value={bearingStore}><ZoomContext.Provider value={zoomStore}>{children}</ZoomContext.Provider></BearingContext.Provider>
       </Map>
+      <MapCover color={mapLandColor(isDark, mapTheme)} shown={shown} />
       <SheetMapCredit bottomInset={padding?.bottom ?? 0} />
     </View>
   );

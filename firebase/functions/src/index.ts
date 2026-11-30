@@ -63,7 +63,8 @@ import { addLiveStatus, disruptedLines, orderByDisruption } from './tripLive';
 import { parseTripLiveRequest, selectedTripStatus } from './selectedTripStatus';
 import { parseResolveRideGuideRunRequest, resolveRideGuideRun as resolveRideGuideSelection } from './rideGuideRun';
 import type { ResolveRideGuideRunRequest, TripLiveRequest } from './tripLiveTypes';
-import { withStopEntrances } from './stationEntrances';
+import type { RouteGeometry } from './gtfsGeometry';
+import { withStopEntrances, type StationSource } from './stationEntrances';
 
 const CALLABLE_RUNTIME_SERVICE_ACCOUNT = 'pathly-callable-runtime@pathly-b7f0f.iam.gserviceaccount.com';
 const GTFS_WRITER_SERVICE_ACCOUNT = 'pathly-gtfs-writer@pathly-b7f0f.iam.gserviceaccount.com';
@@ -741,15 +742,19 @@ export const getRouteGeometry = onCall<RouteGeometryRequest>(protectedCallableOp
   if (directionId !== 0 && directionId !== 1) throw new HttpsError('invalid-argument', 'directionId must be 0 or 1');
   // The daily refresh's file for this route: a cold instance doesn't wait on the agency's timetable.
   const saved = await readRouteShape(agencyId, requiredString(data.routeId, 'routeId', 100), directionId);
-  if (saved) return { ...saved.geometry, stops: withStopEntrances(agencyId, saved.geometry.stops, saved.stations), transfers: saved.transfers };
+  if (saved) return { ...saved.geometry, stops: withStopEntrances(agencyId, saved.geometry.stops, saved.stations), ...branchesWithEntrances(agencyId, saved.geometry, saved.stations), transfers: saved.transfers };
   await prepareAgencyStaticData(agencyId);
   const routeId = requiredRouteId(agencyId, data.routeId);
 
   const geometry = await getRouteGeometryDiscovery(agencyId, routeId, directionId);
   if (!geometry) throw new HttpsError('not-found', `No scheduled trips found for ${agencyId} route "${routeId}" direction ${directionId}`);
   // Each station's ways in and out, for the stop list (stationEntrances.ts).
-  return { ...geometry, stops: withStopEntrances(agencyId, geometry.stops) };
+  return { ...geometry, stops: withStopEntrances(agencyId, geometry.stops), ...branchesWithEntrances(agencyId, geometry) };
 });
+
+function branchesWithEntrances(agencyId: AgencyId, { branches }: RouteGeometry, stations?: StationSource) {
+  return branches ? { branches: branches.map((branch) => ({ ...branch, stops: withStopEntrances(agencyId, branch.stops, stations) })) } : {};
+}
 
 /**
  * Every line of one agency, simplified, for the home map's line layers ("all subway lines").

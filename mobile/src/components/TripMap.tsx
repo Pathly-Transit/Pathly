@@ -15,7 +15,7 @@ import { DestinationPinMarker } from './DestinationPinMarker';
 import { RiderLocationMarker } from './RiderLocationMarker';
 import { Icon } from './Icon';
 import { SavedPlaceMarkers } from './SavedPlaceMarkers';
-import { LiveVehicleMarker } from './RouteMap';
+import { LiveVehicleMarker, zoomToFrame } from './RouteMap';
 
 const FIT_PADDING = { top: 90, right: 40, bottom: 60, left: 40 };
 const TRANSIT_WIDTH = 6;
@@ -46,11 +46,26 @@ const toPoint = (point: { lat: number; lng: number }): MapPoint => ({ latitude: 
  * px off the full map's middle, toward the larger padding) at FOCUS_ZOOM. Centered on the point
  * itself, it would sit under the results sheet, below what's visible.
  */
-function centerInView(point: MapPoint, shiftX: number, shiftY: number): MapPoint {
+function centerInView(point: MapPoint, shiftX: number, shiftY: number, bearing: number): MapPoint {
   const degreesPerPixel = 360 / (256 * 2 ** FOCUS_ZOOM);
+  // Right and down on the screen, as east and north on a map turned by `bearing`.
+  const turn = (bearing * Math.PI) / 180;
+  const east = shiftX * Math.cos(turn) - shiftY * Math.sin(turn);
+  const north = -shiftX * Math.sin(turn) - shiftY * Math.cos(turn);
   return {
-    latitude: point.latitude - shiftY * degreesPerPixel * Math.cos((point.latitude * Math.PI) / 180),
-    longitude: point.longitude + shiftX * degreesPerPixel,
+    latitude: point.latitude + north * degreesPerPixel * Math.cos((point.latitude * Math.PI) / 180),
+    longitude: point.longitude + east * degreesPerPixel,
+  };
+}
+
+/** About where the trip is framed, to open there rather than somewhere else first. */
+function openingCamera(points: readonly { lat: number; lng: number }[]): { center: MapPoint; zoom: number } {
+  if (points.length === 0) return FALLBACK_CAMERA;
+  const lats = points.map((point) => point.lat);
+  const lngs = points.map((point) => point.lng);
+  return {
+    center: { latitude: (Math.min(...lats) + Math.max(...lats)) / 2, longitude: (Math.min(...lngs) + Math.max(...lngs)) / 2 },
+    zoom: zoomToFrame(points.map((point) => ({ lat: point.lat, lon: point.lng }))),
   };
 }
 
@@ -62,16 +77,19 @@ export function TripMap({ centerOnUserRequest = 0, destination, focusStop, follo
   const mapRef = useRef<MapCanvasRef>(null);
   // A held camera is where the rider had left this map; it opens there instead of on the trip.
   const holding = holdCamera != null;
-  const [initialCamera] = useState(() => (holdCamera
-    ? { center: { latitude: holdCamera.latitude, longitude: holdCamera.longitude }, zoom: holdCamera.zoom ?? (holdCamera.longitudeDelta ? zoomForRegion(holdCamera.longitudeDelta, 390) : FALLBACK_CAMERA.zoom) }
-    : FALLBACK_CAMERA));
   // Set once the rider moves the map (a held camera was theirs too), so automatic framing isn't reported.
   const userMovedCamera = useRef(holding);
+  // Once the rider sees the map, framing glides.
+  const shown = useRef(false);
+  const mapBearing = useRef(holdCamera?.bearing ?? 0);
   const styles = useThemedStyles(createStyles);
   const { colors, isDark, mapTheme } = useTheme();
   const land = mapLandColor(isDark, mapTheme);
   const { destinationPin } = useAppSettings();
   const trip = useMemo(() => tripMapPoints(itinerary, origin, destination), [destination, itinerary, origin]);
+  const [initialCamera] = useState(() => (holdCamera
+    ? { center: { latitude: holdCamera.latitude, longitude: holdCamera.longitude }, zoom: holdCamera.zoom ?? (holdCamera.longitudeDelta ? zoomForRegion(holdCamera.longitudeDelta, 390) : FALLBACK_CAMERA.zoom), ...(holdCamera.bearing ? { bearing: holdCamera.bearing } : {}) }
+    : openingCamera(trip.bounds)));
   const legs = navigationProgress?.segments ?? trip.legs;
   const progressStops = navigationProgress?.stops;
   const stops = useMemo(() => progressStops ? [...progressStops.filter((stop) => stop.visible), ...trip.stops.filter((stop) => stop.kind === 'entrance')] : trip.stops, [progressStops, trip.stops]);
@@ -94,14 +112,15 @@ export function TripMap({ centerOnUserRequest = 0, destination, focusStop, follo
   const viaShown = (stop: TripMapStop) => zoom >= (revealZooms.get(stop.leg ?? -1) ?? 0);
   const entrancesShown = zoom >= ENTRANCE_REVEAL_ZOOM;
 
-  const onCameraIdle = ({ center, zoom: restingZoom, userInteraction }: MapCameraChange) => {
+  const onCameraIdle = ({ bearing, center, zoom: restingZoom, userInteraction }: MapCameraChange) => {
     setZoom(restingZoom);
+    mapBearing.current = bearing ?? 0;
     if (interactive && userInteraction) userMovedCamera.current = true;
-    if (userMovedCamera.current) onUserCameraChange?.({ latitude: center.latitude, longitude: center.longitude, zoom: restingZoom });
+    if (userMovedCamera.current) onUserCameraChange?.({ latitude: center.latitude, longitude: center.longitude, zoom: restingZoom, ...(bearing ? { bearing } : {}) });
   };
 
   const frame = useCallback(() => {
-    if (coordinates.length > 0) mapRef.current?.fitPoints(coordinates, { padding, durationMs: 0 });
+    if (coordinates.length > 0) mapRef.current?.fitPoints(coordinates, { padding, durationMs: shown.current ? FOCUS_DURATION_MS : 0 });
     // `coordinates` and `padding` intentionally key this callback by their scalar contents below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [coordinatesKey, padding.top, padding.right, padding.bottom, padding.left]);
@@ -113,7 +132,7 @@ export function TripMap({ centerOnUserRequest = 0, destination, focusStop, follo
   const followLongitude = navigationProgress?.followTarget?.lng;
   const shiftX = (padding.right - padding.left) / 2;
   const shiftY = (padding.bottom - padding.top) / 2;
-  const inView = useCallback((point: MapPoint) => centerInView(point, shiftX, shiftY), [shiftX, shiftY]);
+  const inView = useCallback((point: MapPoint) => centerInView(point, shiftX, shiftY, mapBearing.current), [shiftX, shiftY]);
   const followCamera = useCallback((animated: boolean) => {
     if (userLatitude === undefined || userLongitude === undefined) return;
     const rider = { latitude: userLatitude, longitude: userLongitude };
@@ -228,12 +247,17 @@ export function TripMap({ centerOnUserRequest = 0, destination, focusStop, follo
         // Tapping the map (not a stop) dismisses a stop's label.
         onPress={interactive ? () => setSelected(null) : undefined}
         onReady={() => setMapReady(true)}
+        onShown={() => {
+          shown.current = true;
+        }}
         onUserGesture={interactive ? () => {
           userMovedCamera.current = true;
           setFollowing(false);
           onUserPan?.();
         } : undefined}
         ref={mapRef}
+        // A trip still being planned: a quick answer is what the map opens on.
+        settling={!itinerary && !holding}
         testID={testID}
       >
         {/* A ride's line before the rider boards is faint, like Route View's line behind the rider's stop. */}

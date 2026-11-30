@@ -12,6 +12,8 @@ import { typography } from '../theme/typography';
 import { CurrentLocationButton } from './CurrentLocationButton';
 import { DESTINATION_PIN_HEIGHT, DestinationPinMarker } from './DestinationPinMarker';
 import { HomeMap } from './HomeMap';
+import { MapBearingContext, useMapBearingStore } from '../map/mapBearing';
+import { MapCompassButton } from './MapCompassButton';
 import { MapControlButton } from './MapControlButton';
 import { PressableScale } from './PressableScale';
 import { radii } from '../theme/shape';
@@ -82,6 +84,7 @@ export function MapPickerView({ location, locationKnown = false, onCancel, onPic
     // Keyed on the rounded point, not the object (new on every camera event).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [centerKey]);
+  const mapBearing = useMapBearingStore();
   // Uses the address under the pin, waiting briefly if it's still being looked up.
   const pick = async () => {
     const point = center;
@@ -90,6 +93,7 @@ export function MapPickerView({ location, locationKnown = false, onCancel, onPic
   };
   return (
     // Like every other page, a phone-width column centered on wide (web) screens.
+    <MapBearingContext.Provider value={mapBearing}>
     <View style={styles.viewport}>
       <View style={styles.screen} testID="map-picker">
         <ThemedStatusBar />
@@ -111,6 +115,7 @@ export function MapPickerView({ location, locationKnown = false, onCancel, onPic
         </SafeAreaView>
         <View style={[styles.locateButton, thumb.anchor(16), { bottom: bottomInset + 16 + thumb.mapBottomClearance }]}>
           <CurrentLocationButton onPress={() => setRecenterRequest((count) => count + 1)} selected={false} testID="map-picker-locate" />
+          <MapCompassButton />
         </View>
         <SafeAreaView edges={['bottom']} pointerEvents="box-none" onLayout={(event) => setBottomInset(event.nativeEvent.layout.height)} style={styles.bottomBar}>
           <View style={styles.card}>
@@ -125,6 +130,7 @@ export function MapPickerView({ location, locationKnown = false, onCancel, onPic
         </SafeAreaView>
       </View>
     </View>
+    </MapBearingContext.Provider>
   );
 }
 
@@ -152,7 +158,7 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     paddingHorizontal: 14,
     paddingTop: 8,
   },
-  locateButton: { position: 'absolute' },
+  locateButton: { position: 'absolute', flexDirection: 'column-reverse', gap: 10 },
   bottomBar: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   card: {
     gap: 12,

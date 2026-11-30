@@ -111,8 +111,9 @@ export async function buildDerivedData(agencyId: AgencyId, dataDir: string, outD
       tripsById,
       byTrip: indexStopTimeRows(rows).byTrip,
       shapes: loadShapes,
+      usualService: agencyId === 'subway',
     };
-    const geometry: DerivedRouteGeometry = { 0: computeRouteGeometry(input, 0), 1: computeRouteGeometry(input, 1) };
+    const geometry: DerivedRouteGeometry = { 0: computeRouteGeometry(input, 0), 1: computeRouteGeometry(input, 1), ...(input.usualService ? { usualService: true as const } : {}) };
     writeFileSync(join(outDir, GEOMETRY_DIR, routeFileName(routeId)), JSON.stringify(geometry));
   }
   writeFileSync(join(outDir, ROUTING_FILE), routing.finish());

@@ -13,6 +13,7 @@ import type { RideFix } from '../data/rideDetection';
 import { useRideTracking, type RideTracking } from '../data/rideTracking';
 import { useServiceOutlook } from '../data/serviceOutlook';
 import { focusStopIndex, withAlpha } from '../data/routeDirection';
+import { departureRun } from '../data/lineRuns';
 import { useWalkingPath, walkingMinutes } from '../data/walkingPath';
 import { useAccessibleStops } from '../data/accessibleStops';
 import { useUserPreferences } from '../data/userPreferences';
@@ -154,8 +155,10 @@ function liveStopsFor(
   // Starts at the rider's nearest stop (reached in `leadMinutes`) and runs to the end of the
   // line in this direction; stops behind the rider are dropped, unless the whole line is open.
   // Either way the times are the selected trip's, timed from that stop.
-  const { stops } = geometryStatus.geometry;
-  const anchorIndex = Math.max(0, focusStopIndex(stops, activeDirection.stopId, activeDirection.stopName));
+  const { boardIndex: anchorIndex, stops } = wholeRoute
+    ? { stops: geometryStatus.geometry.stops, boardIndex: Math.max(0, focusStopIndex(geometryStatus.geometry.stops, activeDirection.stopId, activeDirection.stopName)) }
+    // Only the stops the picked departure makes: an express passes some, and a branch has its own.
+    : departureRun(geometryStatus.geometry, activeDirection.stopId, activeDirection.stopName, stopMinutes);
   const anchor = nowMinutes + leadMinutes;
   const anchorOffset = stops[anchorIndex]?.offsetMinutes ?? 0;
   const ahead = rideMinutes(stops.slice(anchorIndex), stopMinutes);
@@ -596,7 +599,14 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
   const vehicleIcon = transitModeForAgency(route.agency);
   // Where a tapped vehicle is headed ("Port Jefferson Station"), not just "Northbound": the live
   // times' headsign, else the line's, else its last stop in this direction.
-  const geometryStops = geometryStatus.status === 'loaded' ? geometryStatus.geometry.stops : [];
+  // The line as the picked departure runs it; the whole line as it usually does.
+  const lineGeometry = geometryStatus.status === 'loaded' ? geometryStatus.geometry : null;
+  const { stopId: boardStopId, stopName: boardStopName } = activeDirection;
+  const pickedStopMinutes = selectedPrediction?.stopMinutes;
+  const shownRun = !lineGeometry ? null
+    : wholeRoute ? { stops: lineGeometry.stops, path: lineGeometry.path, boardIndex: 0 }
+      : departureRun(lineGeometry, boardStopId, boardStopName, pickedStopMinutes);
+  const geometryStops = shownRun?.stops ?? [];
   const vehicleHeadsign = [
     activePredictions.find((prediction) => prediction.headsign)?.headsign,
     geometryStatus.status === 'loaded' ? geometryStatus.geometry.headsign : null,
@@ -615,8 +625,8 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
   // `capturedAt`: when the departures' minutes count from.
   const guideRequest = (capturedAt: number): RideGuideRequest | null => {
     if (wholeRoute || !route.liveSource || geometryStatus.status !== 'loaded' || activePredictions.length === 0) return null;
-    const { path, stops } = geometryStatus.geometry;
-    const rideStops = stops.slice(Math.max(0, focusStopIndex(stops, activeDirection.stopId, activeDirection.stopName)));
+    const { boardIndex, path, stops } = shownRun!;
+    const rideStops = stops.slice(boardIndex);
     if (rideStops.length < 2) return null;
     const walk = walkPath ? walkingMinutes(walkPath) : null;
     return {
@@ -701,9 +711,10 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
       <RouteBadge
         agency={route.agency}
         color={routeColor}
+        raised={true}
         shortName={badgeLabel(route)}
         size="xlarge"
-        style={[styles.mapRouteBadge, pathRoute && styles.mapPathMark, { top: insets.top + MAP_BADGE_TOP }]}
+        style={[styles.mapRouteBadge, { top: insets.top + MAP_BADGE_TOP }]}
         testID="route-detail-badge"
       />
       <AgencyLogo agencyId={route.liveSource?.agencyId} style={[styles.mapAgencyLogo, { top: insets.top + MAP_BADGE_TOP + MAP_ROUTE_BADGE_HEIGHT + 8 }]} testID="route-detail-agency-logo" />
@@ -737,7 +748,7 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
       />
       {mapGlow}
     </>
-  ) : geometryStatus.status === 'loaded' ? (
+  ) : geometryStatus.status === 'loaded' && shownRun ? (
     <>
       <RouteMap
         centerOnUserRequest={centerOnUserRequest}
@@ -757,9 +768,10 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
         onVehiclePress={setSelectedVehicleId}
         onSelectedVehiclePosition={setVehicleScreenPoint}
         selectedVehicleId={selectedVehicle?.tripId ?? null}
+        settling={liveStatus.status === 'loading'}
         // The agency's real track/street shape for this direction, served with the stop list.
-        path={geometryStatus.geometry.path}
-        stops={geometryStatus.geometry.stops}
+        path={shownRun.path}
+        stops={shownRun.stops}
         userLocation={locationKnown ? location : undefined}
         vehicles={vehicles}
         walkPath={walkPath ?? undefined}
@@ -983,7 +995,7 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
         }}
         onBoardTripId={onBoardTripId}
         onDismiss={ride.dismiss}
-        path={geometryStatus.status === 'loaded' ? geometryStatus.geometry.path : undefined}
+        path={shownRun?.path}
         predictions={wholeRoute ? [] : activePredictions}
         reportFix={locationFix}
         reportSource={route.liveSource}
@@ -991,7 +1003,7 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
         ridingTripId={ride.ridingTripId}
         selectedVehiclePoint={vehicleScreenPoint}
         sharingEnabled={ride.sharingEnabled}
-        stops={geometryStatus.status === 'loaded' ? geometryStatus.geometry.stops : []}
+        stops={shownRun?.stops ?? []}
         vehicle={selectedVehicle}
       />
 
@@ -1076,20 +1088,10 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
 
 const createStyles = (colors: Palette) => StyleSheet.create({
   debugNote: { marginTop: 2, color: colors.mutedInk, ...typography.metadata, fontSize: 11 },
-  mapRouteBadge: {
-    position: 'absolute',
-    left: 14,
-    shadowColor: colors.shadow,
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.16,
-    shadowRadius: 8,
-    elevation: 4,
-  },
+  mapRouteBadge: { position: 'absolute', left: 14 },
   // Bus routes name themselves in the route's color straight on the map, haloed so it reads over streets.
   // The agency's logo, smaller, under the route's name or sign.
   mapAgencyLogo: { position: 'absolute', left: 16 },
-  // The P is drawn on no sign, so a sign's shadow would show as a box around it.
-  mapPathMark: { shadowOpacity: 0, elevation: 0 },
   mapBusLabel: {
     position: 'absolute',
     left: 16,

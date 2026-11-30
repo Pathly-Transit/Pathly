@@ -12,9 +12,11 @@ import type { LiveSource } from './transit';
  */
 export type GeometryStop = { stopId: string; name: string; lat: number; lon: number; offsetMinutes: number; entrances?: readonly StationEntrance[] };
 /** `path` is the agency's published track/street geometry (GTFS shapes); absent when it has none (or from an older backend), in which case the line joins the stops. `transfers` (each stop's other lines) come along when the backend has the route saved. */
-export type RouteGeometry = { headsign: string; stops: readonly GeometryStop[]; path?: readonly { lat: number; lon: number }[]; transfers?: StopTransfers };
+export type RouteGeometry = { headsign: string; stops: readonly GeometryStop[]; path?: readonly { lat: number; lon: number }[]; transfers?: StopTransfers; branches?: readonly LineBranch[] };
+/** Another way a direction's trips run, calling at stops the usual one doesn't: a branch, or the late-night local. */
+export type LineBranch = Pick<RouteGeometry, 'headsign' | 'stops' | 'path'>;
 
-type RouteGeometryResponse = { headsign: string; stops: GeometryStop[]; path?: { lat: number; lon: number }[]; transfers?: StopTransfers };
+type RouteGeometryResponse = { headsign: string; stops: GeometryStop[]; path?: { lat: number; lon: number }[]; transfers?: StopTransfers; branches?: LineBranch[] };
 
 const getRouteGeometryCallable = callable<{ agencyId: string; routeId: string; directionId: 0 | 1 }, RouteGeometryResponse>('getRouteGeometry',
 );

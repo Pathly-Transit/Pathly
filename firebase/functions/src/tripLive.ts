@@ -288,6 +288,7 @@ export async function addLiveStatus<T extends { steps: { kind: string }[] }>(
 ): Promise<T[]> {
   const checks = itineraries.flatMap((itinerary) => itinerary.steps
     .filter((step): step is TransitStep => step.kind === 'transit')
+    .flatMap((step) => [step, ...(step.alternatives ?? [])])
     .flatMap((step) => {
       const ref = refFor(step);
       const departs = Date.parse(step.from.time);
@@ -300,8 +301,7 @@ export async function addLiveStatus<T extends { steps: { kind: string }[] }>(
   // Alerts are fetched per line, then each matched leg (however far out) keeps those touching it.
   const lines = new Map<string, { ref: LiveTripRef; steps: TransitStep[] }>();
   for (const itinerary of itineraries) {
-    for (const step of itinerary.steps) {
-      if (step.kind !== 'transit') continue;
+    for (const step of itinerary.steps.flatMap((each) => (each.kind === 'transit' ? [each, ...((each as TransitStep).alternatives ?? [])] : []))) {
       const ref = refFor(step as TransitStep);
       if (!ref) continue;
       const key = `${ref.agencyId}:${ref.routeId}`;

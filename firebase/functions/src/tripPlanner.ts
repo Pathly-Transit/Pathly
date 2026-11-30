@@ -27,6 +27,7 @@ import {
   type TripStop,
   type WalkStep,
 } from './tripPlanning';
+import { similarRides } from './similarRides';
 import { legEntrances } from './stationEntrances';
 import { liveTripRefs, type LiveTripRef } from './tripLive';
 import type { TripRunRef } from './tripLiveTypes';
@@ -101,6 +102,9 @@ const AHEAD_WALK_CHECKS = 32;
 const OPTIONS_BEFORE_SECONDS = 20 * 60;
 const OPTIONS_AFTER_SECONDS = 3 * 3600;
 const MAX_OPTIONS = 12;
+/** A line that goes the same way is offered when it leaves this near the ride's own departure. */
+const ALTERNATIVE_BEFORE_SECONDS = 10 * 60;
+const ALTERNATIVE_AFTER_SECONDS = 30 * 60;
 const DEPARTURE_MATCH_SECONDS = 120;
 /** Under this distance a walk between two stops isn't a step of its own (a change of platforms). */
 const MIN_WALK_STEP_METERS = 30;
@@ -592,7 +596,11 @@ export function chooseJourneys(journeys: readonly Journey[], arriveBy: boolean, 
   return chosen.sort(order);
 }
 
-const lineKeyOf = (network: TransitNetwork) => (journey: Journey) => rides(journey).map((ride) => network.patternRoute[ride.pattern]).join('>');
+/** A journey's lines, where ones that go the same way (similarRides) count as one: they're offered together. */
+const lineKeyOf = (network: TransitNetwork) => (journey: Journey) => rides(journey).map((ride) => [...new Set([
+  network.patternRoute[ride.pattern]!,
+  ...similarRides(network, ride.pattern, ride.boardPosition, ride.alightPosition).map((similar) => similar.route),
+])].sort((a, b) => a - b).join('/')).join('>');
 
 // ---------------------------------------------------------------------------------------------
 // Itineraries
@@ -718,14 +726,57 @@ function rideDepartures(context: PlanContext, ride: RideLeg, iso: (seconds: numb
   return sorted.slice(start, start + MAX_OPTIONS).map(({ at: _at, ...option }) => option);
 }
 
+const MAX_ALTERNATIVES = 3;
+
+/**
+ * The next departure of each other line that goes this ride's way, as the ride it would be. Only
+ * lines running around then: the N makes the R's stops downtown, but only late at night.
+ */
+function alternativeSteps(context: PlanContext, ride: RideLeg, iso: (seconds: number) => string): NonNullable<TransitStep['alternatives']> {
+  const { network, days, active, avoidedRoutes } = context;
+  const next = new Map<number, { ride: RideLeg; walkSeconds: number }>();
+  for (const similar of similarRides(network, ride.pattern, ride.boardPosition, ride.alightPosition)) {
+    if (avoidedRoutes?.has(similar.route)) continue;
+    const base = network.patternStopStart[similar.pattern]!;
+    for (let trip = network.patternTripStart[similar.pattern]!; trip < network.patternTripStart[similar.pattern + 1]!; trip += 1) {
+      for (let day = 0; day < days.length; day += 1) {
+        if (active[day]![network.tripService[trip]!] !== 1) continue;
+        const offset = days[day]!.offset;
+        const departs = network.departure(trip, similar.boardPosition) + offset;
+        if (departs < ride.departs - ALTERNATIVE_BEFORE_SECONDS || departs > ride.departs + ALTERNATIVE_AFTER_SECONDS) continue;
+        const known = next.get(similar.route);
+        // The soonest one not before this ride's (or else the last before it).
+        const wait = (at: number) => (at >= ride.departs ? at - ride.departs : ALTERNATIVE_AFTER_SECONDS + ride.departs - at);
+        if (known && wait(known.ride.departs) <= wait(departs)) continue;
+        next.set(similar.route, { walkSeconds: similar.walkSeconds, ride: {
+          kind: 'ride', pattern: similar.pattern, trip, day, boardPosition: similar.boardPosition, alightPosition: similar.alightPosition,
+          boardStop: network.patternStops[base + similar.boardPosition]!, alightStop: network.patternStops[base + similar.alightPosition]!,
+          departs, arrives: network.arrival(trip, similar.alightPosition) + offset,
+        } });
+      }
+    }
+  }
+  return [...next.values()].sort((a, b) => a.ride.departs - b.ride.departs).slice(0, MAX_ALTERNATIVES)
+    .map((other) => Object.assign(rideStep(context, other.ride, iso), other.walkSeconds > 0 ? { boardWalkSeconds: other.walkSeconds } : {}));
+}
+
 function transitStep(context: PlanContext, ride: RideLeg, iso: (seconds: number) => string): TransitStep {
+  const step = rideStep(context, ride, iso);
+  // A trip replanned under way keeps to the runs it was asked about.
+  if (context.recovery || context.baseline || context.incomingRide) return step;
+  const alternatives = alternativeSteps(context, ride, iso);
+  if (alternatives.length > 0) step.alternatives = alternatives;
+  return step;
+}
+
+function rideStep(context: PlanContext, ride: RideLeg, iso: (seconds: number) => string): TransitStep {
   if (context.baseline && context.recovery) {
     const originalTrip = context.recovery.baselineTrips.get(ride.trip)!;
     const original = context.baseline.network;
     const pattern = original.tripPattern[originalTrip]!;
     const offset = context.days[ride.day]!.offset;
     const baseRide = { ...ride, trip: originalTrip, pattern, departs: original.departure(originalTrip, ride.boardPosition) + offset, arrives: original.arrival(originalTrip, ride.alightPosition) + offset };
-    const step = transitStep(context.baseline, baseRide, iso);
+    const step = rideStep(context.baseline, baseRide, iso);
     const observations = context.recovery.liveStops.get(ride.trip);
     const departure = observations?.[ride.boardPosition]?.departs;
     const arrival = observations?.[ride.alightPosition]?.arrives;

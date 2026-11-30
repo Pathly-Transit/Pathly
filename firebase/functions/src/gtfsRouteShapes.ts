@@ -15,7 +15,7 @@ import { loadedStations, type StationSource } from './stationEntrances';
  */
 
 /** Bumped whenever the files' format or what's built into them changes; the next refresh saves them again. */
-export const ROUTE_SHAPES_FORMAT = 3;
+export const ROUTE_SHAPES_FORMAT = 4;
 /**
  * The oldest format still served until the next refresh saves the current one: a deploy that only
  * changes which transfers are listed mustn't send every line page back to the timetables.
@@ -67,7 +67,7 @@ export async function saveRouteShapes(agencyIds: readonly AgencyId[]): Promise<{
           if (!directions[0] && !directions[1]) continue;
           const transfers: SavedShapes['transfers'] = [await getRouteTransfers(agencyId, routeId, 0), await getRouteTransfers(agencyId, routeId, 1)];
           const stations: SavedShapes['stations'] = {};
-          for (const { stopId } of directions.flatMap((direction) => direction?.stops ?? [])) if (stationsOf) stations[stopId] ??= stationsOf.station(stopId);
+          for (const { stopId } of directions.flatMap((direction) => [...(direction?.stops ?? []), ...(direction?.branches ?? []).flatMap((branch) => branch.stops)])) if (stationsOf) stations[stopId] ??= stationsOf.station(stopId);
           await saveRouteShapeObject(agencyId, routeId, JSON.stringify({ format: ROUTE_SHAPES_FORMAT, snapshotVersion, directions, transfers, stations } satisfies SavedShapes));
           routes += 1;
         }

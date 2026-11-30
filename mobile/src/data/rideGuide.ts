@@ -1,6 +1,6 @@
 import { distanceMeters } from './enrouteNavigation';
 import type { RouteNotice } from './routeNotices';
-import { rideMinutes, type RoutePrediction, type ServiceAlert } from './transit';
+import { makesStops, rideMinutes, type RoutePrediction, type ServiceAlert } from './transit';
 import type { Itinerary, LatLng, TransitStep, TripMode, TripStep } from './tripPlanning';
 import { auth, callable } from '../lib/firebase';
 import type { ResolveRideGuideRunRequest, ResolveRideGuideRunResponse } from './tripLiveTypes';
@@ -136,8 +136,18 @@ export function rideGuideItinerary(request: RideGuideRequest, alightIndex: numbe
   const runSeed = seedFor(picked);
   const pickedMinutes = minutesOf(picked);
   const rideMs = pickedMinutes[lastIndex]! * MINUTE_MS;
-  const between = stops.slice(1, lastIndex);
   const start = departsAt(picked);
+  // An express passes some of the stops, and another branch's train never gets to where the rider is going.
+  const callsOf = (prediction: RoutePrediction) => makesStops(stops, prediction.stopMinutes);
+  const pickedCalls = callsOf(picked);
+  const serving = departures.filter((prediction) => prediction === picked || callsOf(prediction)[lastIndex]);
+  const betweenOf = (prediction: RoutePrediction) => {
+    const calls = callsOf(prediction);
+    const minutes = minutesOf(prediction);
+    return stops.slice(1, lastIndex).flatMap((stop, index) => (calls[index + 1] ? [{ name: stop.name, location: toLatLng(stop), time: iso(departsAt(prediction) + minutes[index + 1]! * MINUTE_MS) }] : []));
+  };
+  const between = betweenOf(picked);
+  const differ = serving.some((prediction) => callsOf(prediction).slice(0, lastIndex).some((call, index) => call !== pickedCalls[index]));
 
   const transit: TransitStep = {
     kind: 'transit',
@@ -147,16 +157,16 @@ export function rideGuideItinerary(request: RideGuideRequest, alightIndex: numbe
     headsign: request.headsign,
     from: { name: board.name, location: toLatLng(board), time: iso(start) },
     to: { name: alight.name, location: toLatLng(alight), time: iso(start + rideMs) },
-    stopCount: lastIndex,
+    stopCount: between.length + 1,
     durationSeconds: rideMs / 1000,
     ...(runSeed ? { runSeed } : {}),
     path: ridePath(stops.slice(0, lastIndex + 1), request.path),
-    stops: between.map((stop, index) => ({ name: stop.name, location: toLatLng(stop), time: iso(start + pickedMinutes[index + 1]! * MINUTE_MS) })),
-    departures: departures.map((prediction) => {
+    stops: between,
+    departures: serving.map((prediction) => {
       const leaves = departsAt(prediction);
       const seed = seedFor(prediction);
       const minutes = minutesOf(prediction);
-      return { departs: iso(leaves), arrives: iso(leaves + minutes[lastIndex]! * MINUTE_MS), stopTimes: between.map((_stop, index) => iso(leaves + minutes[index + 1]! * MINUTE_MS)), ...(seed ? { runSeed: seed } : {}) };
+      return { departs: iso(leaves), arrives: iso(leaves + minutes[lastIndex]! * MINUTE_MS), ...(differ ? { stops: betweenOf(prediction) } : {}), stopTimes: betweenOf(prediction).map((stop) => stop.time), ...(seed ? { runSeed: seed } : {}) };
     }),
     ...(request.agencyId && request.routeIdAtAgency && board.stopId ? {
       liveRoute: {
@@ -271,7 +281,7 @@ export async function enrichRideGuideItinerary(itinerary: Itinerary, { isCurrent
   }
 }
 
-/** Each stop after the boarding one with when the ride gets there, for the "Getting off at" list. */
+/** Each stop after the boarding one that departure makes, with when the ride gets there, for the "Getting off at" list. */
 export function rideStopTimes(request: RideGuideRequest, departsIso: string): { stop: RideGuideStop; index: number; arrives: string }[] {
   const board = request.stops[0];
   if (!board) return [];
@@ -280,9 +290,10 @@ export function rideStopTimes(request: RideGuideRequest, departsIso: string): { 
   const off = (prediction: RoutePrediction) => Math.abs(departureMs(prediction, request.capturedAt) - start);
   const departure = request.departures.reduce<RoutePrediction | undefined>((best, prediction) => (!best || off(prediction) < off(best) ? prediction : best), undefined);
   const minutes = rideMinutes(request.stops, departure?.stopMinutes);
+  const calls = makesStops(request.stops, departure?.stopMinutes);
   return request.stops.slice(1).map((stop, offset) => ({
     stop,
     index: offset + 1,
     arrives: iso(start + minutes[offset + 1]! * MINUTE_MS),
-  }));
+  })).filter(({ index }) => calls[index]);
 }

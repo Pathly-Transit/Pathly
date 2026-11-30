@@ -131,6 +131,17 @@ export function rideMinutes(stops: readonly { stopId?: string; offsetMinutes: nu
 }
 
 /**
+ * Which of `stops` (the first is where it leaves from) a departure calls at: an express passes some,
+ * and a branch's train never reaches others. All of them when its stops aren't known.
+ */
+export function makesStops(stops: readonly { stopId?: string }[], stopMinutes?: Readonly<Record<string, number>>): boolean[] {
+  const calls = stops.map((stop, index) => index === 0 || (stop.stopId !== undefined && stopMinutes?.[stop.stopId] !== undefined));
+  const matched = calls.filter(Boolean).length - 1;
+  // Few of its stops are in the list at all: the ids aren't the list's, so they say nothing.
+  return stopMinutes && matched > 0 && matched >= Object.keys(stopMinutes).length / 2 ? calls : stops.map(() => true);
+}
+
+/**
  * A departure's own end stop, when it isn't the direction's usual one (an S76 ending at Clove Rd
  * rather than Oakwood): its time card says so. Null when it goes the usual way, or isn't known.
  */

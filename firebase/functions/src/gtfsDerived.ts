@@ -61,8 +61,8 @@ export function routeFileName(routeId: string): string {
   return `${encodeURIComponent(routeId)}.json`;
 }
 
-/** A route's prepared geometry file: both directions, null where the direction has no trips. */
-export type DerivedRouteGeometry = { 0: RouteGeometry | null; 1: RouteGeometry | null };
+/** A route's prepared geometry file: both directions, null where the direction has no trips. `usualService`: drawn as the line usually runs (missing from older subway files). */
+export type DerivedRouteGeometry = { 0: RouteGeometry | null; 1: RouteGeometry | null; usualService?: true };
 
 export type RouteStopTimes = { byStop: Map<string, GtfsStopTime[]>; byTrip: Map<string, GtfsStopTime[]> };
 

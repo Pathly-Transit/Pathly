@@ -88,6 +88,8 @@ type RouteMapProps = {
   onUserPan?: () => void;
   /** Detailed track geometry when known (e.g. GTFS shapes); otherwise the line joins the stops. */
   path?: readonly { lat: number; lon: number }[];
+  /** Live vehicles are still loading: the map waits a moment to open on the one coming. */
+  settling?: boolean;
   stops: readonly GeometryStop[];
   testID?: string;
   /** Rider's real location; omitted while only the fallback is known. */
@@ -105,6 +107,7 @@ type RouteMapProps = {
   walkPath?: readonly { lat: number; lon: number }[];
 };
 
+const stopKey = (stop: GeometryStop): string => stop.stopId ?? stop.name;
 const toPoint = (point: { lat: number; lon: number }): MapPoint => ({ latitude: point.lat, longitude: point.lon });
 
 /**
@@ -112,7 +115,7 @@ const toPoint = (point: { lat: number; lon: number }): MapPoint => ({ latitude: 
  * a line looked up by name opens, and what its direction arrow is placed for until the map has
  * framed the line itself.
  */
-function zoomToFrame(points: readonly { lat: number; lon: number }[]): number {
+export function zoomToFrame(points: readonly { lat: number; lon: number }[]): number {
   const lats = points.map((point) => point.lat);
   const lons = points.map((point) => point.lon);
   const middleLat = (Math.min(...lats) + Math.max(...lats)) / 2;
@@ -208,7 +211,7 @@ export function LiveVehicleMarker({ color, mode, onPosition, onPress, project, p
 }
 
 /** Real route map: actual stop positions, the real line, and live vehicles — for any route with a live feed. */
-export function RouteMap({ centerOnUserRequest = 0, color, directionId, entranceFocus, exploreFrom, fitPadding = ROUTE_FIT_PADDING, focusStopId, focusStopName, mode = 'rail', onOpenStop, onSelectedVehiclePosition, onUserPan, onVehiclePress, path, selectedVehicleId = null, showRouteRequest = 0, stops, testID = 'route-map', userLocation, vehicles, walkPath }: RouteMapProps) {
+export function RouteMap({ centerOnUserRequest = 0, color, directionId, entranceFocus, exploreFrom, fitPadding = ROUTE_FIT_PADDING, focusStopId, focusStopName, mode = 'rail', onOpenStop, onSelectedVehiclePosition, onUserPan, onVehiclePress, path, selectedVehicleId = null, settling = false, showRouteRequest = 0, stops, testID = 'route-map', userLocation, vehicles, walkPath }: RouteMapProps) {
   const mapRef = useRef<MapCanvasRef>(null);
   // Where the selected vehicle is on the screen, found again whenever the map comes to rest.
   const projectVehicle = useCallback((point: MapPoint) => mapRef.current?.pointForCoordinate(point) ?? Promise.resolve(null), []);
@@ -296,20 +299,26 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
   }, [atStation, focusDot?.lat, focusDot?.lon, nearRider?.latitude, nearRider?.longitude, walkOrigin?.latitude, walkOrigin?.longitude, streetWalk]);
   // Set once the map has framed an approaching vehicle (below).
   const framedVehicle = useRef(false);
+  // Once the rider sees the map it stays put, except for another stop: a fix or a vehicle found
+  // later mustn't move it.
+  const shownFor = useRef<string | null>(null);
   // The nearest stop (and whether the rider is near it) often resolves after the page opens; follow
   // them until the rider pans. Keyed on near/far, not every GPS fix.
   useEffect(() => {
     if (!ready || !focusStop || riderMovedMap.current || framedVehicle.current) return;
+    if (shownFor.current !== null) {
+      if (shownFor.current === stopKey(focusStop)) return;
+      shownFor.current = stopKey(focusStop);
+    }
     if (nearRider) frame([toPoint(focusStop), nearRider]);
     else mapRef.current?.easeTo({ center: toPoint(focusStop), zoom: FOCUS_ZOOM, durationMs: FOCUS_MS });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the stop's identity and the rider being near
   }, [ready, focusStop?.stopId, nearRider != null]);
 
-  // Once a live vehicle shows up on its way to the rider's stop, the map glides out (once) to show
-  // the stop and that vehicle (and the rider, when they're near the stop), unless the rider has
-  // moved the map already.
+  // A live vehicle on its way to the rider's stop, known as the map opens: it opens on the stop and
+  // that vehicle (and the rider, when they're near the stop).
   useEffect(() => {
-    if (!ready || framedVehicle.current || riderMovedMap.current || !focusStop) return;
+    if (!ready || shownFor.current !== null || framedVehicle.current || riderMovedMap.current || !focusStop) return;
     const vehicle = approachingVehicle(line.behindPoints, shownVehicles);
     if (!vehicle) return;
     framedVehicle.current = true;
@@ -391,12 +400,16 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
       onCameraIdle={onCameraIdle}
       onPress={() => setSelectedStop(null)}
       onReady={onReady}
+      onShown={() => {
+        shownFor.current = focusStop ? stopKey(focusStop) : '';
+      }}
       onUserGesture={() => {
         riderMovedMap.current = true;
         followRider.current = false;
         onUserPan?.();
       }}
       ref={mapRef}
+      settling={settling}
       testID={testID}
     >
       {line.behind.length > 1 ? <MapPolyline color={withAlpha(color, BEHIND_LINE_ALPHA)} coordinates={line.behind} id="route-line-behind" testID="route-line-behind" width={LINE_WIDTH} zIndex={0} /> : null}

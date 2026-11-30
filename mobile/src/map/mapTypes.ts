@@ -29,6 +29,9 @@ export type EaseOptions = { center?: MapPoint; zoom?: number; bearing?: number; 
 /** `maxZoom`: never closer than this, however close together the points are. */
 export type FitOptions = { padding?: MapPadding; durationMs?: number; maxZoom?: number };
 
+/** A camera move, kept until the map has loaded and can make it. */
+export type CameraCommand = { type: 'ease'; options: EaseOptions } | { type: 'fit'; points: readonly MapPoint[]; options: FitOptions };
+
 export interface MapCanvasRef {
   /** Moves the camera, animated over `durationMs` (0 jumps); what's left out stays as it is. */
   easeTo(options: EaseOptions): void;
@@ -65,7 +68,7 @@ export type MapCanvasProps = {
    * frames within what's left, as if the map ended at them.
    */
   padding?: MapPadding;
-  /** Pans and zooms by gesture (default true); a still map just shows its trip. */
+  /** Pans, zooms and turns by gesture (default true); a still map just shows its trip. */
   interactive?: boolean;
   minZoom?: number;
   /** The camera's center stays within these bounds. */
@@ -80,6 +83,10 @@ export type MapCanvasProps = {
   onCameraIdle?: (camera: MapCameraChange) => void;
   /** The base map has loaded and the camera can be moved. */
   onReady?: () => void;
+  /** What frames the map is still on its way: it stays covered a little longer (mapReveal.tsx). */
+  settling?: boolean;
+  /** The map is in place and no longer covered. Until then, every camera move is made at once. */
+  onShown?: () => void;
   testID?: string;
   children?: ReactNode;
 };

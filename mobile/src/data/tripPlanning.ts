@@ -14,7 +14,7 @@ import {
   type TripEndpointReference,
   type TripSelectionIdentity,
 } from './enrouteNavigation';
-import { departureChoiceKey, retimeItinerary } from './tripDepartures';
+import { departureChoiceKey, rideLines, retimeItinerary } from './tripDepartures';
 import { parseTripRunRef } from './tripRunRef';
 import { recordRequest } from '../debug/requestLog';
 import type { ResolveRideGuideRunRequest, TripRunRef } from './tripLiveTypes';
@@ -49,6 +49,8 @@ export type TransitStep = {
   minimumTransferSeconds?: number;
   /** The same line's scheduled departures between the same two stops, this one included (tripDepartures.ts). */
   departures?: TripDeparture[];
+  /** Other lines that go the same way between the same two places, each as the ride it would be (backend similarRides.ts). */
+  alternatives?: AlternativeRide[];
   /** The leg's GTFS line, direction and boarding stop (backend tripPlanner.ts), for its live vehicles. */
   liveRoute?: { agencyId: string; routeId: string; boardStopId: string; alightStopId?: string; directionId?: number };
   /** The boarding and alighting stations' ways in and out (backend stationEntrances.ts); absent where the agency publishes none, and for buses. */
@@ -65,12 +67,17 @@ export type TransitStep = {
   alerts?: readonly ServiceAlert[];
 };
 /** 'tracked': live times, `delaySeconds` against the plan (late when positive). */
+/** `boardWalkSeconds`: the walk to its stop, when a bus leaves from one near the other line's. */
+export type AlternativeRide = TransitStep & { boardWalkSeconds?: number };
 export type LegLive = { status: 'tracked' | 'cancelled' | 'skips-stop'; departs?: string; arrives?: string; delaySeconds?: number;
   departureDelaySeconds?: number; arrivalDelaySeconds?: number; delayAt?: 'departure' | 'arrival' };
 /** `spareSeconds`: time left after the walk between the legs; negative when already missed. */
 export type LegConnection = { status: 'tight' | 'missed'; spareSeconds: number };
 /** `stopTimes` follow the leg's `stops` when that trip calls at the same stops in between. */
-export type TripDeparture = { departs: string; arrives: string; stopTimes?: string[]; runRef?: TripRunRef; runSeed?: ResolveRideGuideRunRequest };
+export type TripDeparture = { departs: string; arrives: string; stopTimes?: string[];
+  /** The stops in between, when other departures of the leg make different ones (Route View's GO). */
+  stops?: TransitStep['stops'];
+  runRef?: TripRunRef; runSeed?: ResolveRideGuideRunRequest };
 export type TripStep = WalkStep | TransitStep;
 /**
  * `reduced`: the 65+/disability/Medicare fare, when the published rules price every step.
@@ -480,12 +487,15 @@ function exactResumeCandidate(itineraries: readonly Itinerary[], selection: Trip
     if (itinerary.id !== selection.itineraryId && !selection.native) continue;
     if (selection.native) {
       const refs = itinerary.steps.filter((step): step is TransitStep => step.kind === 'transit').map((step) => parseTripRunRef(step.runRef));
-      if (refs.length !== selection.native.runRefs.length || refs.some((ref, index) => {
+      const steps = transitSteps(itinerary);
+      if (refs.length !== selection.native.runRefs.length || refs.some((_ref, index) => !rideLines(steps[index]!).some((line) => {
+        // The line planned, or one that goes the same way and may have been taken instead.
+        const ref = parseTripRunRef(line.runRef);
         const selected = selection.native!.runRefs[index]!;
-        return !ref || ref.agencyId !== selected.agencyId || ref.routeId !== selected.routeId
+        return ref && !(ref.agencyId !== selected.agencyId || ref.routeId !== selected.routeId
           || ref.boardStopId !== selected.boardStopId || ref.alightStopId !== selected.alightStopId
-          || ref.boardOccurrence !== selected.boardOccurrence || ref.alightOccurrence !== selected.alightOccurrence;
-      })) continue;
+          || ref.boardOccurrence !== selected.boardOccurrence || ref.alightOccurrence !== selected.alightOccurrence);
+      }))) continue;
     }
     matchingIds += 1;
     if (sameTripSelection(createTripSelectionIdentity(itinerary), selection)) return answer(itinerary);
@@ -501,8 +511,8 @@ function exactResumeCandidate(itineraries: readonly Itinerary[], selection: Trip
         return sameTripSelection(createTripSelectionIdentity(variant), selection) ? variant : null;
       }
       const leg = legs[legIndex]!;
-      const departures = [...new Set([leg.runRef ? departureChoiceKey({ departs: leg.from.time, arrives: leg.to.time, runRef: leg.runRef }) : leg.from.time,
-        ...(leg.departures ?? []).map(departureChoiceKey)])];
+      const departures = [...new Set(rideLines(leg).flatMap((line) => [line.runRef ? departureChoiceKey({ departs: line.from.time, arrives: line.to.time, runRef: line.runRef }) : line.from.time,
+        ...(line.departures ?? []).map(departureChoiceKey)]))];
       for (const departs of departures) {
         const found = visit(legIndex + 1, new Map(choices).set(legIndex, departs));
         if (found) return found;
@@ -662,13 +672,13 @@ export function filterItinerariesByMode(itineraries: readonly Itinerary[], modes
 
 /**
  * One trip per route: a plan often has the same lines at several departure times (the next
- * train as well). Keeps each line sequence's first trip in the given order; the later departures
+ * train as well). Lines offered as one ride (the R or W) count as the same. Keeps each line sequence's first trip in the given order; the later departures
  * stay a tap away in that trip's departure picker.
  */
 export function distinctRouteItineraries(itineraries: readonly Itinerary[]): Itinerary[] {
   const seen = new Set<string>();
   return itineraries.filter((itinerary) => {
-    const key = transitSteps(itinerary).map((step) => `${step.agency.name}|${step.line.shortName || step.line.name}`).join('>') || 'walk';
+    const key = transitSteps(itinerary).map((step) => rideLines(step).map((line) => `${line.agency.name}|${line.line.shortName || line.line.name}`).sort().join('/')).join('>') || 'walk';
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
