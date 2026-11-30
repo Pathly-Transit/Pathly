@@ -2,6 +2,7 @@ import type { NavigationCursor } from './enrouteNavigation';
 import type { Itinerary, TransitStep } from './tripPlanning';
 import type { TripLegObservation, TripLiveResponse } from './tripLiveTypes';
 import { sameTripRunRef, tripRunRefKey } from './tripRunRef';
+import { lineInWords } from './subwayExpress';
 
 /** Smaller timing changes stay in the itinerary without an interruption. */
 export const MAJOR_TRIP_DELAY_SECONDS = 15 * 60;
@@ -34,7 +35,7 @@ export function tripDisruptionFor(itinerary: Itinerary, response: TripLiveRespon
     const onBoard = cursor.phase === 'riding' && stepIndex === cursor.stepIndex;
     const vehicle = step.mode === 'bus' ? 'bus' : step.mode === 'ferry' ? 'ferry' : 'train';
     const base = { key: `${tripRunRefKey(observation.runRef)}:${observation.status}`, stepIndex, arrivalTime };
-    const name = step.line.shortName ?? step.line.name;
+    const name = lineInWords(step.line.shortName ?? step.line.name);
     if (observation.status === 'cancelled') {
       found.push({ ...base, kind: 'cancelled', title: onBoard ? `Service interrupted on your ${vehicle}` : 'Your service was cancelled',
         body: onBoard ? `Service on ${name} is interrupted. Follow staff instructions; Pathly is checking your onward route.`

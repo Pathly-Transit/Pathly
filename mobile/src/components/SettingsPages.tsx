@@ -1,6 +1,6 @@
 import * as Location from 'expo-location';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { useAuth } from '../auth/AuthContext';
 import { hasAppleSignIn, reauthenticateWithAppleForDeletion } from '../auth/appleAuth';
@@ -23,12 +23,13 @@ import { describeRouteAlerts, removeSavedRoute, ROUTE_ALERT_OPTIONS, saveRoute, 
 import type { FareType } from '../data/tripPlanning';
 import { clearSearchHistory } from '../data/userData';
 import { ALL_TRANSIT_MODES, useUserPreferences, WALK_LIMIT_OPTIONS, WALK_ONLY_OPTIONS } from '../data/userPreferences';
+import { lineInWords } from '../data/subwayExpress';
 import { registerForRouteAlerts } from '../lib/notifications';
 import { AccountWriteCancelled, useAccountWrites } from '../hooks/useAccountWrites';
 import { useAppSettings, useTheme, useThemedStyles, type TextSize } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
 import { fontFamilies, typography } from '../theme/typography';
-import { SheetPanel } from './SheetPanel';
+import { SheetModal, SheetPanel } from './SheetPanel';
 import { ConfirmDialog } from './ConfirmDialog';
 import { RouteAlertsPrompt, type RouteAlertsRequest } from './RouteAlertsPrompt';
 import { Card, ChoiceRow, createStyles as createProfileStyles, SettingRow, ToggleRow } from './SettingsKit';
@@ -272,7 +273,7 @@ export function NotificationSettings({ onFeedback }: PageProps) {
       if (!isCurrentAccount() || lineVersions.current.get(route.id) !== version) return;
       const readiness = setting === 'off' ? Promise.resolve(true) : registerForRouteAlerts(uid).catch(() => false);
       void readiness.then((ready) => {
-        if (isCurrentAccount() && lineVersions.current.get(route.id) === version) onFeedback(`${route.shortName || route.routeName} alerts: ${describeRouteAlerts(setting, hours)}${ready ? '' : '. Preference saved; push notifications are not ready on this device. Check notification permissions.'}`);
+        if (isCurrentAccount() && lineVersions.current.get(route.id) === version) onFeedback(`${lineInWords(route.shortName || route.routeName)} alerts: ${describeRouteAlerts(setting, hours)}${ready ? '' : '. Preference saved; push notifications are not ready on this device. Check notification permissions.'}`);
       });
     } catch (error) {
       if (isCurrentAccount() && lineVersions.current.get(route.id) === version && !(error instanceof AccountWriteCancelled)) onFeedback('Alert preference could not be saved. Check your connection and try again.');
@@ -295,7 +296,7 @@ export function NotificationSettings({ onFeedback }: PageProps) {
     try {
       await writeAccount(`line:${saved.id}`, (owner) => saveRoute(owner, saved));
       const ready = isCurrentAccount() && await registerForRouteAlerts(uid).catch(() => false);
-      if (isCurrentAccount()) onFeedback(`${badgeLabel({ agency: line.agencyDisplayName, shortName: line.shortName })} added to Favorite Lines, alerts: All times${ready ? '' : '. Push notifications are not ready on this device. Check notification permissions.'}`);
+      if (isCurrentAccount()) onFeedback(`${lineInWords(badgeLabel({ agency: line.agencyDisplayName, shortName: line.shortName }))} added to Favorite Lines, alerts: All times${ready ? '' : '. Push notifications are not ready on this device. Check notification permissions.'}`);
     } catch (error) {
       if (isCurrentAccount() && !(error instanceof AccountWriteCancelled)) onFeedback('Favorite line could not be saved. Check your connection and try again.');
       throw error;
@@ -313,8 +314,8 @@ export function NotificationSettings({ onFeedback }: PageProps) {
     if (!uid) return;
     lineVersions.current.set(route.id, (lineVersions.current.get(route.id) ?? 0) + 1);
     void writeAccount(`line:${route.id}`, (owner) => removeSavedRoute(owner, route.id)).then(
-      () => { if (isCurrentAccount()) onFeedback(`${lineName(route)} removed from Favorite Lines`); },
-      (error) => { if (isCurrentAccount() && !(error instanceof AccountWriteCancelled)) onFeedback(`${lineName(route)} could not be removed. Check your connection and try again.`); },
+      () => { if (isCurrentAccount()) onFeedback(`${lineInWords(lineName(route))} removed from Favorite Lines`); },
+      (error) => { if (isCurrentAccount() && !(error instanceof AccountWriteCancelled)) onFeedback(`${lineInWords(lineName(route))} could not be removed. Check your connection and try again.`); },
     );
   };
   return (
@@ -364,7 +365,7 @@ export function NotificationSettings({ onFeedback }: PageProps) {
           setRemoving(null);
         }}
         testID="notifications-remove-line-confirm"
-        title={removing ? `Remove ${lineName(removing)} from Favorite Lines?` : ''}
+        title={removing ? `Remove ${lineInWords(lineName(removing))} from Favorite Lines?` : ''}
         visible={removing != null}
       />
       <Text style={profile.note} testID="notifications-not-sent">{"Line alerts arrive as push notifications in the Android and iOS app; the web app doesn't receive them."}</Text>
@@ -403,11 +404,11 @@ function FavoriteLineRow({ onRemove, onSelect, route }: { onRemove: () => void; 
       <View style={page.favoriteHeader}>
         <RouteBadge agency={route.agencyName} color={route.color} mode={transitModeForAgency(route.agencyName)} shortName={label} size="small" />
         <View style={page.lineCopy}>
-          <Text numberOfLines={1} style={page.lineTitle}>{route.routeName || label}</Text>
+          <Text numberOfLines={1} style={page.lineTitle}>{route.routeName || lineInWords(label)}</Text>
           <Text numberOfLines={1} style={page.lineSubtitle}>{route.favorite ? route.agencyName : `${route.agencyName}, alerts only (not starred)`}</Text>
         </View>
         <PressableScale
-          accessibilityLabel={`Remove ${label} from Favorite Lines`}
+          accessibilityLabel={`Remove ${lineInWords(label)} from Favorite Lines`}
           accessibilityRole="button"
           hitSlop={6}
           onPress={onRemove}
@@ -422,7 +423,7 @@ function FavoriteLineRow({ onRemove, onSelect, route }: { onRemove: () => void; 
       <View style={profile.choices}>
         {ROUTE_ALERT_OPTIONS.map(({ label: option }) => (
           <Pressable
-            accessibilityLabel={`${label} alerts: ${option}`}
+            accessibilityLabel={`${lineInWords(label)} alerts: ${option}`}
             accessibilityRole="button"
             accessibilityState={{ selected: selected === option }}
             key={option}
@@ -475,9 +476,7 @@ function AddSavedLine({ onAdd, savedIds }: { onAdd: (line: IndexedLine) => Promi
         <View style={page.addLineIcon}><Icon color={colors.onPrimary} name="add" size={18} /></View>
         <Text style={page.addLineText}>Add a favorite line</Text>
       </PressableScale>
-      <Modal animationType="fade" onRequestClose={close} statusBarTranslucent={true} transparent={true} visible={open}>
-        <View style={page.sheetViewport}>
-          <Pressable accessibilityLabel="Close" onPress={close} style={page.sheetBackdrop} testID="notifications-add-line-backdrop" />
+      <SheetModal backdropTestID="notifications-add-line-backdrop" onClose={close} visible={open}>
           <SheetPanel style={page.sheet} testID="notifications-add-line-panel">
             <Text style={page.sheetTitle}>Add a favorite line</Text>
             <Text style={page.lineSubtitle}>{"It's starred like a line saved in Route View, and its service alerts start at all times; change that under Favorite Lines."}</Text>
@@ -503,7 +502,7 @@ function AddSavedLine({ onAdd, savedIds }: { onAdd: (line: IndexedLine) => Promi
                 const label = badgeLabel({ agency: line.agencyDisplayName, shortName: line.shortName });
                 return (
                   <PressableScale
-                    accessibilityLabel={`Add ${line.agencyDisplayName} ${label}, ${line.routeName}`}
+                    accessibilityLabel={`Add ${line.agencyDisplayName} ${lineInWords(label)}, ${line.routeName}`}
                     accessibilityRole="button"
                     disabled={adding != null}
                     key={id}
@@ -513,7 +512,7 @@ function AddSavedLine({ onAdd, savedIds }: { onAdd: (line: IndexedLine) => Promi
                   >
                     <RouteBadge agency={line.agencyDisplayName} color={line.color} mode={transitModeForAgency(line.agencyDisplayName)} shortName={label} size="small" />
                     <View style={page.lineCopy}>
-                      <Text numberOfLines={1} style={page.lineTitle}>{line.routeName || label}</Text>
+                      <Text numberOfLines={1} style={page.lineTitle}>{line.routeName || lineInWords(label)}</Text>
                       <Text numberOfLines={1} style={page.lineSubtitle}>{line.agencyDisplayName}</Text>
                     </View>
                     {adding === id ? <ActivityIndicator color={colors.primary} size="small" /> : <Icon color={colors.primary} name="add" size={22} />}
@@ -525,8 +524,7 @@ function AddSavedLine({ onAdd, savedIds }: { onAdd: (line: IndexedLine) => Promi
               <Text style={page.primaryButtonText}>Done</Text>
             </PressableScale>
           </SheetPanel>
-        </View>
-      </Modal>
+      </SheetModal>
     </>
   );
 }
@@ -572,7 +570,7 @@ export function AccessibilitySettings({ onFeedback }: PageProps) {
         <ToggleRow label="High contrast" onChange={(value) => { setHighContrast(value); onFeedback(value ? 'High contrast on' : 'High contrast off'); }} testID="toggle-high-contrast" value={highContrast} />
         <ToggleRow label="Step-free routes" onChange={(value) => { updatePreferences({ stepFree: value }); onFeedback('Step-free preference saved'); }} testID="toggle-step-free" value={preferences.stepFree} />
       </Card>
-      <Text style={profile.note} testID="step-free-note">Station access comes from the MTA and can change when an elevator is out. Every bus and ferry is step-free. Google&apos;s transit planner doesn&apos;t report step-free access, so trips are checked against the MTA&apos;s and each agency&apos;s station lists: one using a station without access is marked and listed last.</Text>
+      <Text style={profile.note} testID="step-free-note">Station access comes from the MTA and can change when an elevator is out. Every bus and ferry is step-free. Google&apos;s transit planner doesn&apos;t report step-free access, so trips are checked against the MTA&apos;s and each agency&apos;s station lists: one using a station without access is marked with a red slashed wheelchair and listed last.</Text>
     </>
   );
 }
@@ -975,8 +973,7 @@ export function LegalSettings({ onFeedback }: PageProps) {
 
 const createStyles = (colors: Palette) => StyleSheet.create({
   sheetViewport: { flex: 1, justifyContent: 'flex-end' },
-  sheetBackdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.scrim },
-  sheet: { width: '100%', maxWidth: 540, maxHeight: '80%', alignSelf: 'center', gap: 6, paddingHorizontal: 18, paddingTop: 18, paddingBottom: 30, borderTopLeftRadius: radii.sheet, borderTopRightRadius: radii.sheet, backgroundColor: colors.surface },
+  sheet: { width: '100%', maxWidth: 540, maxHeight: '80%', alignSelf: 'center', gap: 6, paddingHorizontal: 18, paddingTop: 18, paddingBottom: 30, backgroundColor: colors.surface },
   sheetTitle: { color: colors.ink, ...typography.sectionHeading, fontSize: 18 },
   sheetInput: { marginTop: 8 },
   sheetResults: { flexGrow: 0, minHeight: 60 },

@@ -240,7 +240,7 @@ describe('Settings', () => {
       const screen = renderSettings();
       await openPage(screen, 'accessibility');
       fireEvent(screen.getByTestId('toggle-step-free'), 'valueChange', true);
-      expect(screen.getByTestId('step-free-note')).toHaveTextContent(/marked and listed last/);
+      expect(screen.getByTestId('step-free-note')).toHaveTextContent(/marked with a red slashed wheelchair and listed last/);
       await waitFor(async () => expect(JSON.parse((await AsyncStorage.getItem(preferencesKey(UID)))!).stepFree).toBe(true));
     });
   });

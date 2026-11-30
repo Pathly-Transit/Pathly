@@ -122,7 +122,6 @@ function transit(value: unknown): TransitStep | null {
     from, to, stopCount: value.stopCount as number, durationSeconds: value.durationSeconds, path: geometry,
     ...(stops === undefined ? {} : { stops }),
     ...(liveRoute ? { liveRoute } : {}),
-    ...(value.service === 'express' || value.service === 'local' ? { service: value.service } : {}),
     ...(boardEntrances ? { boardEntrances } : {}),
     ...(alightEntrances ? { alightEntrances } : {}),
   };

@@ -180,3 +180,38 @@ describe('student and low-income fares', () => {
     assert.match(estimate([ride(SUFFOLK)], at, 'fairFares').lines[0].note, /No discount/);
   });
 });
+
+const named = (step, from, to) => ({ ...step, from: { ...step.from, name: from }, to: { ...step.to, name: to } });
+
+test('PATH is its own fare, once however many of its trains are taken', () => {
+  const path = (at) => leg('Port Authority Trans-Hudson Corporation', { at, mode: 'subway', shortName: 'PATH' });
+  assert.equal(estimate([path(OFF_PEAK)]).cents, 325);
+  assert.equal(estimate([path(OFF_PEAK), path(later(OFF_PEAK, 20))]).cents, 325);
+  assert.equal(estimate([path('2027-02-01T15:00:00Z')]).cents, 350);
+  assert.equal(estimate([path(OFF_PEAK), leg('MTA New York City Transit', { at: later(OFF_PEAK, 30), mode: 'subway', shortName: 'E' })]).cents, 625);
+});
+
+test('Metro-North costs its zone chart: peak, off-peak, and between stations on one line', () => {
+  const { metroNorthFare } = require('../lib/metroNorthFares');
+  const ride = (from, to, at, reduced = false) => metroNorthFare({ from, to, departs: at, arrives: later(at, 40), reduced });
+  assert.equal(ride('White Plains', 'Grand Central', PEAK).kind, 'peak');
+  assert.equal(ride('White Plains', 'Grand Central', OFF_PEAK).kind, 'off-peak');
+  assert.ok(ride('White Plains', 'Grand Central', OFF_PEAK).cents < ride('White Plains', 'Grand Central', PEAK).cents);
+  assert.ok(ride('White Plains', 'Grand Central', PEAK, true).cents <= ride('White Plains', 'Grand Central', PEAK).cents / 2);
+  assert.equal(ride('White Plains', 'Scarsdale', PEAK).kind, 'intermediate');
+  // Changing lines in the city has no published fare.
+  assert.equal(ride('Scarsdale', 'Yonkers', PEAK), undefined);
+  const steps = [named(leg('Metro-North Railroad', { at: OFF_PEAK, mode: 'rail' }), 'White Plains', 'Grand Central')];
+  assert.equal(estimate(steps).cents, ride('White Plains', 'Grand Central', OFF_PEAK).cents);
+});
+
+test('every Metro-North station has a fare zone, and its tables cover every pair of zones', () => {
+  const { hasMetroNorthZone, metroNorthTablesForTests } = require('../lib/metroNorthFares');
+  const stops = [...loadAgencyStaticData('metronorth').stopsById.values()].filter(({ name }) => !['Highbridge Yard', 'Springdale MW Facility'].includes(name.trim()));
+  assert.deepEqual(stops.filter(({ name }) => !hasMetroNorthZone(name)).map(({ name }) => name), []);
+  // The charts read the same both ways.
+  for (const table of metroNorthTablesForTests) table.forEach((row, a) => {
+    assert.equal(row.length, table.length);
+    row.forEach((cents, b) => assert.equal(cents, table[b][a], `row ${a}, column ${b}`));
+  });
+});

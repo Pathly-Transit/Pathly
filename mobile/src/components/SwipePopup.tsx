@@ -5,6 +5,7 @@ import { useAppSettings, useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
 import { useNativeDriver } from '../theme/motion';
 import { radii } from '../theme/shape';
+import { useSheetsClosed } from './SheetPanel';
 
 /** How far a drag must go (in any direction) to throw the popup away, or how fast. */
 const SWIPE_DISTANCE = 70;
@@ -66,8 +67,9 @@ export function SwipePopup({ children, onDismiss, testID, visible = true }: Swip
   const distance = Animated.add(Animated.multiply(offset.x, offset.x), Animated.multiply(offset.y, offset.y));
   const fade = distance.interpolate({ inputRange: [0, 240 * 240], outputRange: [1, 0.2], extrapolate: 'clamp' });
 
+  const shown = useSheetsClosed(visible);
   return (
-    <Modal animationType="fade" onRequestClose={onDismiss} statusBarTranslucent={true} transparent={true} visible={visible}>
+    <Modal animationType="fade" onRequestClose={onDismiss} statusBarTranslucent={true} transparent={true} visible={shown}>
       <View style={styles.center}>
         <Pressable accessibilityLabel="Close" accessibilityRole="button" onPress={onDismiss} style={styles.overlay} testID={`${testID}-overlay`} />
         <Animated.View

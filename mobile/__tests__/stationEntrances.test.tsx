@@ -26,26 +26,26 @@ const south = stair(40.7491, -73.99, 'S', 'exit');
 const elevator: StationEntrance = { lat: 40.7506, lon: -73.9892, kind: 'elevator', access: 'both', corner: 'NE' };
 
 describe('naming an entrance', () => {
-  it('says what it is, which side of the station, and whether it only goes one way', () => {
-    expect(entranceLabel(elevator)).toBe('Elevator, NE corner');
-    expect(entranceLabel(south)).toBe('Stair, south side (exit only)');
-    expect(entranceLabel({ lat: 0, lon: 0, kind: 'entrance', access: 'entry' })).toBe('Entrance (entrance only)');
+  it('says which side of the station it is on and whether it only goes one way, not what it is', () => {
+    expect(entranceLabel(elevator)).toBe('NE corner');
+    expect(entranceLabel(south)).toBe('S side (exit only)');
+    expect(entranceLabel({ lat: 0, lon: 0, kind: 'entrance', access: 'entry' })).toBe('Station entrance (entrance only)');
     expect(entranceCount([north])).toBe('1 entrance');
     expect(entranceCount([north, south, elevator])).toBe('3 entrances');
   });
 
   it('lists alike entrances together', () => {
     const northStair = stair(40.751, -73.99, 'N');
-    expect(entranceRows([north, northStair, south, elevator])).toEqual(['2 stairs, north side', 'Stair, south side (exit only)', 'Elevator, NE corner']);
+    expect(entranceRows([north, northStair, south, elevator])).toEqual(['N side (2 entrances)', 'S side (exit only)', 'NE corner']);
     const southExit = stair(40.749, -73.99, 'S', 'exit');
-    expect(entranceRows([south, southExit])).toEqual(['2 stairs, south side (exit only)']);
+    expect(entranceRows([south, southExit])).toEqual(['S side (exit only) (2 entrances)']);
   });
 
   it('tells the rider where to go in or out', () => {
-    expect(entranceInstruction(elevator, 'enter')).toBe('Enter by the elevator at the NE corner');
-    expect(entranceInstruction(south, 'exit')).toBe('Exit by the stair on the south side');
+    expect(entranceInstruction(elevator, 'enter')).toBe('Enter at the NE corner');
+    expect(entranceInstruction(south, 'exit')).toBe('Exit on the S side');
     // PATH's entrances say nothing but where they are.
-    expect(entranceInstruction({ lat: 0, lon: 0, kind: 'entrance', access: 'both', corner: 'W' }, 'exit')).toBe('Exit on the west side');
+    expect(entranceInstruction({ lat: 0, lon: 0, kind: 'entrance', access: 'both', corner: 'W' }, 'exit')).toBe('Exit on the W side');
     expect(entranceInstruction({ lat: 0, lon: 0, kind: 'entrance', access: 'both' }, 'enter')).toBe('Enter at the station entrance');
   });
 
@@ -114,8 +114,8 @@ describe('a trip leg\'s way in and out', () => {
   it('shows in Trip Details under the boarding and alighting stops', () => {
     const itinerary: Itinerary = { id: 'e-train', departureTime: time(0), arrivalTime: time(30), durationSeconds: 1800, transfers: 0, steps };
     const model = toTripDetailModel(itinerary, 'Home', 'Office', false, '#2457C5');
-    expect(model.legs[0]?.enter).toEqual({ text: 'Elevator, NE corner', point: { lat: elevator.lat, lng: elevator.lon }, minutes: expect.any(Number) });
-    expect(model.legs[0]?.exit?.text).toBe('Stair, north side');
+    expect(model.legs[0]?.enter).toEqual({ text: 'NE corner', point: { lat: elevator.lat, lng: elevator.lon }, minutes: expect.any(Number) });
+    expect(model.legs[0]?.exit?.text).toBe('N side');
 
     const onFocusStop = jest.fn();
     const screen = render(
@@ -123,13 +123,13 @@ describe('a trip leg\'s way in and out', () => {
         <SharedTripDetailView actionLabel="Start" backLabel="Back" isFavorite={false} map={<></>} model={model} onAction={jest.fn()} onBack={jest.fn()} onFocusStop={onFocusStop} onToggleFavorite={jest.fn()} rootTestID="search-trip" testPrefix="search-trip" />
       </AppSettingsProvider>,
     );
-    expect(within(screen.getByTestId('search-trip-enter-0')).getByText('Elevator, NE corner')).toBeTruthy();
+    expect(within(screen.getByTestId('search-trip-enter-0')).getByText('NE corner')).toBeTruthy();
     fireEvent.press(screen.getByTestId('search-trip-exit-0'));
     expect(onFocusStop).toHaveBeenCalledWith(expect.objectContaining({ point: { lat: alightNorth.lat, lng: alightNorth.lon } }));
   });
 
   it('says which platform a train boards at and which track it arrives on, once known', () => {
-    const train = ride(board, alight, 10, { mode: 'rail', service: 'express', boardTrack: 'A', alightTrack: '19' });
+    const train = ride(board, alight, 10, { mode: 'rail', boardTrack: 'A', alightTrack: '19' });
     const itinerary: Itinerary = { id: 'train', departureTime: time(0), arrivalTime: time(30), durationSeconds: 1800, transfers: 0, steps: [steps[0]!, train] };
     const model = toTripDetailModel(itinerary, 'Home', 'Office', false, '#2457C5');
     expect(model.legs[0]?.enter).toEqual({ title: 'Best Entrance', text: 'Platform A', point: board });
@@ -140,8 +140,8 @@ describe('a trip leg\'s way in and out', () => {
       </AppSettingsProvider>,
     );
     expect(within(screen.getByTestId('search-trip-exit-0')).getByText('Arrival Track')).toBeTruthy();
-    // Express or local is a pill by the line, not part of the stop count; the ride under way is outlined.
-    expect(within(screen.getByTestId('search-trip-service-0')).getByText('Express')).toBeTruthy();
+    // The line's sign and direction say whether it's the express; the ride under way is outlined.
+    expect(screen.queryByTestId('search-trip-service-0')).toBeNull();
     expect(screen.getByText('3 stops')).toBeTruthy();
     expect(screen.getAllByTestId('current-card-border')).toHaveLength(1);
   });
@@ -149,7 +149,7 @@ describe('a trip leg\'s way in and out', () => {
   it('marks the stations\' served entrances on the trip map', () => {
     const itinerary: Itinerary = { id: 'e-train', departureTime: time(0), arrivalTime: time(30), durationSeconds: 1800, transfers: 0, steps };
     const marked = tripMapPoints(itinerary).stops.filter((stop) => stop.kind === 'entrance');
-    expect(marked.map((stop) => stop.label)).toEqual(['Stair, north side', 'Stair, south side (exit only)', 'Elevator, NE corner', 'Stair, north side', 'Stair, south side']);
+    expect(marked.map((stop) => stop.label)).toEqual(['N side', 'S side (exit only)', 'NE corner', 'N side', 'S side']);
   });
 });
 
@@ -175,18 +175,18 @@ describe('Route View stop list', () => {
 });
 
 describe('an entrance whose street is known', () => {
-  const at = { lat: 40.75, lon: -73.99, access: 'both' as const, corner: 'NE' as const, street: 'Broadway & W 34 St' };
+  const at = { lat: 40.75, lon: -73.99, access: 'both' as const, corner: 'NE' as const, street: 'Broadway & W 34th St, NE corner' };
 
-  it('is named by it, saying what it is only when that matters', () => {
-    expect(entranceLabel({ ...at, kind: 'stair' })).toBe('Broadway & W 34 St');
-    expect(entranceLabel({ ...at, kind: 'street', access: 'exit' })).toBe('Broadway & W 34 St (exit only)');
-    expect(entranceLabel({ ...at, kind: 'elevator' })).toBe('Elevator, Broadway & W 34 St');
-    expect(entranceInstruction({ ...at, kind: 'stair' }, 'enter')).toBe('Enter at Broadway & W 34 St');
-    expect(entranceInstruction({ ...at, kind: 'escalator' }, 'exit')).toBe('Exit by the escalator at Broadway & W 34 St');
-    expect(entranceRows([{ ...at, kind: 'stair' }, { ...at, kind: 'street' }, { ...at, kind: 'elevator' }])).toEqual(['Broadway & W 34 St (2 entrances)', 'Elevator, Broadway & W 34 St']);
+  it('is named by it, whatever it is', () => {
+    expect(entranceLabel({ ...at, kind: 'stair' })).toBe('Broadway & W 34th St, NE corner');
+    expect(entranceLabel({ ...at, kind: 'street', access: 'exit' })).toBe('Broadway & W 34th St, NE corner (exit only)');
+    expect(entranceLabel({ ...at, kind: 'elevator' })).toBe('Broadway & W 34th St, NE corner');
+    expect(entranceInstruction({ ...at, kind: 'stair' }, 'enter')).toBe('Enter at Broadway & W 34th St, NE corner');
+    expect(entranceInstruction({ ...at, kind: 'escalator' }, 'exit')).toBe('Exit at Broadway & W 34th St, NE corner');
+    expect(entranceRows([{ ...at, kind: 'stair' }, { ...at, kind: 'street' }, { ...at, kind: 'elevator' }])).toEqual(['Broadway & W 34th St, NE corner (3 entrances)']);
   });
 
   it('keeps its street from a payload', () => {
-    expect(parseEntrances([{ ...at, kind: 'stair' }, { ...at, kind: 'stair', street: 7 }])!.map(({ street }) => street)).toEqual(['Broadway & W 34 St', undefined]);
+    expect(parseEntrances([{ ...at, kind: 'stair' }, { ...at, kind: 'stair', street: 7 }])!.map(({ street }) => street)).toEqual(['Broadway & W 34th St, NE corner', undefined]);
   });
 });

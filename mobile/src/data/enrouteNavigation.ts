@@ -2,6 +2,7 @@ import { isPathAgency, pathHeadsign } from './pathLines';
 import type { Itinerary, LatLng, TransitStep, TripStep } from './tripPlanning';
 import type { TripRunRef } from './tripLiveTypes';
 import { parseTripRunRef, tripRunRefKey } from './tripRunRef';
+import { lineInWords } from './subwayExpress';
 
 export type NavigationPhase = 'walking' | 'waiting-to-board' | 'riding' | 'transferring' | 'arrived';
 export type NavigationCheckpointKind = 'start' | 'walk' | 'board' | 'transit-stop' | 'alight' | 'destination';
@@ -826,7 +827,7 @@ function segmentForCursor(plan: NormalizedNavigationPlan, cursor: NavigationCurs
 }
 
 function lineLabel(line: NavigationLine | undefined): string {
-  return line?.shortName ?? line?.name ?? 'transit';
+  return lineInWords(line?.shortName ?? line?.name ?? 'transit');
 }
 
 export function guidanceForNavigation(plan: NormalizedNavigationPlan, cursor: NavigationCursor): NavigationGuidance {

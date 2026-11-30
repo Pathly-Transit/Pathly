@@ -2,6 +2,7 @@ import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-na
 import { SvgXml } from 'react-native-svg';
 
 import { useRouteColor } from '../data/routeColors';
+import { subwayExpressLine } from '../data/subwayExpress';
 import { useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
 import { fontFamilies } from '../theme/typography';
@@ -71,14 +72,6 @@ export function badgeLabel(route: { agency: string; shortName: string }): string
   return name.split(/\s+/).map((word) => word[0]?.toUpperCase() ?? '').join('').slice(0, MAX_BADGE_LABEL);
 }
 
-/**
- * The MTA's peak-direction express variants (`6X`, `7X`, `FX`): the same line, signed as its
- * letter in a diamond rather than a circle. Returns the line it runs as, or null.
- */
-export function subwayExpressLine(shortName: string): string | null {
-  return /^[0-9A-Z]X$/.test(shortName) ? shortName[0]! : null;
-}
-
 const sizes = {
   small: { height: 28, fontSize: 12, padding: 7, alertDot: 14 },
   medium: { height: 36, fontSize: 14, padding: 9, alertDot: 15 },
@@ -122,6 +115,13 @@ function isLightColor(color: string): boolean {
   return 0.299 * r! + 0.587 * g! + 0.114 * b! > 0.6;
 }
 
+/** The express sign's diamond, behind its letter: a square turned 45°, as wide as the line's circle. */
+export function ExpressDiamond({ color, size }: { color: string; size: number }) {
+  const side = Math.round(size / Math.SQRT2);
+  const inset = (size - side) / 2;
+  return <View style={{ position: 'absolute', top: inset, left: inset, width: side, height: side, borderRadius: 2, backgroundColor: color, transform: [{ rotate: '45deg' }] }} />;
+}
+
 export function RouteBadge({
   agency,
   alert = false,
@@ -160,8 +160,6 @@ export function RouteBadge({
   }
 
   if (expressLine) {
-    // A square turned 45° fills the same box as the line's circle; the letter stays upright.
-    const side = Math.round(metrics.height / Math.SQRT2);
     return (
       <View
         accessibilityLabel={`${expressLine} express ${modeLabels[mode]}${alertLabel}`}
@@ -169,7 +167,7 @@ export function RouteBadge({
         style={[styles.badge, { width: metrics.height, height: metrics.height }, style]}
         testID={testID}
       >
-        <View style={[styles.diamond, { width: side, height: side, backgroundColor: routeColor }]} />
+        <ExpressDiamond color={routeColor} size={metrics.height} />
         <Text style={[styles.text, { fontSize: metrics.fontSize }, labelColor ? { color: labelColor } : null]}>{expressLine}</Text>
         {alertDot}
       </View>
@@ -215,7 +213,6 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     backgroundColor: colors.alertYellow,
   },
   alertMark: { color: colors.onAlertYellow, fontFamily: fontFamilies.extraBold, includeFontPadding: false },
-  diamond: { position: 'absolute', borderRadius: 2, transform: [{ rotate: '45deg' }] },
   text: {
     color: colors.white,
     fontFamily: fontFamilies.extraBold,

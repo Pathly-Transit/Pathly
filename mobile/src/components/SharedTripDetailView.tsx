@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Animated, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Animated, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { addressAfterHeading } from '../data/placesSearch';
 import { useRouteColor } from '../data/routeColors';
@@ -15,9 +15,11 @@ import { ThemedStatusBar, useTheme, useThemedStyles } from '../theme/AppSettings
 import { useLayoutEase } from '../theme/motion';
 import type { Palette } from '../theme/colors';
 import { fontFamilies, typography } from '../theme/typography';
-import { SheetPanel } from './SheetPanel';
+import { SheetModal, SheetPanel } from './SheetPanel';
+import { StepFreeBadge } from './StepFreeBadge';
 import { FareSheet } from './FareSheet';
 import type { FareType, TripFare } from '../data/tripPlanning';
+import { lineInWords } from '../data/subwayExpress';
 import { ConfirmDialog } from './ConfirmDialog';
 import { DetailMapPage } from './DetailMapPage';
 import { Icon } from './Icon';
@@ -85,7 +87,6 @@ export type TripDetailLeg = {
   mode?: TransitMode;
   /** Stops ridden (planned trips). */
   stopCount?: number;
-  service?: 'express' | 'local';
   /** The stops in between, when known: listed under the stop count, which then expands. */
   stops?: readonly TripDetailStop[];
   /** Badge label color (planned trips). */
@@ -106,6 +107,9 @@ export type TripDetailLeg = {
   shortName: string;
   startName: string;
   startTime: string;
+  /** With Step-free routes on: the boarding or alighting stop isn't (planned trips). */
+  startNotStepFree?: boolean;
+  endNotStepFree?: boolean;
   /** The agency's live feed is tracking this ride, so its times follow the real vehicle. */
   live?: boolean;
   /** The line's service alerts (delays, detours, planned work), shown under the ride. */
@@ -378,10 +382,9 @@ function DestinationLinesSheet({ lines, onClose, stopName }: { lines: TripDetail
   const styles = useThemedStyles(createStyles);
   const tint = useRouteColor();
   return (
-    <Modal animationType="fade" onRequestClose={onClose} transparent={true} visible={lines != null}>
-      <Pressable accessibilityLabel="Close lines" onPress={onClose} style={styles.sheetBackdrop} testID="destination-lines-backdrop" />
+    <SheetModal backdropLabel="Close lines" backdropTestID="destination-lines-backdrop" onClose={onClose} visible={lines != null}>
       {lines ? (
-        <View pointerEvents="box-none" style={styles.linesSheetFrame}><SheetPanel style={styles.linesSheet} testID="destination-lines-sheet">
+        <SheetPanel style={styles.linesSheet} testID="destination-lines-sheet">
           <View style={styles.linesSheetHeader}>
             <Text accessibilityRole="header" numberOfLines={2} style={styles.linesSheetTitle}>{stopName}</Text>
             <PressableScale accessibilityLabel="Close" accessibilityRole="button" hitSlop={8} onPress={onClose} testID="destination-lines-close"><Icon name="close" size={26} /></PressableScale>
@@ -400,9 +403,9 @@ function DestinationLinesSheet({ lines, onClose, stopName }: { lines: TripDetail
               );
             })}
           </ScrollView>
-        </SheetPanel></View>
+        </SheetPanel>
       ) : null}
-    </Modal>
+    </SheetModal>
   );
 }
 
@@ -437,8 +440,6 @@ function shade(color: string, base: string, amount: number): string {
 
 /** The border of the card the rider is on. */
 const CURRENT_BORDER_WIDTH = 4;
-
-const SERVICE_NAMES = { express: 'Express', local: 'Local' } as const;
 
 /** "4 stops"; nothing when unknown. */
 function stopCountLabel({ stopCount }: Pick<TripDetailLeg, 'stopCount'>): string {
@@ -668,7 +669,7 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
               {leg.enter ? <EntranceCard entrance={leg.enter} onFocusStop={onFocusStop} testID={`${testPrefix}-enter-${index}`} use="enter" /> : null}
               <View style={[styles.stepCard, { borderColor: shade(tint(leg.color), colors.surface, 0.3), backgroundColor: shade(tint(leg.color), colors.surface, isDark ? 0.14 : 0.07) }, riding && styles.currentCard]} testID={`${testPrefix}-${tone === 'recent' ? 'leg' : 'step'}-${index}`}>
                 {/* Grouped for screen readers; the departures and stop list below stay separately operable. */}
-                <View accessibilityLabel={`${riding ? 'You are here. ' : ''}${leg.routeName}, ${leg.service ? `${SERVICE_NAMES[leg.service]}, ` : ''}${leg.direction}, ${duration.accessibility}, ${leg.startTime} to ${leg.endTime}`} accessible={true} style={styles.stepHeader}>
+                <View accessibilityLabel={`${riding ? 'You are here. ' : ''}${leg.routeName}, ${leg.direction}, ${duration.accessibility}, ${leg.startTime} to ${leg.endTime}`} accessible={true} style={styles.stepHeader}>
                   <RouteBadge agency={leg.agency} alert={!!leg.alerts?.length} color={tint(leg.color)} mode={leg.mode} shortName={leg.shortName} size="large" textColor={leg.textColor} />
                   <View style={styles.routeCopy}>
                     <Text style={styles.stepAction}>{leg.routeName}</Text>
@@ -685,11 +686,6 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                           </View>
                         );
                       })()}
-                      {leg.service ? (
-                        <View style={[styles.agencyPill, { backgroundColor: tint(leg.color) }]} testID={`${testPrefix}-service-${index}`}>
-                          <Text numberOfLines={1} style={[styles.agencyPillText, { color: leg.textColor ?? '#FFFFFF' }]}>{SERVICE_NAMES[leg.service]}</Text>
-                        </View>
-                      ) : null}
                     </View>
                   </View>
                   <View style={styles.segmentDurationLive}>
@@ -735,13 +731,12 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                       </PressableScale> : null}
                     </View>
                     {/* Every departure, in a popup from the bottom; picking one closes it. */}
-                    <Modal animationType="fade" onRequestClose={() => toggleAllDepartures(index)} transparent={true} visible={allDepartures}>
-                      <Pressable accessibilityLabel="Close departures" onPress={() => toggleAllDepartures(index)} style={styles.sheetBackdrop} testID={`${testPrefix}-departure-backdrop-${index}`} />
-                      <View pointerEvents="box-none" style={styles.linesSheetFrame}><SheetPanel style={styles.linesSheet}>
+                    <SheetModal backdropLabel="Close departures" backdropTestID={`${testPrefix}-departure-backdrop-${index}`} onClose={() => toggleAllDepartures(index)} visible={allDepartures}>
+                      <SheetPanel style={styles.linesSheet}>
                         <View style={styles.linesSheetHeader}>
                           {/* The line's badge, then the title: "51 departures" read like a count. */}
                           <RouteBadge agency={leg.agency} color={tint(leg.color)} mode={leg.mode} shortName={leg.shortName} textColor={leg.textColor} />
-                          <Text accessibilityLabel={`Departures for ${leg.shortName}`} accessibilityRole="header" numberOfLines={2} style={styles.linesSheetTitle}>Departures</Text>
+                          <Text accessibilityLabel={`Departures for ${lineInWords(leg.shortName)}`} accessibilityRole="header" numberOfLines={2} style={styles.linesSheetTitle}>Departures</Text>
                           <PressableScale accessibilityLabel="Close" accessibilityRole="button" hitSlop={8} onPress={() => toggleAllDepartures(index)} testID={`${testPrefix}-departure-close-${index}`}><Icon name="close" size={26} /></PressableScale>
                         </View>
                       <ScrollView style={styles.departureList} testID={`${testPrefix}-departure-list-${index}`}>
@@ -770,15 +765,15 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                           </PressableScale>
                         ))}
                       </ScrollView>
-                      </SheetPanel></View>
-                    </Modal>
+                      </SheetPanel>
+                    </SheetModal>
                   </View>
                 ) : null}
 
                 <View style={styles.segmentTimeline}>
                   <View style={styles.timelineRow}>
                     <Rail color={tint(leg.color)} dot="terminal" from={false} />
-                    <View style={styles.stopRow}><Text style={styles.stopName}>{leg.startName}</Text><View style={styles.stopTimeLive}><Text style={styles.stopTime}>{leg.startTime}</Text>{leg.live ? <LiveSignal color={colors.green} style={styles.stopTimeSignal} /> : null}</View></View>
+                    <View style={styles.stopRow}><View style={styles.stopNameRow}><Text style={styles.stopNameText}>{leg.startName}</Text>{leg.startNotStepFree ? <StepFreeBadge accessible={false} testID={`${testPrefix}-not-step-free-start-${index}`} /> : null}</View><View style={styles.stopTimeLive}><Text style={styles.stopTime}>{leg.startTime}</Text>{leg.live ? <LiveSignal color={colors.green} style={styles.stopTimeSignal} /> : null}</View></View>
                   </View>
                   {stops ? (
                     <>
@@ -845,14 +840,14 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                             <Text numberOfLines={2} style={styles.endStopName} testID={`${testPrefix}-stop-picked`}>{leg.endName}</Text>
                             <Icon color={colors.ink} name="expand" size={16} />
                           </PressableScale>
+                          {leg.endNotStepFree ? <StepFreeBadge accessible={false} testID={`${testPrefix}-not-step-free-end-${index}`} /> : null}
                           <Text style={[styles.stopTime, styles.endStopTime]}>{leg.endTime}</Text>
                         </View>
                       </View>
                       {/* Every stop after boarding, in a popup from the bottom; picking one closes it. */}
-                      <Modal animationType="fade" onRequestClose={() => setPickingEndStop(false)} transparent={true} visible={pickingEndStop}>
-                        <Pressable accessibilityLabel="Close stops" onPress={() => setPickingEndStop(false)} style={styles.sheetBackdrop} testID={`${testPrefix}-stops-backdrop`} />
+                      <SheetModal backdropLabel="Close stops" backdropTestID={`${testPrefix}-stops-backdrop`} onClose={() => setPickingEndStop(false)} visible={pickingEndStop}>
                         {pickingEndStop ? (
-                          <View pointerEvents="box-none" style={styles.linesSheetFrame}><SheetPanel style={styles.linesSheet} testID={`${testPrefix}-stops`}>
+                          <SheetPanel style={styles.linesSheet} testID={`${testPrefix}-stops`}>
                             <View style={styles.linesSheetHeader}>
                               <Text accessibilityRole="header" numberOfLines={2} style={styles.linesSheetTitle}>Where are you getting off?</Text>
                               <PressableScale accessibilityLabel="Close" accessibilityRole="button" hitSlop={8} onPress={() => setPickingEndStop(false)} testID={`${testPrefix}-stops-close`}><Icon name="close" size={26} /></PressableScale>
@@ -881,14 +876,14 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                                 </PressableScale>
                               ))}
                             </ScrollView>
-                          </SheetPanel></View>
+                          </SheetPanel>
                         ) : null}
-                      </Modal>
+                      </SheetModal>
                     </>
                   ) : (
                     <View style={styles.timelineRow}>
                       <Rail color={tint(leg.color)} dot="terminal" to={false} />
-                      <View style={styles.stopRow}><Text style={styles.stopName}>{leg.endName}</Text><Text style={styles.stopTime}>{leg.endTime}</Text></View>
+                      <View style={styles.stopRow}><View style={styles.stopNameRow}><Text style={styles.stopNameText}>{leg.endName}</Text>{leg.endNotStepFree ? <StepFreeBadge accessible={false} testID={`${testPrefix}-not-step-free-end-${index}`} /> : null}</View><Text style={styles.stopTime}>{leg.endTime}</Text></View>
                     </View>
                   )}
                 </View>
@@ -942,8 +937,9 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   timelineRow: { flexDirection: 'row', alignItems: 'stretch' },
   rail: { width: 22, alignItems: 'center', justifyContent: 'center' },
   railLine: { position: 'absolute', left: 9, width: 4 },
-  railTop: { top: 0, bottom: '50%' },
-  railBottom: { top: '50%', bottom: 0 },
+  // Each reaches a point into the next row: Android rounds row edges and would leave a hairline gap.
+  railTop: { top: -1, bottom: '50%' },
+  railBottom: { top: '50%', bottom: -1 },
   walkCard: { flexDirection: 'row', alignItems: 'center', gap: 11, padding: 14, borderWidth: 1, borderColor: colors.border, borderRadius: 20, backgroundColor: colors.surface, shadowColor: colors.shadow, shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.08, shadowRadius: 10, elevation: 2 },
   // The border is drawn over the card, inside it (a card clips what's outside), so it can pulse
   // without moving or dimming what's in it.
@@ -973,9 +969,7 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   legAlertDescription: { color: colors.mutedInk, ...typography.metadata, fontSize: 12, lineHeight: 17 },
   arrivalIcon: { backgroundColor: colors.primary },
   arrivalTime: { alignItems: 'flex-end' },
-  sheetBackdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(0, 0, 0, 0.35)' },
-  linesSheetFrame: { flex: 1, justifyContent: 'flex-end', alignItems: 'center' },
-  linesSheet: { width: '100%', maxWidth: 540, maxHeight: '70%', paddingHorizontal: 18, paddingTop: 18, paddingBottom: 30, overflow: 'hidden', borderTopLeftRadius: radii.sheet, borderTopRightRadius: radii.sheet, backgroundColor: colors.surface },
+  linesSheet: { width: '100%', maxWidth: 540, alignSelf: 'center', maxHeight: '70%', paddingHorizontal: 18, paddingTop: 18, paddingBottom: 30, overflow: 'hidden', backgroundColor: colors.surface },
   linesSheetHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   linesSheetTitle: { flex: 1, color: colors.ink, ...typography.screenHeading, fontSize: 21 },
   linesSheetContent: { gap: 14, paddingTop: 6 },
@@ -1020,5 +1014,5 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   timeCard: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 18, padding: 16, borderWidth: 1, borderColor: colors.border, borderRadius: radii.card, backgroundColor: colors.surface, shadowColor: colors.shadow, shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.08, shadowRadius: 9, elevation: 2 }, timeLabel: { color: colors.primary, ...typography.label, fontSize: 12 }, timeValue: { marginTop: 2, color: colors.ink, fontFamily: fontFamilies.extraBold, fontSize: 20, lineHeight: 25 }, arriveTime: { alignItems: 'flex-end' },
   tripContext: { flexDirection: 'row', alignItems: 'flex-start', gap: 12, marginTop: 16 }, tripContextCopy: { minWidth: 0, flex: 1 }, contextLabel: { color: colors.primary, ...typography.label, fontSize: 9 }, destination: { marginTop: 2, color: colors.ink, ...typography.sectionHeading, fontSize: 19 }, origin: { marginTop: 2, color: colors.mutedInk, ...typography.metadata }, detailNote: { marginTop: 2, color: colors.primary, ...typography.metadata }, status: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 7, borderRadius: radii.control, backgroundColor: colors.greenSoft }, statusDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.success }, statusText: { color: colors.success, fontFamily: fontFamilies.extraBold, fontSize: 10 }, recentStatus: { backgroundColor: colors.blueSoft }, recentStatusDot: { backgroundColor: colors.primary }, recentStatusText: { color: colors.primary }, transferLine: { flexDirection: 'row', alignItems: 'baseline', marginTop: 10 }, transferCount: { color: colors.ink, fontFamily: fontFamilies.extraBold, fontSize: 16 }, transferText: { marginLeft: 4, color: colors.mutedInk, ...typography.metadata },
   alertButton: { minHeight: 48, flexDirection: 'row', alignItems: 'center', marginTop: 12, paddingHorizontal: 14, borderWidth: 1, borderColor: colors.border, borderRadius: radii.pill, backgroundColor: colors.background }, alertIcon: { marginRight: 8 }, alertText: { flex: 1, color: colors.ink, ...typography.bodyStrong }, alertStatus: { color: colors.success, ...typography.metadata }, chevron: { marginLeft: 8, color: colors.mutedInk, fontFamily: fontFamilies.extraBold }, alertBody: { paddingHorizontal: 14, paddingTop: 8, color: colors.mutedInk, ...typography.metadata },
-  steps: { gap: 14, marginTop: 14 }, stepGroup: { gap: 10 }, transferRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 10, borderWidth: 1, borderStyle: 'dashed', borderColor: colors.border, borderRadius: radii.control }, walkText: { flex: 1, color: colors.mutedInk, ...typography.metadata }, walkStrong: { color: colors.ink, fontFamily: fontFamilies.extraBold }, stepCard: { overflow: 'hidden', borderWidth: 1, borderColor: colors.border, borderRadius: 20, backgroundColor: colors.surface, shadowColor: colors.shadow, shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.08, shadowRadius: 10, elevation: 2 }, stepHeader: { flexDirection: 'row', alignItems: 'center', gap: 11, padding: 14, borderBottomWidth: 1, borderBottomColor: colors.border }, legNotes: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingHorizontal: 14, paddingTop: 10 }, routeCopy: { minWidth: 0, flex: 1 }, stepAction: { color: colors.ink, ...typography.routeName, fontSize: 16, lineHeight: 20 }, segmentDuration: { color: colors.ink, fontFamily: fontFamilies.extraBold, fontSize: 16 }, segmentTimeline: { paddingVertical: 8, paddingHorizontal: 15 }, segmentDot: { zIndex: 1, width: 17, height: 17, borderWidth: 5, borderRadius: 9, backgroundColor: colors.white }, stopRow: { minWidth: 0, flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginLeft: 10, paddingVertical: 8 }, stopName: { minWidth: 0, flex: 1, color: colors.ink, ...typography.bodyStrong, fontSize: 14 }, stopTime: { color: colors.ink, fontFamily: fontFamilies.extraBold, fontSize: 14 }, stopTimeLive: { flexDirection: 'row', alignItems: 'flex-start' }, stopTimeSignal: { marginLeft: 2, marginTop: -2 }, direction: { alignSelf: 'center', marginLeft: 10, paddingVertical: 10, color: colors.mutedInk, ...typography.metadata, fontSize: 11 },
+  steps: { gap: 14, marginTop: 14 }, stepGroup: { gap: 10 }, transferRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 10, borderWidth: 1, borderStyle: 'dashed', borderColor: colors.border, borderRadius: radii.control }, walkText: { flex: 1, color: colors.mutedInk, ...typography.metadata }, walkStrong: { color: colors.ink, fontFamily: fontFamilies.extraBold }, stepCard: { overflow: 'hidden', borderWidth: 1, borderColor: colors.border, borderRadius: 20, backgroundColor: colors.surface, shadowColor: colors.shadow, shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.08, shadowRadius: 10, elevation: 2 }, stepHeader: { flexDirection: 'row', alignItems: 'center', gap: 11, padding: 14, borderBottomWidth: 1, borderBottomColor: colors.border }, legNotes: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingHorizontal: 14, paddingTop: 10 }, routeCopy: { minWidth: 0, flex: 1 }, stepAction: { color: colors.ink, ...typography.routeName, fontSize: 16, lineHeight: 20 }, segmentDuration: { color: colors.ink, fontFamily: fontFamilies.extraBold, fontSize: 16 }, segmentTimeline: { paddingVertical: 8, paddingHorizontal: 15 }, segmentDot: { zIndex: 1, width: 17, height: 17, borderWidth: 5, borderRadius: 9, backgroundColor: colors.white }, stopRow: { minWidth: 0, flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginLeft: 10, paddingVertical: 8 }, stopNameRow: { minWidth: 0, flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 }, stopNameText: { flexShrink: 1, color: colors.ink, ...typography.bodyStrong, fontSize: 14 }, stopTime: { color: colors.ink, fontFamily: fontFamilies.extraBold, fontSize: 14 }, stopTimeLive: { flexDirection: 'row', alignItems: 'flex-start' }, stopTimeSignal: { marginLeft: 2, marginTop: -2 }, direction: { alignSelf: 'center', marginLeft: 10, paddingVertical: 10, color: colors.mutedInk, ...typography.metadata, fontSize: 11 },
 });

@@ -1,5 +1,6 @@
 import { haversineMeters } from './geo';
-import { isNycFerry, isStatenIslandFerry, isSuffolk, LIRR_AGENCY } from './tripAgencies';
+import { metroNorthFare } from './metroNorthFares';
+import { isMetroNorth, isNycFerry, isPath, isStatenIslandFerry, isSuffolk, LIRR_AGENCY } from './tripAgencies';
 import type { GtfsStop } from './gtfsFeed';
 import type { FareEstimator, FareLine, TransitStep, TripFare } from './tripPlanning';
 
@@ -17,6 +18,9 @@ import type { FareEstimator, FareLine, TransitStep, TripFare } from './tripPlann
  *   - NYC Ferry: $4.50 one way, $5.00 from October 19, 2026 (NYCEDC board vote, September 2026),
  *     its own ticket with no transfers to or from other systems.
  *   - Staten Island Ferry: free (NYC DOT).
+ *   - Metro-North: the MTA's fare charts (metroNorthFares.ts).
+ *   - PATH: $3.25 from May 3, 2026, and $0.25 more on the first Sunday of January 2027, 2028 and 2029
+ *     (Port Authority, Approved_Fare_Changes_PATH.pdf), its own fare with no transfers to or from others.
  *
  * Reduced fares (65+, disability, Medicare):
  *   - LIRR: the same chart's "One-Way Sr.Cit/Disabled/M'care" rows.
@@ -24,6 +28,9 @@ import type { FareEstimator, FareLine, TransitStep, TripFare } from './tripPlann
  *     like the MTA's; NICE's own page wasn't current when this was written.
  *   - Suffolk: $0.75, plus the same $0.25 transfer ticket (GTFS fare_products.txt, WZ_RC_3).
  *   - NYC Ferry: $1.50 from October 19, 2026, for its discount program's members.
+ *   - Metro-North: the same charts' "Senior/Disabled/Medicare" rows. PATH: $1.60 from May 4, 2026 (amNY),
+ *     kept at half its single-ride fare; later years' aren't published yet, so they're worked out the
+ *     same way (half, rounded down to a dime).
  *   - NYC express bus: sources disagree, so a trip using one has no reduced estimate.
  *
  * Student and low-income fares. A system with no published discount for the rider stays at its full fare:
@@ -47,6 +54,13 @@ const NICE_STUDENT_CENTS = 225;
 /** NYC Ferry one-way: $4.50, then $5.00 from Sunday, October 19, 2026 (NYCEDC fare change). */
 const NYC_FERRY_FARE_CHANGE = Date.parse('2026-10-19T04:00:00Z');
 const nycFerryFareCents = (departsMs: number) => (departsMs >= NYC_FERRY_FARE_CHANGE ? 500 : 450);
+/** PATH's single ride and reduced fare, latest first. */
+const PATH_FARES: readonly { from: number; cents: number; reducedCents: number }[] = [
+  { from: Date.parse('2029-01-07T05:00:00Z'), cents: 400, reducedCents: 200 },
+  { from: Date.parse('2028-01-02T05:00:00Z'), cents: 375, reducedCents: 180 },
+  { from: Date.parse('2027-01-03T05:00:00Z'), cents: 350, reducedCents: 170 },
+  { from: 0, cents: 325, reducedCents: 160 },
+];
 const EXPRESS_BUS_FARE_CENTS = 725;
 const SUFFOLK_FARE_CENTS = 225;
 const SUFFOLK_TRANSFER_CENTS = 25;
@@ -196,6 +210,30 @@ export function createFareEstimator(lirrStops: Iterable<Pick<GtfsStop, 'name' | 
         cents += lirrCents;
         addLine(`LIRR, ${step.from.name} to ${steps[last]!.to.name}`, lirrCents, noDiscount(`Zone ${fromZone} to zone ${toZone}, ${reduced ? 'reduced' : peak ? 'peak' : 'off-peak'}`));
         index = last;
+        continue;
+      }
+
+      if (isMetroNorth(step.agency.name)) {
+        // A change of trains (at Stamford, say) is still one station-to-station ticket.
+        let last = index;
+        while (steps[last + 1] && isMetroNorth(steps[last + 1]!.agency.name)) last += 1;
+        const { to } = steps[last]!;
+        const fare = metroNorthFare({ from: step.from.name, to: to.name, departs: step.from.time, arrives: to.time, reduced });
+        if (!fare) return undefined;
+        cents += fare.cents;
+        const note = fare.kind === 'peak' ? 'Peak fare' : fare.kind === 'off-peak' ? 'Off-peak fare' : 'One-way fare';
+        addLine(`Metro-North, ${step.from.name.trim()} to ${to.name.trim()}`, fare.cents, reduced ? 'Reduced fare' : noDiscount(note));
+        index = last;
+        continue;
+      }
+
+      if (isPath(step.agency.name)) {
+        // Changing PATH trains inside its stations is one fare.
+        while (steps[index + 1] && isPath(steps[index + 1]!.agency.name)) index += 1;
+        const fare = PATH_FARES.find(({ from }) => departsMs >= from)!;
+        const pathCents = reduced ? fare.reducedCents : fare.cents;
+        cents += pathCents;
+        addLine('PATH', pathCents, reducedNote('Its own fare, with no transfers to other systems'));
         continue;
       }
 

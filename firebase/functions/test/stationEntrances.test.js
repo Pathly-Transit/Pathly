@@ -25,6 +25,19 @@ test('subway stations take their entrances from the state open data, by GTFS sta
   assert.ok(stationEntrances('subway', '103').some((entrance) => entrance.access === 'exit'));
 });
 
+test('a platform has only the entrances that reach it', () => {
+  // Prince St on the Broadway line: the east side of the street is uptown only, the west side downtown only.
+  const streets = (stopId) => stationEntrances('subway', stopId).map(({ street }) => street).sort();
+  assert.deepEqual(streets('R22N'), ['Broadway & Prince St, NE corner', 'Broadway & Prince St, SE corner']);
+  assert.deepEqual(streets('R22S'), ['Broadway & Prince St, NW corner', 'Broadway & Prince St, SW corner']);
+  assert.equal(stationEntrances('subway', 'R22').length, 4);
+  // No station's platform is left with none.
+  const rows = require('../src/subwayEntrances.json');
+  for (const [stopId, entrances] of Object.entries(rows)) {
+    for (const platform of ['N', 'S']) assert.ok(entrances.some((row) => row[5] === undefined || row[5] === platform), `${stopId}${platform}`);
+  }
+});
+
 test('stations of agencies that publish no entrances, and unknown stops, have none', () => {
   assert.deepEqual(stationEntrances('lirr', '237'), []);
   assert.deepEqual(stationEntrances('subway', 'no-such-stop'), []);
@@ -48,6 +61,6 @@ test('route stops carry entrances only where their station has some', () => {
 test('a leg says where to go in at its boarding station and out at its alighting one', () => {
   const subway = legEntrances('subway', '101S', '103S');
   assert.equal(subway.boardEntrances.length, 4);
-  assert.ok(subway.alightEntrances.length >= 3);
+  assert.ok(subway.alightEntrances.length >= 1);
   assert.deepEqual(legEntrances('nice', 'a', 'b'), {});
 });

@@ -52,6 +52,8 @@ import { PressableScale } from './PressableScale';
 import { RouteBadge, type TransitMode } from './RouteBadge';
 import { FiltersSheet, ModesSheet } from './RouteOptionsSheet';
 import { ItinerarySkeleton } from './Skeleton';
+import { SheetPresence } from './SheetPanel';
+import { StepFreeBadge } from './StepFreeBadge';
 import type { RideFix } from '../data/rideDetection';
 import { TripMap } from './TripMap';
 import { radii } from '../theme/shape';
@@ -570,13 +572,8 @@ export function RouteResultsView({
                         <Text style={styles.nextRide} testID={`schedule-${itinerary.id}`}>{timing}</Text>
                       )}
                     </View>
-                    {notStepFree.has(itinerary.id) ? (
-                      <View style={styles.notStepFree} testID={`not-step-free-${itinerary.id}`}>
-                        <Icon color={colors.red} name="wheelchair" size={13} />
-                        <Text style={styles.notStepFreeText}>{`No step-free access at ${notStepFree.get(itinerary.id)!.join(', ')}`}</Text>
-                      </View>
-                    ) : null}
                     <View style={[styles.summary, stackLargeTextMetrics && styles.summaryLargeText]}>
+                      {notStepFree.has(itinerary.id) ? <StepFreeBadge accessible={false} label={`No step-free access at ${notStepFree.get(itinerary.id)!.join(', ')}`} testID={`not-step-free-${itinerary.id}`} /> : null}
                       {itinerary.fare ? (
                         <PressableScale accessibilityHint="Explains how this fare adds up" accessibilityRole="button" hitSlop={8} onPress={() => setFareSheetFor(itinerary.fare)} testID={`fare-button-${itinerary.id}`}>
                           <Text style={styles.fare} testID={`fare-${itinerary.id}`}>{fare}</Text>
@@ -599,8 +596,8 @@ export function RouteResultsView({
         </View>
       </DetailMapPage>
 
-      {openPanel === 'modes' ? <ModesSheet enabled={enabledModes} modes={transitModes} onClose={() => setOpenPanel(null)} onToggle={toggleMode} /> : null}
-      {openPanel === 'filter' ? (
+      <SheetPresence>{openPanel === 'modes' ? <ModesSheet enabled={enabledModes} modes={transitModes} onClose={() => setOpenPanel(null)} onToggle={toggleMode} /> : null}</SheetPresence>
+      <SheetPresence>{openPanel === 'filter' ? (
         <FiltersSheet
           onClose={() => setOpenPanel(null)}
           onSelect={(next) => {
@@ -611,8 +608,8 @@ export function RouteResultsView({
           options={preferences}
           selected={preference}
         />
-      ) : null}
-      {timeSheetOpen ? (
+      ) : null}</SheetPresence>
+      <SheetPresence>{timeSheetOpen ? (
         <LeaveTimeSheet
           onCancel={() => setTimeSheetOpen(false)}
           onConfirm={(choice) => {
@@ -621,7 +618,7 @@ export function RouteResultsView({
           }}
           value={tripTime}
         />
-      ) : null}
+      ) : null}</SheetPresence>
     </ScreenTransition>
   );
 }
@@ -667,8 +664,6 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   segmentColumnLargeText: { flexGrow: 0 },
   segmentRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4 },
   segmentGroup: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  notStepFree: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 6 },
-  notStepFreeText: { flexShrink: 1, color: colors.red, ...typography.metadata, fontSize: 11 },
   nextRide: { marginTop: 6, color: colors.mutedInk, ...typography.metadata, fontSize: 10 },
   nextRideLive: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start' },
   nextRideLeave: { flexDirection: 'row', alignItems: 'flex-start' },

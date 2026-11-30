@@ -12,14 +12,15 @@ import {
 import { useViewportSize } from '../hooks/useViewportSize';
 import { useRouteColor } from '../data/routeColors';
 import { departureDisplay, directionDestination, preferredDirectionIndex, type RouteDetail, type TransitDirection } from '../data/transit';
+import { lineInWords, subwayExpressLine } from '../data/subwayExpress';
 import { useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
-import { typography } from '../theme/typography';
+import { fontFamilies, typography } from '../theme/typography';
 import { FitText } from './FitText';
 import { Icon } from './Icon';
 import { LIVE_SIGNAL_WIDTH, LiveSignal } from './LiveSignal';
 import { PressableScale } from './PressableScale';
-import { isPath, PathMark } from './RouteBadge';
+import { ExpressDiamond, isPath, PathMark } from './RouteBadge';
 import { useSkeletonPulse } from './Skeleton';
 import { radii } from '../theme/shape';
 
@@ -63,6 +64,7 @@ function PageBody({ index, item, route, styles }: {
   route: RouteDetail;
   styles: ReturnType<typeof createStyles>;
 }) {
+  const express = subwayExpressLine(route.shortName);
   return (
     <>
       <View style={styles.copy}>
@@ -70,6 +72,12 @@ function PageBody({ index, item, route, styles }: {
           // PATH's lines are signed with its P; white on the line's color, like the other cards' names.
           <View accessibilityLabel={`PATH ${route.routeName}`} accessible={true} style={styles.pathMark} testID={`transit-${route.id}-title`}>
             <PathMark color="#FFFFFF" height={29} />
+          </View>
+        ) : express ? (
+          // Signed as its letter in a diamond, like its badge everywhere else.
+          <View accessibilityLabel={lineInWords(route.shortName)} accessible={true} style={styles.expressSign} testID={`transit-${route.id}-title`}>
+            <ExpressDiamond color="#FFFFFF" size={40} />
+            <Text style={[styles.expressText, { color: route.color }]}>{express}</Text>
           </View>
         ) : (
           <FitText style={styles.routeName} testID={`transit-${route.id}-title`}>
@@ -250,6 +258,8 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   pages: { flexDirection: 'row', ...(Platform.OS === 'web' ? { userSelect: 'none' as const } : null) },
   copy: { minWidth: 0, flex: 1 },
   routeName: { color: colors.white, ...typography.displayTime },
+  expressSign: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  expressText: { fontFamily: fontFamilies.extraBold, fontSize: 20, includeFontPadding: false },
   pathMark: { alignSelf: 'flex-start', height: 29, justifyContent: 'center' },
   direction: {
     marginTop: 3,

@@ -364,7 +364,7 @@ describe('Route View layout', () => {
     const screen = renderRoute();
     await act(async () => {});
     const row = screen.getByTestId('stop-row-0');
-    const rails = row.findAll((node: { type: unknown; props: { style?: unknown } }) => typeof node.type === 'string' && StyleSheet.flatten(node.props.style as never)?.position === 'absolute' && StyleSheet.flatten(node.props.style as never)?.height === '50%');
+    const rails = row.findAll((node: { type: unknown; props: { style?: unknown } }) => typeof node.type === 'string' && StyleSheet.flatten(node.props.style as never)?.position === 'absolute' && StyleSheet.flatten(node.props.style as never)?.bottom === '50%' || typeof node.type === 'string' && StyleSheet.flatten(node.props.style as never)?.top === '50%');
     expect(rails.length).toBeGreaterThan(0);
     const lineWidth = StyleSheet.flatten(rails[0]!.props.style).width as number;
     const dot = StyleSheet.flatten(within(screen.getByTestId('route-detail-content')).getByTestId('stop-dot-highlighted-0').props.style);

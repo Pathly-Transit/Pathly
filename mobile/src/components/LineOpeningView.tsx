@@ -3,6 +3,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { IndexedLine } from '../data/lineIndex';
 import { useRouteColor } from '../data/routeColors';
+import { lineInWords } from '../data/subwayExpress';
 import { useViewportSize } from '../hooks/useViewportSize';
 import { useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
@@ -47,7 +48,7 @@ export function LineOpeningView({ failed, line, onBack, onRetry }: LineOpeningVi
       showHeader={false}
       testID="line-opening"
     >
-      <FitText accessibilityRole="header" style={styles.title}>{line.routeName || badgeLabel(route)}</FitText>
+      <FitText accessibilityRole="header" style={styles.title}>{line.routeName || lineInWords(badgeLabel(route))}</FitText>
       {failed ? (
         <View accessibilityLiveRegion="polite" style={styles.failed} testID="line-opening-failed">
           <Mascot mood="worried" size={64} />

@@ -1,4 +1,4 @@
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 
 import { BeanAvatar } from '../avatars/BeanAvatarImage';
 import { formatAge, STALE_TRAIN_MS } from '../data/liveTrains';
@@ -10,15 +10,16 @@ import type { RideFix } from '../data/rideDetection';
 import { feedVehicles } from '../data/rideTracking';
 import type { LiveSource } from '../data/transit';
 import type { RouteLiveVehicle } from '../data/transitLive';
+import { lineInWords } from '../data/subwayExpress';
 import { useDebug } from '../debug/DebugContext';
 import { useNow } from '../hooks/useNow';
-import { useAppSettings, useTheme, useThemedStyles } from '../theme/AppSettings';
+import { useTheme, useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
 import { radii } from '../theme/shape';
 import { fontFamilies, typography } from '../theme/typography';
 import { readableColor } from '../theme/contrast';
 import { ArrivalTime } from './ArrivalTime';
-import { SheetPanel } from './SheetPanel';
+import { SheetModal, SheetPanel } from './SheetPanel';
 import { Icon } from './Icon';
 import { PressableScale } from './PressableScale';
 import { RideReportBar } from './RideReportBar';
@@ -78,7 +79,6 @@ const BUS_AT_STOP_METERS = 40;
 export function VehicleSheet({ color, onColor, destination, focusStopId, focusStopName, lineName, liveSource, mode, onClaim, onClose, onBoardTripId = null, onDismiss, path, predictions = [], reportFix = null, reportSource, riderAt, ridingTripId, selectedVehiclePoint, sharingEnabled, stops, vehicle }: VehicleSheetProps) {
   const styles = useThemedStyles(createStyles);
   const { colors } = useTheme();
-  const { reducedMotionActive } = useAppSettings();
   const now = useNow(1000);
   const riding = vehicle != null && vehicle.tripId === ridingTripId;
   const riders = vehicle?.riders;
@@ -98,23 +98,25 @@ export function VehicleSheet({ color, onColor, destination, focusStopId, focusSt
   const { isAdmin, rideAlong, setMockLocation, startRideAlong } = useDebug();
   const ridingAlong = vehicle != null && rideAlong?.tripId === vehicle.tripId;
   return (
-    <Modal animationType={reducedMotionActive ? 'none' : 'fade'} onRequestClose={onClose} statusBarTranslucent={true} transparent={true} visible={vehicle != null}>
-      <View style={styles.viewport}>
-        <Pressable accessibilityLabel="Close vehicle details" onPress={onClose} style={styles.backdrop} testID="vehicle-sheet-backdrop">
-          {vehicle && selectedVehiclePoint !== undefined ? (
-            <SelectedVehicleOverlay
-              ageLabel={vehicle.updatedAt != null && !vehicle.riders?.avatars.length ? formatAge(now - vehicle.updatedAt) : null}
-              color={color}
-              mode={mode}
-              point={selectedVehiclePoint?.tripId === vehicle.tripId ? selectedVehiclePoint : null}
-            />
-          ) : null}
-        </Pressable>
+    <SheetModal
+      backdrop={vehicle && selectedVehiclePoint !== undefined ? (
+        <SelectedVehicleOverlay
+          ageLabel={vehicle.updatedAt != null && !vehicle.riders?.avatars.length ? formatAge(now - vehicle.updatedAt) : null}
+          color={color}
+          mode={mode}
+          point={selectedVehiclePoint?.tripId === vehicle.tripId ? selectedVehiclePoint : null}
+        />
+      ) : null}
+      backdropLabel="Close vehicle details"
+      backdropTestID="vehicle-sheet-backdrop"
+      onClose={onClose}
+      visible={vehicle != null}
+    >
         {vehicle ? (
           <SheetPanel accessibilityViewIsModal={true} key={vehicle.tripId} style={styles.sheet} testID="vehicle-sheet">
             <View style={styles.header}>
               <View style={styles.headerCopy}>
-                <Text accessibilityLabel={`${lineName} ${NOUNS[mode]} to ${destination}`} accessibilityRole="header" numberOfLines={2} style={styles.title} testID="vehicle-sheet-title">{destination}</Text>
+                <Text accessibilityLabel={`${lineInWords(lineName)} ${NOUNS[mode]} to ${destination}`} accessibilityRole="header" numberOfLines={2} style={styles.title} testID="vehicle-sheet-title">{destination}</Text>
                 {stopsAway ? <Text numberOfLines={1} style={[styles.stopsAway, { color: accent }]} testID="vehicle-sheet-stops-away">{stopsAway}</Text> : null}
                 {whereNow ? <Text numberOfLines={2} style={styles.whereNow} testID="vehicle-sheet-where">{whereNow}</Text> : null}
               </View>
@@ -159,7 +161,7 @@ export function VehicleSheet({ color, onColor, destination, focusStopId, focusSt
                   if (ridingAlong) setMockLocation(undefined);
                   else {
                     const { lat, lon } = feedVehicles([vehicle])[0]!;
-                    startRideAlong({ source: liveSource, tripId: vehicle.tripId, label: `Riding along on the ${lineName} ${NOUNS[mode]}` }, { lat, lon });
+                    startRideAlong({ source: liveSource, tripId: vehicle.tripId, label: `Riding along on the ${lineInWords(lineName)} ${NOUNS[mode]}` }, { lat, lon });
                   }
                   onClose();
                 }}
@@ -176,14 +178,11 @@ export function VehicleSheet({ color, onColor, destination, focusStopId, focusSt
             </Text>
           </SheetPanel>
         ) : null}
-      </View>
-    </Modal>
+    </SheetModal>
   );
 }
 
 const createStyles = (colors: Palette) => StyleSheet.create({
-  viewport: { flex: 1, justifyContent: 'flex-end' },
-  backdrop: { ...StyleSheet.absoluteFill, backgroundColor: colors.scrim },
   sheet: {
     width: '100%',
     maxWidth: 540,
@@ -192,8 +191,6 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     paddingHorizontal: 18,
     paddingTop: 18,
     paddingBottom: 30,
-    borderTopLeftRadius: radii.sheet,
-    borderTopRightRadius: radii.sheet,
     backgroundColor: colors.surface,
   },
   header: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },

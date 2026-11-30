@@ -35,6 +35,8 @@ import { useAuth } from '../auth/AuthContext';
 import { normalizeBeanAvatar } from '../avatars/beanAvatar';
 import type { RideFix } from '../data/rideDetection';
 import { withOwnAvatar, type RideTracking } from '../data/rideTracking';
+import { lineInWords } from '../data/subwayExpress';
+import { useNotStepFreeTrips } from '../data/accessibleStops';
 import { useOnBoardVehicle } from '../hooks/useTripRide';
 import { ActiveTripNotices } from './ActiveTripNotices';
 import { useAutoStartFollow } from '../hooks/useAutoStartFollow';
@@ -203,10 +205,9 @@ export function toTripDetailModel(itinerary: Itinerary, origin: string, destinat
       color: step.line.color ?? primary,
       ...(step.line.textColor ? { textColor: step.line.textColor } : {}),
       mode: badgeMode(step),
-      direction: legHeadsign(step) ? `Toward ${legHeadsign(step)}` : step.line.name,
+      direction: legHeadsign(step) ? `Toward ${legHeadsign(step)}` : lineInWords(step.line.name),
       ...(legHeadsign(step) ? { headsign: legHeadsign(step) } : {}),
       stopCount: step.stopCount,
-      ...(step.service ? { service: step.service } : {}),
       ...(step.stops && step.stops.length > 0 ? { stops: step.stops.map((stop) => ({ name: stop.name, time: formatTripClock(stop.time), point: stop.location })) } : {}),
       durationMinutes: tripMinutes(step.durationSeconds),
       routeName: step.line.name,
@@ -248,6 +249,16 @@ export function toTripDetailModel(itinerary: Itinerary, origin: string, destinat
 
 /** Vehicle positions alone cannot establish that the selected run's times are predicted. */
 export function withMapLive(model: TripDetailModel, _itinerary: Itinerary, _vehicles: readonly TripVehicle[], _now: number): TripDetailModel { return model; }
+
+/** Marks the stops a ride boards or leaves at that aren't step-free. */
+export function withStepFree(model: TripDetailModel, notStepFree: readonly string[] | undefined): TripDetailModel {
+  if (!notStepFree?.length) return model;
+  return { ...model, legs: model.legs.map((leg) => ({
+    ...leg,
+    ...(notStepFree.includes(leg.startName) ? { startNotStepFree: true } : {}),
+    ...(notStepFree.includes(leg.endName) ? { endNotStepFree: true } : {}),
+  })) };
+}
 
 /** Drops the rides' live flags once the live times are stale, so no signal claims they're current. */
 function withoutStaleLive(model: TripDetailModel, liveFresh: boolean): TripDetailModel {
@@ -305,10 +316,11 @@ export function PlannedTripDetailView({ destination, destinationAddress, destina
   const selectedStatus = useTripLiveStatus({ uid: user?.uid, itinerary, enabled: !isActive });
   const projection = useMemo(() => timing ?? projectTripTiming(itinerary, selectedStatus.statuses, selectedStatus.now),
     [itinerary, selectedStatus.now, selectedStatus.statuses, timing]);
-  const model = withoutStaleLive({ ...toTripDetailModel(projection.projectedItinerary, origin, destination, isActive, colors.primary, [], preferences.travel.fareType),
+  const stepFreeTrips = useMemo(() => [planned], [planned]);
+  const notStepFree = useNotStepFreeTrips(stepFreeTrips, preferences.stepFree).get(planned.id);
+  const model = withoutStaleLive({ ...withStepFree(toTripDetailModel(projection.projectedItinerary, origin, destination, isActive, colors.primary, [], preferences.travel.fareType), notStepFree),
     ...(destinationAddress ? { destinationAddress } : {}), ...(destinationLines?.length ? { destinationLines } : {}),
     arriveTime: projection.arrivalTime ? formatTripClock(projection.arrivalTime) : 'Updating…',
-    arrivalLabel: projection.arrivalTime && (projection.confidence === 'estimated' || projection.confidence === 'stale') ? 'Expected arrival' : 'Arrive',
     detailNote: tripTimingNote(projection),
   }, liveFresh);
   const cursor = live?.cursor;

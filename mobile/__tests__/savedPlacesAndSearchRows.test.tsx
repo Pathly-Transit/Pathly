@@ -1,6 +1,6 @@
 import { fireEvent, render } from '@testing-library/react-native';
 
-import { subwayExpressLine } from '../src/components/RouteBadge';
+import { lineInWords, subwayExpressLine } from '../src/data/subwayExpress';
 import { SavePlaceSheet } from '../src/components/SavePlaceSheet';
 import { savedLocationIcon, savedPlaceLines } from '../src/components/FavoritesStrip';
 import { addressAfterHeading, addressAfterName } from '../src/data/placesSearch';
@@ -39,6 +39,8 @@ describe('subway express badges', () => {
   it('reads the MTA express variants as their line', () => {
     expect(subwayExpressLine('FX')).toBe('F');
     expect(subwayExpressLine('6X')).toBe('6');
+    // Where there's no diamond to draw, in words.
+    expect(['6X', 'FX', '6', 'Q44+'].map(lineInWords)).toEqual(['6 express', 'F express', '6', 'Q44+']);
     expect(subwayExpressLine('F')).toBeNull();
     expect(subwayExpressLine('SIR')).toBeNull();
   });

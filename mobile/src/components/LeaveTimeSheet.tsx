@@ -1,6 +1,5 @@
 import { useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { formatTripTimeChoice, type TripTimeChoice } from '../data/transit';
 import { addDays, formatDateKey, nyDateKey, TRIP_TIME_ZONE, tripDayLabel, tripTimeAt } from '../data/tripPlanning';
@@ -8,7 +7,7 @@ import { appNow } from '../debug/clock';
 import { useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
 import { fontFamilies, typography } from '../theme/typography';
-import { SheetPanel } from './SheetPanel';
+import { SheetModal, SheetPanel } from './SheetPanel';
 import { Icon } from './Icon';
 import { WheelColumn } from './WheelColumn';
 import { PressableScale } from './PressableScale';
@@ -104,10 +103,8 @@ export function LeaveTimeSheet({ onCancel, onConfirm, value, nowMs }: LeaveTimeS
   };
 
   return (
-    <Modal animationType="fade" onRequestClose={onCancel} statusBarTranslucent={true} transparent={true} visible={true}>
-      <Pressable accessibilityLabel="Close time picker" onPress={onCancel} style={styles.backdrop} testID="leave-time-backdrop" />
+    <SheetModal backdropLabel="Close time picker" backdropTestID="leave-time-backdrop" onClose={onCancel} visible={true}>
       <SheetPanel style={styles.sheet} testID="leave-time-sheet">
-      <SafeAreaView edges={['bottom']}>
         <View style={styles.header}>
         <View accessibilityRole="tablist" style={styles.segments}>
           {modes.map((item) => {
@@ -149,15 +146,12 @@ export function LeaveTimeSheet({ onCancel, onConfirm, value, nowMs }: LeaveTimeS
         <PressableScale accessibilityHint={`Plans for ${preview}`} accessibilityRole="button" onPress={() => onConfirm(draft)} style={styles.done} testID="leave-time-done">
           <Text style={styles.doneText}>Done</Text>
         </PressableScale>
-      </SafeAreaView>
       </SheetPanel>
-
-    </Modal>
+    </SheetModal>
   );
 }
 
 const createStyles = (colors: Palette) => StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: colors.scrim },
   // The app's column width, so on a wide (web) window it's a sheet rather than a full-width bar.
   sheet: {
     width: '100%',
@@ -165,8 +159,6 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     alignSelf: 'center',
     paddingHorizontal: 18,
     paddingBottom: 16,
-    borderTopLeftRadius: radii.sheet,
-    borderTopRightRadius: radii.sheet,
     backgroundColor: colors.surface,
   },
   header: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 16 },

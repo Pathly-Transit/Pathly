@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { DEFAULT_ALERT_HOURS, formatAlertTime, parseAlertTime, ROUTE_ALERT_OPTIONS, type AlertHours, type RouteAlertSetting } from '../data/savedRoutes';
 import { useTheme, useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
 import { fontFamilies, typography } from '../theme/typography';
-import { SheetPanel } from './SheetPanel';
+import { SheetModal, SheetPanel } from './SheetPanel';
 import { Icon } from './Icon';
 import { PressableScale } from './PressableScale';
 import { radii } from '../theme/shape';
@@ -31,15 +31,11 @@ type RouteAlertsPromptProps = {
  * own hours, typed in. Opened from route view's bell, whether or not the line is a favorite.
  */
 export function RouteAlertsPrompt({ onClose, onDone, request }: RouteAlertsPromptProps) {
-  const styles = useThemedStyles(createStyles);
   return (
-    <Modal animationType="fade" onRequestClose={onClose} statusBarTranslucent={true} transparent={true} visible={request != null}>
-      <View style={styles.viewport}>
-        <Pressable accessibilityLabel="Close" onPress={onClose} style={styles.backdrop} testID="route-alerts-prompt-backdrop" />
-        {/* Keyed by its line, so each opening starts from that line's setting. */}
-        {request ? <AlertsForm key={request.id} onClose={onClose} onDone={onDone} request={request} /> : null}
-      </View>
-    </Modal>
+    <SheetModal backdropLabel="Close" backdropTestID="route-alerts-prompt-backdrop" onClose={onClose} visible={request != null}>
+      {/* Keyed by its line, so each opening starts from that line's setting. */}
+      {request ? <AlertsForm key={request.id} onClose={onClose} onDone={onDone} request={request} /> : null}
+    </SheetModal>
   );
 }
 
@@ -143,9 +139,7 @@ function AlertsForm({ onClose, onDone, request }: RouteAlertsPromptProps & { req
 }
 
 const createStyles = (colors: Palette) => StyleSheet.create({
-  viewport: { flex: 1, justifyContent: 'flex-end' },
-  backdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.scrim },
-  sheet: { width: '100%', maxWidth: 540, alignSelf: 'center', paddingHorizontal: 18, paddingTop: 18, paddingBottom: 30, borderTopLeftRadius: radii.sheet, borderTopRightRadius: radii.sheet, backgroundColor: colors.surface },
+  sheet: { width: '100%', maxWidth: 540, alignSelf: 'center', paddingHorizontal: 18, paddingTop: 18, paddingBottom: 30, backgroundColor: colors.surface },
   header: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   headerCopy: { flex: 1, minWidth: 0 },
   title: { color: colors.ink, ...typography.sectionHeading, fontSize: 18 },

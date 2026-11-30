@@ -15,7 +15,7 @@ import { loadedStations, type StationSource } from './stationEntrances';
  */
 
 /** Bumped whenever the files' format or what's built into them changes; older files are then ignored. */
-export const ROUTE_SHAPES_FORMAT = 2;
+export const ROUTE_SHAPES_FORMAT = 3;
 /** Names the snapshots an agency's files were all saved from (every agency's, for the transfers); written last. */
 const SAVED_MARKER = 'saved';
 const SAVE_CONCURRENCY = 12;

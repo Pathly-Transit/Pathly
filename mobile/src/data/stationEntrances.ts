@@ -3,96 +3,52 @@ import type { LatLng, TransitStep, TripStep } from './tripPlanning';
 /**
  * A station's ways in and out, as the backend serves them with route stops and trip legs
  * (firebase/functions/src/stationEntrances.ts): subway and PATH stations only. The subway's say
- * which corner or side of which streets they're at (`street`: "Broadway & W 34 St, NE corner"); otherwise each says which side of the station it's on
- * (`corner`), when it isn't right at the station's own point.
+ * which corner or side of which streets they're at (`street`: "Broadway & W 34th St, NE corner");
+ * otherwise each says which side of the station it's on (`corner`), when it isn't right at the
+ * station's own point. A ride's and a route direction's leave out those to the other platform only.
  */
 export type EntranceKind = 'stair' | 'elevator' | 'escalator' | 'stair-escalator' | 'ramp' | 'street' | 'passage' | 'station-house' | 'walkway' | 'entrance';
 export type EntranceAccess = 'both' | 'entry' | 'exit';
 export type EntranceCorner = 'N' | 'NE' | 'E' | 'SE' | 'S' | 'SW' | 'W' | 'NW';
 export type StationEntrance = { lat: number; lon: number; kind: EntranceKind; access: EntranceAccess; corner?: EntranceCorner; street?: string };
 
-const KIND_NAMES: Record<EntranceKind, string> = {
-  stair: 'Stair',
-  elevator: 'Elevator',
-  escalator: 'Escalator',
-  'stair-escalator': 'Stair or escalator',
-  ramp: 'Ramp',
-  street: 'Street entrance',
-  passage: 'Passageway',
-  'station-house': 'Station house',
-  walkway: 'Walkway',
-  entrance: 'Entrance',
-};
-const SIDES: Record<EntranceCorner, string> = { N: 'north', E: 'east', S: 'south', W: 'west', NE: 'NE', SE: 'SE', SW: 'SW', NW: 'NW' };
-const KINDS = new Set(Object.keys(KIND_NAMES));
-const CORNERS = new Set(Object.keys(SIDES));
-const ACCESS = new Set(['both', 'entry', 'exit']);
+const KINDS = new Set<EntranceKind>(['stair', 'elevator', 'escalator', 'stair-escalator', 'ramp', 'street', 'passage', 'station-house', 'walkway', 'entrance']);
+const CORNERS = new Set<EntranceCorner>(['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']);
+const ACCESS = new Set<EntranceAccess>(['both', 'entry', 'exit']);
 
-/** "NE corner" or "north side"; undefined when the entrance is right at the station. */
+/** "NE corner" or "N side"; undefined when the entrance is right at the station. */
 function sideName(corner: EntranceCorner | undefined): string | undefined {
   if (!corner) return undefined;
-  return corner.length === 2 ? `${SIDES[corner]} corner` : `${SIDES[corner]} side`;
+  return corner.length === 2 ? `${corner} corner` : `${corner} side`;
 }
 
-/** With a street, being a stair or a doorway to the street goes without saying. */
-const PLAIN_KINDS = new Set<EntranceKind>(['stair', 'street', 'entrance']);
-
-/** A list row: "Broadway & W 34 St, NE corner", "Elevator, 6 Av & W 34 St, SW corner", "Stair, NE corner (exit only)", "Elevator, north side", "Entrance". */
+/** A list row: "Broadway & W 34th St, NE corner", "N side (exit only)", "Station entrance". */
 export function entranceLabel(entrance: StationEntrance): string {
   const access = entrance.access === 'exit' ? ' (exit only)' : entrance.access === 'entry' ? ' (entrance only)' : '';
   return `${entranceName(entrance)}${access}`;
 }
 
-/** An entrance's name alone, for a card already headed as the way in or out: "Stair, NE corner", "Elevator". */
+/**
+ * Where an entrance is, for a card already headed as the way in or out: its streets and corner, or
+ * its side of the station. What it is (stair, elevator, passageway) is left out.
+ */
 export function entranceName(entrance: StationEntrance): string {
-  if (entrance.street) return PLAIN_KINDS.has(entrance.kind) ? entrance.street : `${KIND_NAMES[entrance.kind]}, ${entrance.street}`;
-  const side = sideName(entrance.corner);
-  return side ? `${KIND_NAMES[entrance.kind]}, ${side}` : KIND_NAMES[entrance.kind];
+  return entrance.street ?? sideName(entrance.corner) ?? 'Station entrance';
 }
 
-/** "Enter by the stair at the NE corner", "Exit on the north side", "Enter at the station entrance". */
+/** "Enter at Broadway & W 34th St, NE corner", "Exit on the N side", "Enter at the station entrance". */
 export function entranceInstruction(entrance: StationEntrance, use: 'enter' | 'exit'): string {
   const verb = use === 'enter' ? 'Enter' : 'Exit';
-  if (entrance.street) return `${verb}${PLAIN_KINDS.has(entrance.kind) ? '' : ` by the ${KIND_NAMES[entrance.kind].toLowerCase()}`} at ${entrance.street}`;
+  if (entrance.street) return `${verb} at ${entrance.street}`;
   const side = sideName(entrance.corner);
-  const at = side ? `${entrance.corner!.length === 2 ? 'at' : 'on'} the ${side}` : null;
-  // PATH's entrances say nothing about themselves but where they are.
-  if (entrance.kind === 'entrance') return at ? `${verb} ${at}` : `${verb} at the station entrance`;
-  const by = `${verb} by the ${KIND_NAMES[entrance.kind].toLowerCase()}`;
-  return at ? `${by} ${at}` : by;
+  return side ? `${verb} ${entrance.corner!.length === 2 ? 'at' : 'on'} the ${side}` : `${verb} at the station entrance`;
 }
 
-const KIND_PLURALS: Record<EntranceKind, string> = {
-  stair: 'stairs',
-  elevator: 'elevators',
-  escalator: 'escalators',
-  'stair-escalator': 'stairs or escalators',
-  ramp: 'ramps',
-  street: 'street entrances',
-  passage: 'passageways',
-  'station-house': 'station houses',
-  walkway: 'walkways',
-  entrance: 'entrances',
-};
-
-/**
- * A station's entrances as list rows, alike ones together: "3 stairs, north side",
- * "Elevator, south side", in the order they come (clockwise from north).
- */
+/** A station's entrances as list rows, alike ones together: "Broadway & W 34th St, NE corner (2 entrances)", in the order they come (clockwise from north). */
 export function entranceRows(entrances: readonly StationEntrance[]): string[] {
-  const groups = new Map<string, { entrance: StationEntrance; count: number }>();
-  for (const entrance of entrances) {
-    const key = entranceLabel(entrance);
-    const group = groups.get(key);
-    if (group) group.count += 1;
-    else groups.set(key, { entrance, count: 1 });
-  }
-  return [...groups.entries()].map(([label, { entrance, count }]) => {
-    if (count === 1) return label;
-    if (entrance.street && PLAIN_KINDS.has(entrance.kind)) return `${label} (${count} entrances)`;
-    const plural = KIND_PLURALS[entrance.kind];
-    return `${count} ${plural}${label.slice(KIND_NAMES[entrance.kind].length)}`;
-  });
+  const counts = new Map<string, number>();
+  for (const entrance of entrances) counts.set(entranceLabel(entrance), (counts.get(entranceLabel(entrance)) ?? 0) + 1);
+  return [...counts].map(([label, count]) => (count === 1 ? label : `${label} (${count} entrances)`));
 }
 
 /** "4 entrances", "1 entrance". */

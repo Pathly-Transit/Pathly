@@ -1,6 +1,6 @@
 import { act, fireEvent, render, within } from '@testing-library/react-native';
 import { useState } from 'react';
-import { Animated, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
 import { RouteMap } from '../src/components/RouteMap';
 import { VehicleSheet } from '../src/components/VehicleSheet';
@@ -9,7 +9,6 @@ import type { RouteLiveVehicle } from '../src/data/transitLive';
 import { stopsAwayLabel, vehicleArrival, vehicleProgress } from '../src/data/vehicleProgress';
 import { AppSettingsProvider } from '../src/theme/AppSettings';
 import { lightColors } from '../src/theme/colors';
-import { radii } from '../src/theme/shape';
 
 // Four stops along a straight east-west line, about 840 m apart, two minutes apart on the timetable.
 const stops = ['Newark', 'Harrison', 'Journal Square', 'Grove Street'].map((name, index) => ({
@@ -83,18 +82,15 @@ describe('VehicleSheet layout', () => {
 
   it('keeps its dimmed backdrop', () => {
     const screen = renderSheet({});
-    expect(screen.getByTestId('vehicle-sheet-backdrop', hidden)).toHaveStyle({ backgroundColor: lightColors.scrim });
+    let node: ReturnType<typeof screen.getByTestId> | null = screen.getByTestId('vehicle-sheet-backdrop', hidden);
+    while (node && StyleSheet.flatten(node.props.style)?.backgroundColor !== lightColors.scrim) node = node.parent;
+    expect(node).not.toBeNull();
   });
 
-  it('rises as a rounded vehicle popup', () => {
-    const timing = jest.spyOn(Animated, 'timing');
-    try {
-      const screen = renderSheet({});
-      expect(screen.getByTestId('vehicle-sheet')).toHaveStyle({ borderTopLeftRadius: radii.sheet, borderTopRightRadius: radii.sheet });
-      expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ toValue: 0, duration: 300 }));
-    } finally {
-      timing.mockRestore();
-    }
+  it('has square top corners', () => {
+    const style = StyleSheet.flatten(renderSheet({}).getByTestId('vehicle-sheet').props.style);
+    expect(style.borderTopLeftRadius).toBeUndefined();
+    expect(style.borderTopRightRadius).toBeUndefined();
   });
 
   it('says it is at a stop, singular when one stop away', () => {
@@ -200,7 +196,6 @@ describe('selected vehicle on the map', () => {
     const screen = render(<MapAndSheet />);
     await act(async () => fireEvent.press(screen.getByTestId('route-vehicle-b', hidden)));
     const backdrop = screen.getByTestId('vehicle-sheet-backdrop', hidden);
-    expect(backdrop).toHaveStyle({ backgroundColor: lightColors.scrim });
     fireEvent(screen.getByTestId('selected-vehicle-overlay', hidden), 'layout');
     const badge = () => screen.getByTestId('selected-vehicle-overlay-badge', hidden);
     expect(mockPointForCoordinate).toHaveBeenCalledWith({ latitude: vehicles[1]!.lat, longitude: vehicles[1]!.lon });

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View, type GestureResponderEvent, type ScrollViewInstance } from 'react-native';
+import { ScrollView, StyleSheet, Text, View, type GestureResponderEvent, type ScrollViewInstance } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useDebug } from '../debug/DebugContext';
@@ -18,13 +18,14 @@ import { useAccessibleStops } from '../data/accessibleStops';
 import { useUserPreferences } from '../data/userPreferences';
 import { onePathLinePerColor } from '../data/pathLines';
 import { transferColor, useRouteColor } from '../data/routeColors';
+import { lineInWords, subwayExpressLine } from '../data/subwayExpress';
 import type { Coordinates } from '../hooks/useCurrentLocation';
 import { useViewportSize } from '../hooks/useViewportSize';
 import { ThemedStatusBar, useTheme, useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
 import { contrastRatio, readableColor } from '../theme/contrast';
 import { fontFamilies, typography } from '../theme/typography';
-import { SheetPanel } from './SheetPanel';
+import { SheetModal, SheetPanel } from './SheetPanel';
 import { DetailMapPage } from './DetailMapPage';
 import { DirectionSwitch } from './DirectionSwitch';
 import { FitText } from './FitText';
@@ -39,7 +40,8 @@ import { useOnBoardVehicle } from '../hooks/useTripRide';
 import { RouteMap } from './RouteMap';
 import { pointAlong, routeFocus, RouteLines, VehicleMarker, type MapLeg } from './RouteMapOverlay';
 import { AgencyLogo } from './AgencyLogo';
-import { badgeLabel, isPath, PathMark, RouteBadge, transitModeForAgency } from './RouteBadge';
+import { badgeLabel, ExpressDiamond, isPath, PathMark, RouteBadge, transitModeForAgency } from './RouteBadge';
+import { StepFreeBadge } from './StepFreeBadge';
 import { MAP_CONTROL_SIZE, MapControlButton } from './MapControlButton';
 import { mapPageMapHeight } from './mapSheetLayout';
 import { PressableScale } from './PressableScale';
@@ -219,7 +221,10 @@ const OWN_TRANSFER_KIND: Record<NonNullable<RouteDetail['liveSource']>['agencyId
 
 const isLineTransfer = (transfer: StationTransfer | LineTransfer): transfer is LineTransfer => 'routeId' in transfer;
 
-/** One connecting line, in its agency's color; subway bullets are round. Tapping one opens that line. */
+/** A connecting line in words: "6 express" for the subway's 6X. */
+const transferName = (transfer: StationTransfer | LineTransfer) => (transfer.mode === 'subway' ? lineInWords(transfer.name) : transfer.name);
+
+/** One connecting line, in its agency's color; subway bullets are round, an express a diamond. Tapping one opens that line. */
 function TransferChip({ onOpen, stopName, testID, transfer }: { onOpen?: (transfer: LineTransfer) => void; stopName: string; testID: string; transfer: StationTransfer | LineTransfer }) {
   const styles = useThemedStyles(createStyles);
   const { colors } = useTheme();
@@ -229,20 +234,22 @@ function TransferChip({ onOpen, stopName, testID, transfer }: { onOpen?: (transf
   // Recolored buses are white-on-color, like every bus badge; rail keeps its own text color.
   const textColor = color && color !== transfer.color ? colors.white : transfer.textColor ?? colors.white;
   const pathLine = isPath(transfer.agency);
+  const express = transfer.mode === 'subway' && !pathLine ? subwayExpressLine(transfer.name) : null;
   // PATH's lines are its P in the line's color, on no chip of their own.
-  const chipStyle = pathLine ? styles.pathChip : [styles.transferChip, transfer.mode === 'subway' && styles.subwayChip, { backgroundColor: color ?? colors.surfaceMuted }];
+  const chipStyle = pathLine ? styles.pathChip : [styles.transferChip, transfer.mode === 'subway' && styles.subwayChip, { backgroundColor: express ? 'transparent' : color ?? colors.surfaceMuted }];
   const labelColor = color ? textColor : colors.ink;
   // MTA-style signs: subway bullets and bus badges are text only; rail and ferries carry their mode's glyph.
   const label = pathLine ? <PathMark color={color ?? colors.ink} height={22} /> : (
     <>
+      {express ? <ExpressDiamond color={color ?? colors.surfaceMuted} size={26} /> : null}
       {transfer.mode === 'rail' || transfer.mode === 'ferry' ? <Icon color={labelColor} name={transfer.mode} size={13} /> : null}
-      <Text numberOfLines={1} style={[styles.transferText, transfer.mode === 'subway' && styles.subwayText, { color: labelColor }]}>{transfer.name}</Text>
+      <Text numberOfLines={1} style={[styles.transferText, transfer.mode === 'subway' && styles.subwayText, { color: labelColor }]}>{express ?? transfer.name}</Text>
     </>
   );
   if (onOpen && isLineTransfer(transfer)) {
     return (
       <PressableScale
-        accessibilityLabel={`Open ${transfer.agency} ${transfer.name} at ${stopName}`}
+        accessibilityLabel={`Open ${transfer.agency} ${transferName(transfer)} at ${stopName}`}
         accessibilityRole="button"
         hitSlop={4}
         onPress={() => onOpen(transfer)}
@@ -253,7 +260,7 @@ function TransferChip({ onOpen, stopName, testID, transfer }: { onOpen?: (transf
       </PressableScale>
     );
   }
-  return <View accessibilityLabel={pathLine ? `PATH ${transfer.name}` : undefined} accessible={pathLine || undefined} style={chipStyle} testID={testID}>{label}</View>;
+  return <View accessibilityLabel={pathLine ? `PATH ${transfer.name}` : express ? transferName(transfer) : undefined} accessible={pathLine || express != null || undefined} style={chipStyle} testID={testID}>{label}</View>;
 }
 
 /** A station's transfers with one PATH P per color (see onePathLinePerColor). */
@@ -266,7 +273,7 @@ const CHIP_GAP = 5;
 const MORE_CHIP_WIDTH = 36;
 function transferChipWidth(transfer: StationTransfer | LineTransfer): number {
   if (isPath(transfer.agency)) return 32;
-  if (transfer.mode === 'subway') return 24;
+  if (transfer.mode === 'subway') return 26;
   const icon = transfer.mode === 'rail' || transfer.mode === 'ferry' ? 17 : 0;
   return Math.max(24, 16 + icon + transfer.name.length * 7.5);
 }
@@ -321,8 +328,7 @@ function AlertsSheet({ notices, onClose, title }: { notices: readonly RouteNotic
   const styles = useThemedStyles(createStyles);
   const { colors } = useTheme();
   return (
-    <Modal animationType="fade" onRequestClose={onClose} transparent={true} visible={notices != null}>
-      <Pressable accessibilityLabel="Close alerts" onPress={onClose} style={styles.sheetBackdrop} testID="service-alerts-backdrop" />
+    <SheetModal backdropLabel="Close alerts" backdropTestID="service-alerts-backdrop" onClose={onClose} visible={notices != null}>
       {notices ? (
         <SheetPanel style={styles.transfersSheet} testID="service-alerts-list">
           <View style={styles.transfersSheetHeader}>
@@ -349,7 +355,7 @@ function AlertsSheet({ notices, onClose, title }: { notices: readonly RouteNotic
           </ScrollView>
         </SheetPanel>
       ) : null}
-    </Modal>
+    </SheetModal>
   );
 }
 
@@ -364,8 +370,7 @@ function TransfersSheet({ onClose, onOpen, sheet }: {
 }) {
   const styles = useThemedStyles(createStyles);
   return (
-    <Modal animationType="fade" onRequestClose={onClose} transparent={true} visible={sheet != null}>
-      <Pressable accessibilityLabel="Close transfers" onPress={onClose} style={styles.sheetBackdrop} testID="transfers-sheet-backdrop" />
+    <SheetModal backdropLabel="Close transfers" backdropTestID="transfers-sheet-backdrop" onClose={onClose} visible={sheet != null}>
       {sheet ? (
         <SheetPanel style={styles.transfersSheet} testID="transfers-sheet">
           <View style={styles.transfersSheetHeader}>
@@ -391,7 +396,7 @@ function TransfersSheet({ onClose, onOpen, sheet }: {
           </ScrollView>
         </SheetPanel>
       ) : null}
-    </Modal>
+    </SheetModal>
   );
 }
 
@@ -515,7 +520,7 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
   // The whole line has no stop of the rider's, so no walk to one.
   const stopPoint = activeDirection.stopLat !== undefined && activeDirection.stopLon !== undefined ? { lat: activeDirection.stopLat, lon: activeDirection.stopLon } : undefined;
   const walkPath = useWalkingPath(route.liveSource?.agencyId, activeDirection.stopId, wholeRoute ? undefined : walkFrom ?? undefined, stopPoint);
-  // With Step-free routes on (Settings -> Accessibility), step-free stations get a small wheelchair beside their name.
+  // With Step-free routes on (Settings -> Accessibility), each station gets a small wheelchair sign beside its name, slashed in red where it isn't step-free.
   const { preferences } = useUserPreferences();
   const isAccessibleStop = useAccessibleStops(route.liveSource?.agencyId, preferences.stepFree);
 
@@ -639,7 +644,7 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
   const goAction = canGo ? (
     <PressableScale
       accessibilityHint={`Shows this ${vehicleIcon === 'subway' || vehicleIcon === 'rail' ? 'train' : vehicleIcon}'s stops toward ${activeDestination}, to pick where you get off`}
-      accessibilityLabel={`Go: ride ${badgeLabel(route)} toward ${activeDestination}`}
+      accessibilityLabel={`Go: ride ${lineInWords(badgeLabel(route))} toward ${activeDestination}`}
       accessibilityRole="button"
       onPress={() => {
         // The departures' minutes were counted at this render's `now`.
@@ -1027,10 +1032,11 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
               const isNearestMatch = index === nearestMatchIndex;
               const isHighlighted = !wholeRoute && (nearestMatchIndex >= 0 ? isNearestMatch : isFirst);
               const transfers = transfersFor(route, stop, lineTransfers);
+              const stepFree = isAccessibleStop && stop.stopId ? isAccessibleStop(stop.stopId) : null;
               // On the whole line a stop opens the line there; otherwise one with transfers lists them.
               const at = wholeRoute && onOpenStop ? tappedStop(stop) : null;
               const canOpen = at != null || transfers.length > 0;
-              const transferLabel = transfers.length > 0 ? `, transfers: ${transfers.map((transfer) => transfer.name).join(', ')}` : '';
+              const transferLabel = transfers.length > 0 ? `, transfers: ${transfers.map((transfer) => transferName(transfer)).join(', ')}` : '';
               // Rows show only the stop name and time (plus transfers); "nearest to you" and
               // departs/arrives stay in the accessibility label.
               return (
@@ -1038,8 +1044,8 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
                   key={`${stop.stopId ?? stop.name}-${index}`}
                   accessibilityHint={at ? 'Opens departures from this stop' : canOpen ? 'Shows the lines to change to here' : undefined}
                   accessibilityLabel={wholeRoute
-                    ? `${stop.name}${isAccessibleStop?.(stop.stopId) ? ', wheelchair accessible' : ''}${transferLabel}`
-                    : `${stop.name}, ${isAccessibleStop?.(stop.stopId) ? 'wheelchair accessible, ' : ''}${isNearestMatch ? 'nearest to you, ' : ''}${isFirst ? 'departs' : 'arrives'} ${stop.time}${transferLabel}`}
+                    ? `${stop.name}${stepFree === null ? '' : stepFree ? ', wheelchair accessible' : ', not wheelchair accessible'}${transferLabel}`
+                    : `${stop.name}, ${stepFree === null ? '' : stepFree ? 'wheelchair accessible, ' : 'not wheelchair accessible, '}${isNearestMatch ? 'nearest to you, ' : ''}${isFirst ? 'departs' : 'arrives'} ${stop.time}${transferLabel}`}
                   accessibilityRole={canOpen ? 'button' : undefined}
                   disabled={!canOpen}
                   onPress={at ? () => onOpenStop?.(at) : canOpen ? () => setTransfersSheet({ stop, transfers }) : undefined}
@@ -1050,7 +1056,7 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
                   <View style={styles.timelineRail}>{!isFirst ? <View style={[styles.rail, styles.railTop, { backgroundColor: routeColor }]} /> : null}<View style={[styles.stopDot, { borderColor: routeColor }, isHighlighted && styles.stopDotHighlighted]} testID={isHighlighted ? `stop-dot-highlighted-${index}` : undefined} />{!isLast ? <View style={[styles.rail, styles.railBottom, { backgroundColor: routeColor }]} /> : null}</View>
                   {/* One divider spans the name and the time, not just the name. */}
                   <View style={styles.stopBody} testID={`stop-row-body-${stop.name}`}>
-                    <View style={styles.stopCopy}>{isFirst ? walkNote : null}<View style={styles.stopNameRow}><Text style={styles.stopName}>{stop.name}</Text>{isAccessibleStop?.(stop.stopId) ? <View accessibilityLabel="Wheelchair accessible" accessible={true} style={styles.wheelchair} testID={`stop-accessible-${index}`}><Icon color={colors.white} name="wheelchair" size={12} /></View> : null}</View>{debug.overlays.ids && stop.stopId ? <Text selectable={true} style={styles.debugNote} testID={`stop-debug-id-${stop.stopId}`}>{`stop ${stop.stopId}`}</Text> : null}{transfers.length > 0 ? <TransferChips stopName={stop.name} transfers={transfers} /> : null}</View>
+                    <View style={styles.stopCopy}>{isFirst ? walkNote : null}<View style={styles.stopNameRow}><Text style={styles.stopName}>{stop.name}</Text>{stepFree !== null ? <StepFreeBadge accessible={stepFree} testID={`stop-${stepFree ? 'accessible' : 'not-accessible'}-${index}`} /> : null}</View>{debug.overlays.ids && stop.stopId ? <Text selectable={true} style={styles.debugNote} testID={`stop-debug-id-${stop.stopId}`}>{`stop ${stop.stopId}`}</Text> : null}{transfers.length > 0 ? <TransferChips stopName={stop.name} transfers={transfers} /> : null}</View>
                     {wholeRoute ? null : <Text style={styles.stopTime}>{stop.time}</Text>}
                   </View>
                 </PressableScale>
@@ -1380,13 +1386,15 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   rail: {
     position: 'absolute',
     width: STOP_LINE_WIDTH,
-    height: '50%',
   },
+  // Each reaches a point into the next row: Android rounds row edges and would leave a hairline gap.
   railTop: {
-    top: 0,
+    top: -1,
+    bottom: '50%',
   },
   railBottom: {
-    bottom: 0,
+    top: '50%',
+    bottom: -1,
   },
   // A white bead clearly wider than the line, so each stop reads at a glance.
   stopDot: {
@@ -1441,10 +1449,11 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   pathChip: { height: 24, justifyContent: 'center' },
   // Subway bullets are round, as on MTA signage.
   subwayChip: {
-    width: 24,
-    minWidth: 24,
+    width: 26,
+    height: 26,
+    minWidth: 26,
     paddingHorizontal: 0,
-    borderRadius: 12,
+    borderRadius: 13,
   },
   transferText: {
     fontFamily: fontFamilies.extraBold,
@@ -1460,10 +1469,6 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     paddingHorizontal: 8,
     borderRadius: 12,
     backgroundColor: colors.surfaceMuted,
-  },
-  sheetBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.35)',
   },
   transfersSheet: {
     width: '100%',
@@ -1512,15 +1517,6 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: 6,
-  },
-  // The International Symbol of Access: white on blue, small.
-  wheelchair: {
-    width: 17,
-    height: 17,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 4,
-    backgroundColor: '#1F5FBF',
   },
   stopName: {
     color: colors.ink,

@@ -50,6 +50,18 @@ test('Times Sq on the 1 lists other subway lines as transfers', async () => {
   assert.ok(!timesSq[1].some((transfer) => transfer.agencyId === 'subway' && transfer.routeId === '1'), 'not the line itself');
 });
 
+test('a line is a transfer only at the stop nearest to where it calls', async () => {
+  const stops = async (agencyId, routeId, name) => Object.entries(await getRouteTransfers(agencyId, routeId, 0)).filter(([, transfers]) => transfers.some(({ shortName }) => shortName === name)).map(([stopId]) => stopId);
+  // The 50 St stations on Broadway and 8 Av are a block apart, with no passage between them.
+  assert.ok(!(await stops('subway', '1', 'E')).some((stopId) => stopId.startsWith('126')));
+  // A bus stopping on both sides of Stony Brook's station only transfers at the nearest stop.
+  const { loadAgencyStaticData } = require('../lib/gtfsStaticData');
+  const suffolk51 = [...loadAgencyStaticData('suffolk').routesById.values()].find(({ shortName }) => shortName === '51').routeId;
+  const byStop = await getRouteTransfers('suffolk', suffolk51, 0);
+  const nearStation = Object.values(byStop).filter((transfers) => transfers.some(({ shortName }) => shortName === 'Ronkonkoma Branch'));
+  assert.equal(nearStation.length, 1);
+});
+
 test('a mode or agency word lists that kind of line ("subway", "lirr")', async () => {
   const subway = await searchRoutes('subway', ...MANHATTAN);
   assert.ok(subway.length > 6, 'more than the old cap of six');

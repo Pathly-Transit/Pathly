@@ -56,7 +56,7 @@ const LESS_WALKING_ACCESS_METERS = [700, 1300] as const;
 const MIN_NEARBY_LINES = 4;
 const MAX_ACCESS_STOPS = 450;
 /** Itineraries offered at most, and how much later than the fastest one may arrive. */
-const MAX_ITINERARIES = 12;
+const MAX_ITINERARIES = 7;
 const MIN_SLACK_SECONDS = 20 * 60;
 const SLACK_SHARE = 0.5;
 /** Each extra ride must save at least this much over a trip with fewer, or it isn't offered. */
@@ -92,10 +92,6 @@ const ALTERNATIVE_WALK_SECONDS = 8 * 60;
 const SAME_RIDE_SHARE = 0.6;
 /** Departures offered of the very same lines, when other lines leave room. */
 const MAX_SAME_LINES = 2;
-/** Another service counts as running "around then" this close to the ride. */
-const EXPRESS_WINDOW_SECONDS = 45 * 60;
-/** Stops an express must save over the local to be told apart from it. */
-const EXPRESS_STOPS_SAVED = 2;
 /** Bound routing work, returning only journeys whose transfer walks have been validated. */
 const MAX_WALK_CHECK_PASSES = 12;
 const MAX_TRANSFER_WALK_CHECKS = 128;
@@ -677,51 +673,6 @@ function rideDepartures(context: PlanContext, ride: RideLeg, iso: (seconds: numb
   return sorted.slice(start, start + MAX_OPTIONS).map(({ at: _at, ...option }) => option);
 }
 
-/**
- * Whether a subway ride runs express (other trains around then make stops it passes by) or local
- * (others pass by stops it makes); undefined when there's nothing to tell it from.
- */
-function subwayService(context: PlanContext, ride: RideLeg): 'express' | 'local' | undefined {
-  const { network } = context;
-  if (network.agencyOfStop(ride.boardStop) !== 'subway') return undefined;
-  const base = network.patternStopStart[ride.pattern]!;
-  const mine = [...network.patternStops.subarray(base + ride.boardPosition, base + ride.alightPosition + 1)];
-  const offset = context.days[ride.day]!.offset;
-  const runsThen = (pattern: number, position: number) => {
-    for (let trip = network.patternTripStart[pattern]!; trip < network.patternTripStart[pattern + 1]!; trip += 1) {
-      if (context.active[ride.day]![network.tripService[trip]!] === 1
-        && Math.abs(network.departure(trip, position) + offset - ride.departs) <= EXPRESS_WINDOW_SECONDS) return true;
-    }
-    return false;
-  };
-  let passedBy = 0;
-  let local = false;
-  mine.slice(0, -1).forEach((stop, index) => {
-    const later = new Map(mine.slice(index + 1).map((id, ahead) => [id, ahead]));
-    let between = 0;
-    for (let slot = network.stopPatternStart[stop]!; slot < network.stopPatternStart[stop + 1]!; slot += 1) {
-      const pattern = network.stopPatternPattern[slot]!;
-      const from = network.stopPatternPosition[slot]!;
-      if (pattern === ride.pattern) continue;
-      const start = network.patternStopStart[pattern]!;
-      const end = network.patternStopStart[pattern + 1]!;
-      // The other train's next stop that this ride makes too.
-      let to = start + from + 1;
-      while (to < end && !later.has(network.patternStops[to]!)) to += 1;
-      if (to === end) continue;
-      const theirStops = to - (start + from) - 1;
-      const myStops = later.get(network.patternStops[to]!)!;
-      const slower = myStops === 0 && theirStops > between;
-      const faster = theirStops === 0 && myStops >= EXPRESS_STOPS_SAVED;
-      if ((!slower && !faster) || !runsThen(pattern, from)) continue;
-      if (slower) between = theirStops;
-      else local = true;
-    }
-    passedBy += between;
-  });
-  return passedBy >= EXPRESS_STOPS_SAVED ? 'express' : local ? 'local' : undefined;
-}
-
 function transitStep(context: PlanContext, ride: RideLeg, iso: (seconds: number) => string): TransitStep {
   if (context.baseline && context.recovery) {
     const originalTrip = context.recovery.baselineTrips.get(ride.trip)!;
@@ -747,7 +698,6 @@ function transitStep(context: PlanContext, ride: RideLeg, iso: (seconds: number)
   }
   const direction = network.patternDirection[ride.pattern]!;
   const agencyId = network.agencyOfStop(ride.boardStop);
-  const service = subwayService(context, ride);
   const step: TransitStep = {
     kind: 'transit',
     mode: route.mode,
@@ -763,7 +713,6 @@ function transitStep(context: PlanContext, ride: RideLeg, iso: (seconds: number)
     from: { name: network.stopName(ride.boardStop), location: stopPoint(network, ride.boardStop), time: iso(ride.departs) },
     to: { name: network.stopName(ride.alightStop), location: stopPoint(network, ride.alightStop), time: iso(ride.arrives) },
     stopCount: ride.alightPosition - ride.boardPosition,
-    ...(service ? { service } : {}),
     durationSeconds: ride.arrives - ride.departs,
     path: simplifiedPath(network.pathBetween(ride.pattern, ride.boardPosition, ride.alightPosition)),
     ...(intermediate.length > 0 ? { stops: intermediate } : {}),

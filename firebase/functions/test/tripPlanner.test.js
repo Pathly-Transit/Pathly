@@ -126,19 +126,6 @@ test('a similar trip on other lines is offered too, twice at most per set of lin
   assert.deepEqual(chooseJourneys(later, false, 0, linesOf), later.slice(0, 2));
 });
 
-test('a ride says whether it is the express or the local', async () => {
-  const destination = { lat: 40.7301, lng: -73.9 };
-  const plan = (at) => planTransitTrip({ request: { ...request({ mode: 'depart', at: new Date(at).toISOString() }), modes: ['subway'] }, origin: NEAR_A1, destination, nowMs: wednesdayAt(7, 50) });
-  const rides = (await plan(wednesdayAt(7, 57))).flatMap(({ steps }) => steps.filter(({ kind }) => kind === 'transit'));
-  const service = (line) => rides.find((ride) => ride.line.shortName === line)?.service;
-  assert.equal(service('X'), 'express');
-  assert.equal(service('A'), 'local');
-  // Nothing to tell it from at that hour.
-  const night = (await plan(wednesdayAt(24, 15))).flatMap(({ steps }) => steps.filter(({ kind }) => kind === 'transit'));
-  assert.equal(night[0].line.shortName, 'N');
-  assert.equal(night[0].service, undefined);
-});
-
 test('lines to avoid are planned around', async () => {
   const destination = { lat: 40.7301, lng: -73.9 };
   const plan = (avoidRoutes) => planTransitTrip({ request: { ...request({ mode: 'depart', at: new Date(wednesdayAt(7, 57)).toISOString() }), modes: ['subway'] }, origin: NEAR_A1, destination, nowMs: wednesdayAt(7, 50), avoidRoutes });
@@ -158,11 +145,11 @@ test('deep and big stations take longer to get into than the rest', () => {
   assert.equal(stub('110', 'bus', 'nice').accessSeconds(0), 0);
 });
 
-test('different lines come before other departures of the same ones, up to twelve', () => {
+test('different lines come before other departures of the same ones, up to seven', () => {
   const journey = (line, departs, arrives) => ({ departs, arrives, rides: 1, line, legs: [{ kind: 'walk', from: null, to: 1, seconds: 0 }, { kind: 'ride', trip: `${line}${arrives}`, day: 1, boardStop: 0, alightStop: 1, departs, arrives }] });
   const lines = Array.from({ length: 14 }, (_, index) => journey(`L${index}`, 0, 1800 + index * 10));
   const again = lines.map(({ line }, index) => journey(line, 60, 1860 + index * 10));
   const chosen = chooseJourneys([...again, ...lines], false, 0, ({ line }) => line);
-  assert.equal(chosen.length, 12);
-  assert.equal(new Set(chosen.map(({ line }) => line)).size, 12);
+  assert.equal(chosen.length, 7);
+  assert.equal(new Set(chosen.map(({ line }) => line)).size, 7);
 });

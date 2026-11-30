@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useNotStepFreeTrips } from '../data/accessibleStops';
 import type { NavigationGuidance } from '../data/enrouteNavigation';
 import { rideGuideItinerary, rideStopTimes, type RideGuideRequest } from '../data/rideGuide';
 import { departureChoiceKey, legDepartureOptions, retimeItinerary, type DepartureChoices } from '../data/tripDepartures';
@@ -14,7 +15,7 @@ import { useClock } from '../hooks/useClock';
 import { useTripVehicles } from '../hooks/useTripVehicles';
 import { useTheme } from '../theme/AppSettings';
 import { ActiveTripNotices } from './ActiveTripNotices';
-import { currentCard, toTripDetailModel, useLiveFollow, useLiveVehicles, type LiveTripFollow } from './PlannedTripDetailView';
+import { currentCard, toTripDetailModel, useLiveFollow, useLiveVehicles, withStepFree, type LiveTripFollow } from './PlannedTripDetailView';
 import { TripDisruptionNotice } from './TripDisruptionNotice';
 import { SharedTripDetailView, tripDetailMapPadding } from './SharedTripDetailView';
 import { TripMap } from './TripMap';
@@ -118,6 +119,9 @@ export function RideGuideView({ follow: followTrip = null, live = null, timing =
   });
   useEffect(() => followPage(), [itinerary]);
 
+  const stepFreeTrips = useMemo(() => (itinerary ? [itinerary] : []), [itinerary]);
+  const notStepFree = useNotStepFreeTrips(stepFreeTrips, preferences.stepFree);
+
   if (!itinerary) return null;
 
   const ride = rideOf(itinerary)!;
@@ -127,9 +131,8 @@ export function RideGuideView({ follow: followTrip = null, live = null, timing =
   });
   const userLocation = following ? following.userLocation : riderLocation ? { lat: riderLocation.latitude, lng: riderLocation.longitude } : null;
   const model = {
-    ...toTripDetailModel(projection!.projectedItinerary, request.stops[0]!.name, alight.name, false, colors.primary, departures, preferences.travel.fareType),
+    ...withStepFree(toTripDetailModel(projection!.projectedItinerary, request.stops[0]!.name, alight.name, false, colors.primary, departures, preferences.travel.fareType), notStepFree.get(itinerary.id)),
     arriveTime: projection!.arrivalTime ? formatTripClock(projection!.arrivalTime) : 'Updating…',
-    arrivalLabel: projection!.arrivalTime && (projection!.confidence === 'estimated' || projection!.confidence === 'stale') ? 'Expected arrival' : 'Arrive',
     detailNote: tripTimingNote(projection!),
     // No fare is known for a ride picked this way; the page doesn't guess one.
     fare: '',

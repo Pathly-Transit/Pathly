@@ -938,7 +938,7 @@ async function endpointLocation(endpoint: TripEndpoint): Promise<LatLng> {
 }
 
 /** Trips answered at most: the planner's own, plus walking the whole way. */
-const MAX_TRIP_RESULTS = 14;
+const MAX_TRIP_RESULTS = 8;
 
 /** Unit-test dependency injection only: plan with this instead of Pathly's planner. */
 let transitPlanner = planTransitTrip;

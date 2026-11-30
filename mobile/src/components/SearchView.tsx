@@ -21,6 +21,7 @@ import { addressAfterName, fetchPlaceDetails, formatDistanceAway, placeDistanceM
 import { locationToPlace, recordSearch, removeSearch, subscribeToSearches, type SavedLocation } from '../data/userData';
 import { SERVICE_AREA_FALLBACK } from '../data/serviceArea';
 import { normalizeStopName } from '../data/stopSearch';
+import { lineInWords } from '../data/subwayExpress';
 import { usePlacesSearch } from '../hooks/usePlacesSearch';
 import { ThemedStatusBar, useTheme, useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
@@ -123,7 +124,7 @@ function rowLabel(place: SearchPlace): string {
     const address = addressAfterName(place.title, place.subtitle);
     return address ? `${place.title}, ${address}` : place.title;
   }
-  const names = place.routes.slice(0, 3).map((route) => badgeLabel({ agency: place.agency ?? '', shortName: route.shortName }));
+  const names = place.routes.slice(0, 3).map((route) => lineInWords(badgeLabel({ agency: place.agency ?? '', shortName: route.shortName })));
   const more = place.routes.length - names.length;
   const lines = more > 0 ? `${names.join(', ')}, and ${more} more` : names.join(', ');
   const what = place.kind === 'bus' ? 'stop' : place.kind === 'ferry' ? 'landing' : 'station';
@@ -242,7 +243,7 @@ function LineResultRow({ line, onPress }: { line: IndexedLine; onPress: () => vo
   return (
     <PressableScale
       accessibilityHint="Shows this line's stops and departures"
-      accessibilityLabel={`${line.agencyDisplayName} ${label}, ${line.routeName}`}
+      accessibilityLabel={`${line.agencyDisplayName} ${lineInWords(label)}, ${line.routeName}`}
       accessibilityRole="button"
       onPress={onPress}
       style={styles.resultRow}
@@ -252,7 +253,7 @@ function LineResultRow({ line, onPress }: { line: IndexedLine; onPress: () => vo
         <RouteBadge agency={line.agencyDisplayName} color={line.color} mode={transitModeForAgency(line.agencyDisplayName)} shortName={label} size="small" />
       </View>
       <View style={styles.resultCopy}>
-        <Text numberOfLines={1} style={styles.resultTitle}>{line.routeName || label}</Text>
+        <Text numberOfLines={1} style={styles.resultTitle}>{line.routeName || lineInWords(label)}</Text>
         <Text numberOfLines={1} style={styles.resultSubtitle}>{line.agencyDisplayName}</Text>
       </View>
     </PressableScale>

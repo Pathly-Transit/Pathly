@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { fetchRoutesAtStop, type DiscoveredRoute } from '../data/nearbyTransit';
+import { lineInWords } from '../data/subwayExpress';
 import type { MapStop } from '../map/mapTypes';
 import { useTheme, useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
@@ -10,7 +11,7 @@ import { typography } from '../theme/typography';
 import { Icon } from './Icon';
 import { PressableScale } from './PressableScale';
 import { RouteBadge, transitModeForAgency } from './RouteBadge';
-import { SheetPanel } from './SheetPanel';
+import { SheetModal, SheetPanel } from './SheetPanel';
 
 /**
  * A stop's name as riders read it: the feeds' all-caps names ("RICHMOND TERR/WALL ST") in title
@@ -73,55 +74,50 @@ export function StopRoutesSheet({ onClose, onOpenRoute, stop }: StopRoutesSheetP
 
   const name = stop ? stopDisplayName(stop.name) : '';
   return (
-    <Modal animationType="fade" onRequestClose={onClose} statusBarTranslucent={true} transparent={true} visible={stop !== null}>
-      <View style={styles.viewport}>
-        <Pressable accessibilityLabel="Close" onPress={onClose} style={styles.backdrop} testID="stop-routes-backdrop" />
-        <SheetPanel accessibilityViewIsModal={true} style={styles.sheet} testID="stop-routes">
-          <View style={styles.header}>
-            <Icon color={colors.mutedInk} name={stop?.kind ?? 'bus'} size={22} />
-            <Text numberOfLines={2} style={styles.heading}>{name}</Text>
-            <PressableScale accessibilityLabel="Close" accessibilityRole="button" hitSlop={8} onPress={onClose} testID="stop-routes-close"><Icon name="close" size={26} /></PressableScale>
+    <SheetModal backdropLabel="Close" backdropTestID="stop-routes-backdrop" onClose={onClose} visible={stop !== null}>
+      <SheetPanel accessibilityViewIsModal={true} style={styles.sheet} testID="stop-routes">
+        <View style={styles.header}>
+          <Icon color={colors.mutedInk} name={stop?.kind ?? 'bus'} size={22} />
+          <Text numberOfLines={2} style={styles.heading}>{name}</Text>
+          <PressableScale accessibilityLabel="Close" accessibilityRole="button" hitSlop={8} onPress={onClose} testID="stop-routes-close"><Icon name="close" size={26} /></PressableScale>
+        </View>
+        {state.status === 'loading' ? (
+          <View accessibilityLabel="Finding the lines here" style={styles.message}><ActivityIndicator color={colors.primary} /></View>
+        ) : state.status === 'failed' ? (
+          <View style={styles.message}>
+            <Text style={styles.messageText}>Couldnâ€™t load the lines here.</Text>
+            <PressableScale accessibilityRole="button" onPress={() => setAttempt((count) => count + 1)} style={styles.retry} testID="stop-routes-retry">
+              <Text style={styles.retryText}>Try again</Text>
+            </PressableScale>
           </View>
-          {state.status === 'loading' ? (
-            <View accessibilityLabel="Finding the lines here" style={styles.message}><ActivityIndicator color={colors.primary} /></View>
-          ) : state.status === 'failed' ? (
-            <View style={styles.message}>
-              <Text style={styles.messageText}>Couldnâ€™t load the lines here.</Text>
-              <PressableScale accessibilityRole="button" onPress={() => setAttempt((count) => count + 1)} style={styles.retry} testID="stop-routes-retry">
-                <Text style={styles.retryText}>Try again</Text>
+        ) : state.routes.length === 0 ? (
+          <View style={styles.message}><Text style={styles.messageText}>No lines found stopping here.</Text></View>
+        ) : (
+          <ScrollView bounces={false} style={styles.list}>
+            {state.routes.map((route) => (
+              <PressableScale
+                accessibilityHint="Opens this line at this stop"
+                accessibilityLabel={`${lineInWords(route.shortName)}, ${headsigns(route).replace(/\n/g, ', ')}`}
+                accessibilityRole="button"
+                key={`${route.agencyId}-${route.routeId}`}
+                onPress={() => stop && onOpenRoute(route, stop)}
+                style={styles.row}
+                testID={`stop-routes-${route.agencyId}-${route.routeId}`}
+              >
+                <RouteBadge agency={route.agencyDisplayName} color={route.color} shortName={route.shortName} />
+                <Text numberOfLines={2} style={styles.toward}>{headsigns(route)}</Text>
+                <Icon color={colors.mutedInk} name="forward" size={18} />
               </PressableScale>
-            </View>
-          ) : state.routes.length === 0 ? (
-            <View style={styles.message}><Text style={styles.messageText}>No lines found stopping here.</Text></View>
-          ) : (
-            <ScrollView bounces={false} style={styles.list}>
-              {state.routes.map((route) => (
-                <PressableScale
-                  accessibilityHint="Opens this line at this stop"
-                  accessibilityLabel={`${route.shortName}, ${headsigns(route).replace(/\n/g, ', ')}`}
-                  accessibilityRole="button"
-                  key={`${route.agencyId}-${route.routeId}`}
-                  onPress={() => stop && onOpenRoute(route, stop)}
-                  style={styles.row}
-                  testID={`stop-routes-${route.agencyId}-${route.routeId}`}
-                >
-                  <RouteBadge agency={route.agencyDisplayName} color={route.color} shortName={route.shortName} />
-                  <Text numberOfLines={2} style={styles.toward}>{headsigns(route)}</Text>
-                  <Icon color={colors.mutedInk} name="forward" size={18} />
-                </PressableScale>
-              ))}
-            </ScrollView>
-          )}
-        </SheetPanel>
-      </View>
-    </Modal>
+            ))}
+          </ScrollView>
+        )}
+      </SheetPanel>
+    </SheetModal>
   );
 }
 
 const createStyles = (colors: Palette) => StyleSheet.create({
-  viewport: { flex: 1, justifyContent: 'flex-end' },
-  backdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.scrim },
-  sheet: { width: '100%', maxWidth: 540, maxHeight: '70%', alignSelf: 'center', paddingHorizontal: 18, paddingTop: 18, paddingBottom: 30, borderTopLeftRadius: radii.sheet, borderTopRightRadius: radii.sheet, backgroundColor: colors.surface },
+  sheet: { width: '100%', maxWidth: 540, maxHeight: '70%', alignSelf: 'center', paddingHorizontal: 18, paddingTop: 18, paddingBottom: 30, backgroundColor: colors.surface },
   header: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 6 },
   heading: { flex: 1, color: colors.ink, ...typography.sectionHeading, fontSize: 18 },
   list: { flexGrow: 0 },

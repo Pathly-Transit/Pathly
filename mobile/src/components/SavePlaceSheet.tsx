@@ -11,6 +11,7 @@ import { Icon } from './Icon';
 import { PressableScale } from './PressableScale';
 import { savedPlaceIcon } from './FavoritesStrip';
 import { radii } from '../theme/shape';
+import { useSheetsClosed } from './SheetPanel';
 import { Toast, type ToastMessage } from './Toast';
 
 const QUICK_NAMES = ['Home', 'Work'] as const;
@@ -53,8 +54,9 @@ type SavePlaceSheetProps = {
 /** Names a saved place and picks its icon: Home, Work, or the rider's own name and icon. */
 export function SavePlaceSheet({ groups = [], onCancel, onChangeAddress, onRemove, onSave, request }: SavePlaceSheetProps) {
   const styles = useThemedStyles(createStyles);
+  const shown = useSheetsClosed(request != null);
   return (
-    <Modal animationType="fade" onRequestClose={onCancel} statusBarTranslucent={true} transparent={true} visible={request != null}>
+    <Modal animationType="fade" onRequestClose={onCancel} statusBarTranslucent={true} transparent={true} visible={shown}>
       <View style={styles.center}>
         <Pressable accessibilityLabel="Cancel" onPress={onCancel} style={StyleSheet.absoluteFill} testID="save-place-backdrop" />
         {/* Keyed by its place, so each request starts the form afresh. */}

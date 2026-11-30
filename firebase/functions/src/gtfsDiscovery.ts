@@ -12,6 +12,8 @@ import {
   loadRouteStopTimes,
 } from './gtfsStaticData';
 import { displayRouteColor } from './routeColors';
+import { stationEntrances } from './stationEntrances';
+import subwayTransferRows from './subwayTransfers.json';
 import { walkingMeters, walkingPath } from './walkingGraph';
 
 export type NearbyStop = {
@@ -469,9 +471,13 @@ export type StopTransfer = { agencyId: AgencyId; agencyDisplayName: string; rout
 const STATION_AGENCIES = new Set<AgencyId>(['subway', 'lirr', 'metronorth', 'nycferry', 'siferry', 'path']);
 const STATION_TRANSFER_METERS = 250;
 const STOP_TRANSFER_METERS = 120;
+/** Two bus lines' stops this close are at the same corner. */
+const SHARED_CORNER_METERS = 40;
+/** Subway station -> the stations joined to it (the MTA feed's transfers.txt, which a published snapshot leaves out). */
+const SUBWAY_TRANSFERS: Record<string, readonly string[]> = subwayTransferRows;
 const GRID_DEGREES = 0.005;
 
-type GridStop = { lat: number; lon: number; routeIds: Set<string> };
+type GridStop = { stopId: string; stationId: string; lat: number; lon: number; routeIds: Set<string> };
 const gridCache = new Map<AgencyId, Promise<Map<string, GridStop[]>>>();
 const transferCache = new Map<string, Promise<Record<string, StopTransfer[]>>>();
 const gridKey = (row: number, col: number) => `${row}:${col}`;
@@ -488,7 +494,7 @@ function stopGrid(agencyId: AgencyId): Promise<Map<string, GridStop[]>> {
       if (!stop) continue;
       const key = gridKey(Math.floor(stop.lat / GRID_DEGREES), Math.floor(stop.lon / GRID_DEGREES));
       const cell = grid.get(key) ?? [];
-      cell.push({ lat: stop.lat, lon: stop.lon, routeIds });
+      cell.push({ stopId, stationId: stop.parentStation ?? stopId, lat: stop.lat, lon: stop.lon, routeIds });
       grid.set(key, cell);
     }
     return grid;
@@ -497,25 +503,105 @@ function stopGrid(agencyId: AgencyId): Promise<Map<string, GridStop[]>> {
   return promise;
 }
 
-async function routesNear(agencyId: AgencyId, lat: number, lon: number, radius: number): Promise<Set<string>> {
+async function stopsNear(agencyId: AgencyId, lat: number, lon: number, radius: number): Promise<{ stop: GridStop; meters: number }[]> {
   const grid = await stopGrid(agencyId);
   const row = Math.floor(lat / GRID_DEGREES);
   const col = Math.floor(lon / GRID_DEGREES);
-  const routeIds = new Set<string>();
+  const near: { stop: GridStop; meters: number }[] = [];
   for (let dr = -1; dr <= 1; dr++) {
     for (let dc = -1; dc <= 1; dc++) {
       for (const stop of grid.get(gridKey(row + dr, col + dc)) ?? []) {
-        if (haversineMeters(lat, lon, stop.lat, stop.lon) <= radius) stop.routeIds.forEach((id) => routeIds.add(id));
+        const meters = haversineMeters(lat, lon, stop.lat, stop.lon);
+        if (meters <= radius) near.push({ stop, meters });
       }
     }
   }
-  return routeIds;
+  return near;
+}
+
+/** Meters from a stop to the nearest way into a station, or to the station itself when its entrances aren't known. */
+function metersToStation(agencyId: AgencyId, stationId: string, from: { lat: number; lon: number }, toPoint: number): number {
+  const entrances = stationEntrances(agencyId, stationId);
+  return entrances.length > 0 ? Math.min(...entrances.map((entrance) => haversineMeters(from.lat, from.lon, entrance.lat, entrance.lon))) : toPoint;
+}
+
+/**
+ * Which of a route's stops (by index) to change at for each of another agency's, or its own, lines.
+ * A line is only listed at the stop nearest to where it calls, not at each one within reach: a
+ * station's lines at the route's stop nearest that station, and a bus line crossing a bus route at
+ * the stops sharing a corner with it or, where none does, the nearest one.
+ */
+async function transferStops(agencyId: AgencyId, stops: readonly { stopId: string; lat: number; lon: number }[], other: AgencyId): Promise<Map<string, Set<number>>> {
+  const betweenBuses = !STATION_AGENCIES.has(agencyId) && !STATION_AGENCIES.has(other);
+  const listed = new Map<string, Set<number>>();
+  const list = (id: string, index: number) => listed.set(id, (listed.get(id) ?? new Set()).add(index));
+
+  if (betweenBuses) {
+    const metersByRoute = new Map<string, Map<number, number>>();
+    for (const [index, { lat, lon }] of stops.entries()) {
+      for (const { stop, meters } of await stopsNear(other, lat, lon, STOP_TRANSFER_METERS)) {
+        for (const id of stop.routeIds) {
+          const byStop = metersByRoute.get(id) ?? new Map<number, number>();
+          metersByRoute.set(id, byStop.set(index, Math.min(meters, byStop.get(index) ?? Infinity)));
+        }
+      }
+    }
+    for (const [id, byStop] of metersByRoute) {
+      // Stops in a row that are near the line: one crossing, or a stretch of road they share.
+      let run: [index: number, meters: number][] = [];
+      const closeRun = () => {
+        const shared = run.filter(([, meters]) => meters <= SHARED_CORNER_METERS);
+        const kept = shared.length > 0 ? shared : run.filter(([, meters]) => meters === Math.min(...run.map(([, each]) => each))).slice(0, 1);
+        for (const [index] of kept) list(id, index);
+        run = [];
+      };
+      for (let index = 0; index < stops.length; index += 1) {
+        const meters = byStop.get(index);
+        if (meters !== undefined) run.push([index, meters]);
+        else if (run.length > 0) closeRun();
+      }
+      if (run.length > 0) closeRun();
+    }
+    return listed;
+  }
+
+  // The other agency's stations (or bus stops) near the route, each with its lines and the route's nearest stop.
+  const places = new Map<string, { routeIds: Set<string>; index: number; meters: number }>();
+  const byStation = STATION_AGENCIES.has(other);
+  // Subway stations a block apart with no passage between them aren't a transfer.
+  const withinSubway = agencyId === 'subway' && other === agencyId;
+  const { stopsById } = loadAgencyStaticData(agencyId);
+  for (const [index, at] of stops.entries()) {
+    const reached = new Map<string, { routeIds: Set<string>; meters: number }>();
+    const station = stopsById.get(at.stopId)?.parentStation ?? at.stopId;
+    for (const { stop, meters } of await stopsNear(other, at.lat, at.lon, STATION_TRANSFER_METERS)) {
+      if (withinSubway && stop.stationId !== station && !SUBWAY_TRANSFERS[station]?.includes(stop.stationId)) continue;
+      const id = byStation ? stop.stationId : stop.stopId;
+      const place = reached.get(id) ?? { routeIds: new Set<string>(), meters: Infinity };
+      stop.routeIds.forEach((routeId) => place.routeIds.add(routeId));
+      place.meters = Math.min(place.meters, meters);
+      reached.set(id, place);
+    }
+    for (const [id, { routeIds, meters: toPoint }] of reached) {
+      // Entrances tell apart two bus stops by one station; a train's own platforms are measured station to station.
+      const meters = byStation && !STATION_AGENCIES.has(agencyId) ? metersToStation(other, id, at, toPoint) : toPoint;
+      const place = places.get(id);
+      if (!place) places.set(id, { routeIds, index, meters });
+      else {
+        routeIds.forEach((routeId) => place.routeIds.add(routeId));
+        if (meters < place.meters) Object.assign(place, { index, meters });
+      }
+    }
+  }
+  for (const { routeIds, index } of places.values()) for (const id of routeIds) list(id, index);
+  return listed;
 }
 
 /**
  * For each stop of a route's direction, the other lines a rider can change to there: the agency's
- * other routes at that station and any agency's lines a short walk away. Rail, subway and ferry
- * first, then buses, each in name order. Cached per route and direction for the instance.
+ * other routes at that station and any agency's lines a short walk away (transferStops picks the
+ * stop). Rail, subway and ferry first, then buses, each in name order. Cached per route and
+ * direction for the instance.
  */
 export function getRouteTransfers(agencyId: AgencyId, routeId: string, directionId: 0 | 1): Promise<Record<string, StopTransfer[]>> {
   const cacheKey = `${agencyId}:${routeId}:${directionId}`;
@@ -525,22 +611,16 @@ export function getRouteTransfers(agencyId: AgencyId, routeId: string, direction
     const result: Record<string, StopTransfer[]> = {};
     const geometry = await getRouteGeometry(agencyId, routeId, directionId);
     if (!geometry) return result;
-    const agencies = availableAgencyIds();
-    for (const stop of geometry.stops) {
-      const transfers: StopTransfer[] = [];
-      for (const other of agencies) {
-        const radius = STATION_AGENCIES.has(agencyId) || STATION_AGENCIES.has(other) ? STATION_TRANSFER_METERS : STOP_TRANSFER_METERS;
-        const { routesById } = loadAgencyStaticData(other);
-        for (const id of await routesNear(other, stop.lat, stop.lon, radius)) {
-          if (other === agencyId && id === routeId) continue;
-          const route = routesById.get(id);
-          if (!route) continue;
-          transfers.push({ agencyId: other, agencyDisplayName: agencyConfig(other).displayName, routeId: id, shortName: route.shortName, color: displayRouteColor(other, route) });
-        }
+    for (const other of availableAgencyIds()) {
+      const { routesById } = loadAgencyStaticData(other);
+      for (const [id, indexes] of await transferStops(agencyId, geometry.stops, other)) {
+        const route = routesById.get(id);
+        if (!route || (other === agencyId && id === routeId)) continue;
+        const transfer: StopTransfer = { agencyId: other, agencyDisplayName: agencyConfig(other).displayName, routeId: id, shortName: route.shortName, color: displayRouteColor(other, route) };
+        for (const index of indexes) (result[geometry.stops[index]!.stopId] ??= []).push(transfer);
       }
-      transfers.sort((a, b) => MODE_RANK[a.agencyId] - MODE_RANK[b.agencyId] || a.shortName.localeCompare(b.shortName, undefined, { numeric: true }));
-      if (transfers.length > 0) result[stop.stopId] = transfers;
     }
+    for (const transfers of Object.values(result)) transfers.sort((a, b) => MODE_RANK[a.agencyId] - MODE_RANK[b.agencyId] || a.shortName.localeCompare(b.shortName, undefined, { numeric: true }));
     return result;
   })();
   transferCache.set(cacheKey, promise);

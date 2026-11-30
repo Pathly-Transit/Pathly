@@ -1,7 +1,7 @@
-// Adds each subway entrance's corner ("Broadway & W 34 St, NE corner") or street and side ("31 St, west side") as the last element of its row
+// Adds each subway entrance's corner ("Broadway & W 34th St, NE corner") or street and side ("31st St, W side") as the last element of its row
 // in mobile/src/data/subwayEntrances.json and firebase/functions/src/subwayEntrances.json. No entrance
 // data names streets, so they're the nearest OpenStreetMap roads, from the map build's extract.
-// Run from the repo root after generate-subway-entrances.mjs:
+// Run from the repo root after generate-subway-entrances.mjs, then add-entrance-directions.mjs:
 //   node scripts/add-entrance-streets.mjs <roads1_pbf_new-york.ndjson>
 import { createReadStream, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -70,15 +70,16 @@ for await (const line of createInterface({ input: createReadStream(roadsFile) })
   }
 }
 
-const WORDS = { Street: 'St', Avenue: 'Av', Boulevard: 'Blvd', Road: 'Rd', Place: 'Pl', Parkway: 'Pkwy', Square: 'Sq', Drive: 'Dr', Lane: 'Ln', Court: 'Ct', Highway: 'Hwy', Plaza: 'Plz', Terrace: 'Ter', Expressway: 'Expy', Turnpike: 'Tpke' };
-/** The MTA's own style: "West 34th Street" is "W 34 St", "5th Avenue" is "5 Av". */
+const WORDS = { Street: 'St', Avenue: 'Ave', Boulevard: 'Blvd', Road: 'Rd', Place: 'Pl', Parkway: 'Pkwy', Square: 'Sq', Drive: 'Dr', Lane: 'Ln', Court: 'Ct', Highway: 'Hwy', Plaza: 'Plz', Terrace: 'Ter', Expressway: 'Expy', Turnpike: 'Tpke' };
+/** "West 34th Street" is "W 34th St", "Park Avenue South" is "Park Ave S". */
 function shortName(name) {
   const words = name.split(' ');
   return words.map((word, index) => {
     if (word === 'Saint') return 'St';
-    if (index === 0 && words.length > 2 && /^(West|East|North|South)$/.test(word)) return word[0];
-    if (index > 0 && WORDS[word]) return WORDS[word];
-    return word.replace(/^(\d+)(st|nd|rd|th)$/, '$1');
+    if (index === 0 && (words.length > 2 || words[1] === 'Broadway') && /^(West|East|North|South)$/.test(word)) return word[0];
+    if (index > 0 && index === words.length - 1 && /^(West|East|North|South)$/.test(word)) return word[0];
+    if (index > 0 && word === 'Southwest') return 'SW';
+    return index > 0 && WORDS[word] ? WORDS[word] : word;
   }).join(' ');
 }
 
@@ -126,15 +127,15 @@ function placeAt(on, crossing) {
     const runsNorth = upright(stretches[0]) >= Math.SQRT1_2;
     const offset = runsNorth ? away[0] * north[1] - away[1] * north[0] : away[0] * -north[1] * Math.sign(north[0] || 1) + away[1] * Math.abs(north[0]);
     if (Math.abs(offset) < SIDE_METERS) return undefined;
-    return `${runsNorth ? (offset > 0 ? 'east' : 'west') : offset > 0 ? 'north' : 'south'} side`;
+    return `${runsNorth ? (offset > 0 ? 'E' : 'W') : offset > 0 ? 'N' : 'S'} side`;
   }
   const [avenue, street] = upright(stretches[0]) >= upright(stretches[1]) ? stretches : [stretches[1], stretches[0]];
   const [x, y] = avenue.north;
   const north = street.away[0] * x + street.away[1] * y;
   const east = avenue.away[0] * y - avenue.away[1] * x;
   if (Math.abs(north) < SIDE_METERS && Math.abs(east) < SIDE_METERS) return undefined;
-  if (Math.abs(north) < SIDE_METERS) return `${east > 0 ? 'east' : 'west'} side`;
-  if (Math.abs(east) < SIDE_METERS) return `${north > 0 ? 'north' : 'south'} side`;
+  if (Math.abs(north) < SIDE_METERS) return `${east > 0 ? 'E' : 'W'} side`;
+  if (Math.abs(east) < SIDE_METERS) return `${north > 0 ? 'N' : 'S'} side`;
   return `${north > 0 ? 'N' : 'S'}${east > 0 ? 'E' : 'W'} corner`;
 }
 
@@ -148,9 +149,9 @@ function streetAt({ near }) {
   const place = placeAt(on, crossing);
   const placed = (text) => (place ? `${text}, ${place}` : text);
   if (!crossing) return placed(name);
-  // Always the same way around, the avenue first: "7 Av & W 40 St".
+  // Always the same way around, the avenue first: "7th Ave & W 40th St".
   const other = shortName(crossing.name);
-  const numbered = (street) => /\d (St|Rd|Dr|Pl)$/.test(street);
+  const numbered = (street) => /\d(st|nd|rd|th) (St|Rd|Dr|Pl)$/.test(street);
   const swap = numbered(name) !== numbered(other) ? numbered(name) : name > other;
   return placed(swap ? `${other} & ${name}` : `${name} & ${other}`);
 }

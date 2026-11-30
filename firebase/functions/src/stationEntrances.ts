@@ -13,15 +13,17 @@ import subwayRows from './subwayEntrances.json';
  *
  * Each says which side of the station it's on (`corner`: the compass point from the station's own
  * point), or none when it's right at it. No source names an entrance's street; the subway's come
- * from the nearest OpenStreetMap roads (scripts/add-entrance-streets.mjs).
+ * from the nearest OpenStreetMap roads (scripts/add-entrance-streets.mjs). Where the two platforms
+ * have their own entrances, OpenStreetMap says which each reaches (scripts/add-entrance-directions.mjs),
+ * and a platform's stop id ("101N") finds only those that reach it.
  */
 
 export type EntranceKind = 'stair' | 'elevator' | 'escalator' | 'stair-escalator' | 'ramp' | 'street' | 'passage' | 'station-house' | 'walkway' | 'entrance';
 export type EntranceAccess = 'both' | 'entry' | 'exit';
 export type EntranceCorner = 'N' | 'NE' | 'E' | 'SE' | 'S' | 'SW' | 'W' | 'NW';
-export type StationEntrance = { lat: number; lon: number; kind: EntranceKind; access: EntranceAccess; corner?: EntranceCorner; /** The street it's on, or the two it's at the corner of, and where: "Broadway & W 34 St, NE corner". */ street?: string };
+export type StationEntrance = { lat: number; lon: number; kind: EntranceKind; access: EntranceAccess; corner?: EntranceCorner; /** The street it's on, or the two it's at the corner of, and where: "Broadway & W 34th St, NE corner". */ street?: string };
 
-type SubwayRow = [lat: number, lon: number, type: string, access: EntranceAccess, street?: string];
+type SubwayRow = [lat: number, lon: number, type: string, access: EntranceAccess, street?: string, only?: 'N' | 'S'];
 const SUBWAY = subwayRows as unknown as Record<string, SubwayRow[]>;
 
 /** Closer than this to the station's point, an entrance is at no side of it worth naming. */
@@ -51,6 +53,14 @@ export function entranceCorner(from: { lat: number; lon: number }, to: { lat: nu
   if (Math.hypot(east, north) < CENTER_METERS) return undefined;
   const bearing = ((Math.atan2(east, north) * 180) / Math.PI + 360) % 360;
   return CORNERS[Math.round(bearing / 45) % 8];
+}
+
+/** The rows that reach a platform: those known to reach only the other one are left out, unless that's all of them. */
+function rowsFor(stopId: string, rows: readonly SubwayRow[]): readonly SubwayRow[] {
+  const platform = /[NS]$/.exec(stopId)?.[0];
+  if (!platform) return rows;
+  const reaching = rows.filter(([, , , , , only]) => only === undefined || only === platform);
+  return reaching.length > 0 ? reaching : rows;
 }
 
 /** Where a station is and its published entrances, when the agency's whole timetable isn't loaded. */
@@ -94,7 +104,7 @@ export function stationEntrances(agencyId: AgencyId, stopId: string, source = st
   const entrances = published.length > 0
     ? published.map((point) => withCorner(station, { lat: point.lat, lon: point.lon, kind: 'entrance', access: 'both' }))
     : agencyId === 'subway'
-      ? (SUBWAY[stationId] ?? []).map(([lat, lon, type, access, street]) => withCorner(station, { lat, lon, kind: KINDS[type] ?? 'entrance', access, ...(street ? { street } : {}) }))
+      ? rowsFor(stopId, SUBWAY[stationId] ?? []).map(([lat, lon, type, access, street]) => withCorner(station, { lat, lon, kind: KINDS[type] ?? 'entrance', access, ...(street ? { street } : {}) }))
       : [];
   const order = (entrance: StationEntrance) => (entrance.corner ? CORNERS.indexOf(entrance.corner) : -1);
   return entrances.sort((a, b) => order(a) - order(b));

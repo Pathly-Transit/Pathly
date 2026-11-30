@@ -4,6 +4,7 @@ import { useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
 import { fontFamilies, typography } from '../theme/typography';
 import { PressableScale } from './PressableScale';
+import { useSheetsClosed } from './SheetPanel';
 import { radii } from '../theme/shape';
 
 type ConfirmDialogProps = {
@@ -24,8 +25,9 @@ type ConfirmDialogProps = {
 /** A centered yes/no prompt; React Native's Alert has no buttons on web, so this is drawn in-app. */
 export function ConfirmDialog({ body, cancelLabel = 'Cancel', confirmLabel, destructive = false, singleAction = false, onCancel, onConfirm, testID, title, visible }: ConfirmDialogProps) {
   const styles = useThemedStyles(createStyles);
+  const shown = useSheetsClosed(visible);
   return (
-    <Modal animationType="fade" onRequestClose={onCancel} statusBarTranslucent={true} transparent={true} visible={visible}>
+    <Modal animationType="fade" onRequestClose={onCancel} statusBarTranslucent={true} transparent={true} visible={shown}>
       <View style={styles.center}>
         <Pressable accessibilityLabel={cancelLabel} onPress={onCancel} style={StyleSheet.absoluteFill} testID={`${testID}-backdrop`} />
         <View accessibilityRole="alert" accessibilityViewIsModal={true} style={styles.card} testID={testID}>

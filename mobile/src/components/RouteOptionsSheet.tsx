@@ -1,12 +1,11 @@
 import type { ReactNode } from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { RoutePreference } from '../data/transit';
 import { useTheme, useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
-import { radii } from '../theme/shape';
 import { typography } from '../theme/typography';
-import { SheetPanel } from './SheetPanel';
+import { SheetModal, SheetPanel } from './SheetPanel';
 import { AnimatedSwitch } from './AnimatedSwitch';
 import { Icon, type IconName } from './Icon';
 import { PressableScale } from './PressableScale';
@@ -17,18 +16,15 @@ type Option<Id> = { id: Id; label: string; icon: IconName };
 function OptionsSheet({ children, onClose, testID, title }: { children: ReactNode; onClose: () => void; testID: string; title: string }) {
   const styles = useThemedStyles(createStyles);
   return (
-    <Modal animationType="fade" onRequestClose={onClose} statusBarTranslucent={true} transparent={true} visible={true}>
-      <View style={styles.viewport}>
-        <Pressable accessibilityLabel="Close" onPress={onClose} style={styles.backdrop} testID={`${testID}-backdrop`} />
-        <SheetPanel accessibilityViewIsModal={true} style={styles.sheet} testID={testID}>
-          <View style={styles.header}>
-            <Text style={styles.title}>{title}</Text>
-            <PressableScale accessibilityLabel="Close" accessibilityRole="button" hitSlop={8} onPress={onClose} testID={`${testID}-close`}><Icon name="close" size={26} /></PressableScale>
-          </View>
-          {children}
-        </SheetPanel>
-      </View>
-    </Modal>
+    <SheetModal backdropLabel="Close" backdropTestID={`${testID}-backdrop`} onClose={onClose} visible={true}>
+      <SheetPanel accessibilityViewIsModal={true} style={styles.sheet} testID={testID}>
+        <View style={styles.header}>
+          <Text style={styles.title}>{title}</Text>
+          <PressableScale accessibilityLabel="Close" accessibilityRole="button" hitSlop={8} onPress={onClose} testID={`${testID}-close`}><Icon name="close" size={26} /></PressableScale>
+        </View>
+        {children}
+      </SheetPanel>
+    </SheetModal>
   );
 }
 
@@ -90,9 +86,7 @@ export function FiltersSheet({ onClose, onSelect, options, selected }: { onClose
 }
 
 const createStyles = (colors: Palette) => StyleSheet.create({
-  viewport: { flex: 1, justifyContent: 'flex-end' },
-  backdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.scrim },
-  sheet: { width: '100%', maxWidth: 540, alignSelf: 'center', paddingHorizontal: 18, paddingTop: 18, paddingBottom: 30, borderTopLeftRadius: radii.sheet, borderTopRightRadius: radii.sheet, backgroundColor: colors.surface },
+  sheet: { width: '100%', maxWidth: 540, alignSelf: 'center', paddingHorizontal: 18, paddingTop: 18, paddingBottom: 30, backgroundColor: colors.surface },
   header: { flexDirection: 'row', alignItems: 'center', gap: 14, marginBottom: 6 },
   title: { flex: 1, color: colors.ink, ...typography.sectionHeading, fontSize: 18 },
   row: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
