@@ -4,7 +4,7 @@ How the Cloud Functions in `firebase/functions/` get their transit data, and how
 
 ## Transit timetable indexes
 
-The Functions read each agency's static GTFS feed from `firebase/functions/static_data/<agency>/`. Scanning the full `stop_times.txt` files on every cold start made the first nearby search take about 18 seconds. A build step therefore prepares small per-route stop-times and route-geometry files, plus a stop-to-routes index, under `static_data/<agency>/derived/`. These files are generated and not committed.
+The Functions read each agency's static GTFS feed from `firebase/functions/static_data/<agency>/`. Scanning the full `stop_times.txt` files on every cold start made the first nearby search take about 18 seconds. A build step therefore prepares small per-route stop-times and route-geometry files, plus a stop-to-routes index, under `static_data/<agency>/derived/`. The same step writes `routing.bin`, the agency's whole timetable in a compact form for the trip planner (see [Trip planning](#trip-planning)). These files are generated and not committed.
 
 ```sh
 npm --prefix firebase/functions run build:gtfs
@@ -30,17 +30,22 @@ Nearby picks the stop that is closest on foot, and trips draw their walks, using
 
 Streets change slowly, so rebuilding every few months, with the base map, is enough.
 
-## Trip planning (Google Routes API)
+## Trip planning
 
-Route Results gets real transit itineraries from the `planTrip` Cloud Function. The function calls the Google Routes API (`computeRoutes` in transit mode, with alternatives). It uses the same `GOOGLE_MAPS_API_KEY` secret as the other backend proxies, so the key never ships in the app.
+Route Results gets transit itineraries from the `planTrip` Cloud Function, which runs Pathly's own planner on the agencies' published timetables. No outside routing service is called, so a plan costs nothing per request. (Earlier versions called the Google Routes API; that API no longer needs to be enabled for planning.)
 
-Optional timetable preparation and intermediate-stop matching share a three-second budget after Google answers. Only agencies used by the returned trips are prepared, with at most three preparations in flight across requests on one instance. If that budget expires, routes use already active or bundled data and may omit optional stop details; live-feed enrichment has its own 2.5-second budget. A late snapshot may fill the shared hydration cache, but cannot replace active data until a later request prepares it. The `trip_static_data_budget_exceeded` log marks this fallback. This server-side behavior reaches existing installed apps after deploying `planTrip`; it does not require a new mobile build.
-
-- **Enable the API:** in the Google Cloud console for `pathly-b7f0f`, open **APIs & Services → Library**, find **Routes API**, and select **Enable**. If the server key has API restrictions (**APIs & Services → Credentials** → the key → **API restrictions**), add **Routes API** to the allowed list.
-- **Cost:** transit requests bill as **Routes: Compute Routes Essentials**. The first 10,000 requests per month are free, then $5 per 1,000. Each plan is one request. The app caches plans for 2 minutes and limits each rider to 20 plans per minute.
-- **Cap it:** to keep a bug from running past the free tier, lower the Routes API's per-day request quota. In **Google Maps Platform → Quotas**, select **Routes API**, choose **Edit** on the per-day quota, and enter a value such as 300 (about 9,000 a month).
-- **Fares:** Google returns fares for NYC subway and bus trips only. For trips that involve the LIRR, NICE, or Suffolk County Transit, `firebase/functions/src/tripFares.ts` estimates the fare from the agencies' published 2026 fares (the LIRR zone chart, flat bus fares, and transfer rules). The app labels these as estimates ("~$18.25"). Update those tables when fares change.
-- If planning fails, the function logs `trip_planning_unavailable` with Google's status, for example `PERMISSION_DENIED` when the API isn't enabled or the key isn't allowed to call it.
+- **How a trip is planned:**
+  - `transitNetwork.ts` merges every agency's `routing.bin` (see [Transit timetable indexes](#transit-timetable-indexes)) into one network.
+  - `transitRouter.ts` searches it with RAPTOR, a round-based transit routing algorithm. One search finds the fastest trip for each number of rides, up to five transfers.
+  - `tripPlanner.ts` adds the walks at each end and between stops, finds alternatives by leaving out the best trips' lines, and returns up to six itineraries in the format the app reads.
+- **Walks:** the planner looks for stops within 1.3 km of each end, and within 2.6 km where fewer than four lines are nearby. With "less walking" on, the limits are 700 m and 1.3 km. Walks between stops are estimated first, then checked against the walking graph (see [Walking-graph tiles](#walking-graph-tiles)) before a trip is offered.
+- **Cold starts:** a new instance loads every agency's timetable and builds the network before its first plan. On one CPU this took over a minute and hit the 60-second limit, so `planTrip` runs with 2 CPUs, 4 GiB of memory and a 300-second timeout, and the app waits up to 5 minutes. Each build logs `trip_planner_network_built` with the agencies, network size and time taken.
+- **A missing timetable:** if an agency's timetable can't be read, the network keeps that agency's last working version, logs `trip_planner_timetable_failed`, and tries again a few seconds later. An instance without prepared files builds each bundled feed's timetable in memory instead. The city buses always need prepared files.
+- **Places:** an endpoint sent with coordinates is used as is. One sent with only a place ID is located through Places API (New), using the `GOOGLE_MAPS_API_KEY` secret. This is the only Google call planning makes. A failed lookup logs `trip_planning_place_unavailable`.
+- **Live status:** after planning, each itinerary is checked against the live feeds, within a 2.5-second budget.
+- **Fares:** `firebase/functions/src/tripFares.ts` computes the fare for every itinerary from the agencies' published 2026 fares (the LIRR zone chart, flat bus fares, and transfer rules). Update those tables when fares change.
+- **Limits:** each rider can request 20 plans per minute, and the app caches plans for 2 minutes.
+- If planning fails, the function logs `trip_planning_unavailable` with the reason, and the app shows that trips couldn't be loaded.
 
 ## Live data sources
 

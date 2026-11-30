@@ -243,4 +243,4 @@ The Cloud Functions in `firebase/functions/` serve live departures, trip plans, 
 
 Backend credentials live in Firebase Secret Manager, never in `mobile/.env`. For the local emulator, copy `firebase/functions/.secret.local.example` to `firebase/functions/.secret.local`.
 
-For deploying or operating the backend, see [docs/backend.md](docs/backend.md). It covers secrets, the walking-tile build, the Routes API, the daily GTFS refresh, production setup, and App Check.
+For deploying or operating the backend, see [docs/backend.md](docs/backend.md). It covers secrets, the walking-tile build, trip planning, the daily GTFS refresh, production setup, and App Check.
