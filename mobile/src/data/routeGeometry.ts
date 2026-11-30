@@ -10,10 +10,10 @@ import type { LiveSource } from './transit';
  * `entrances`: the station's ways in and out, for subway and PATH stations (stationEntrances.ts).
  */
 export type GeometryStop = { stopId: string; name: string; lat: number; lon: number; offsetMinutes: number; entrances?: readonly StationEntrance[] };
-/** `path` is the agency's published track/street geometry (GTFS shapes); absent when it has none (or from an older backend), in which case the line joins the stops. */
-export type RouteGeometry = { headsign: string; stops: readonly GeometryStop[]; path?: readonly { lat: number; lon: number }[] };
+/** `path` is the agency's published track/street geometry (GTFS shapes); absent when it has none (or from an older backend), in which case the line joins the stops. `transfers` (each stop's other lines) come along when the backend has the route saved. */
+export type RouteGeometry = { headsign: string; stops: readonly GeometryStop[]; path?: readonly { lat: number; lon: number }[]; transfers?: StopTransfers };
 
-type RouteGeometryResponse = { headsign: string; stops: GeometryStop[]; path?: { lat: number; lon: number }[] };
+type RouteGeometryResponse = { headsign: string; stops: GeometryStop[]; path?: { lat: number; lon: number }[]; transfers?: StopTransfers };
 
 const getRouteGeometryCallable = callable<{ agencyId: string; routeId: string; directionId: 0 | 1 }, RouteGeometryResponse>('getRouteGeometry',
 );
@@ -53,8 +53,9 @@ export type LineTransfer = StationTransfer & { agencyId: LiveSource['agencyId'];
 
 /** Mirrors firebase/functions/src/gtfsDiscovery.ts's StopTransfer. */
 type StopTransfer = { agencyId: LiveSource['agencyId']; agencyDisplayName: string; routeId: string; shortName: string; color: string };
+type StopTransfers = Record<string, readonly StopTransfer[]>;
 
-const getRouteTransfersCallable = callable<{ agencyId: string; routeId: string; directionId: 0 | 1 }, { transfers: Record<string, StopTransfer[]> }>('getRouteTransfers');
+const getRouteTransfersCallable = callable<{ agencyId: string; routeId: string; directionId: 0 | 1 }, { transfers: StopTransfers }>('getRouteTransfers');
 const transfersCache = new Map<string, Promise<Readonly<Record<string, readonly LineTransfer[]>>>>();
 
 /** Forgets loaded transfers (tests that answer with their own). */
@@ -71,15 +72,16 @@ function transferMode(agencyId: LiveSource['agencyId']): TransferMode {
 
 /**
  * The other lines at each stop of a route's direction, keyed by stop id, from every agency's
- * real data. Empty (never an error) when it can't load, so the stop list simply has no badges.
+ * real data. They usually come with the route's stops; otherwise they're asked for. Empty (never an error) when it can't load, so the stop list simply has no badges.
  * Cached per route and direction for the app session.
  */
 export function fetchRouteTransfers(source: LiveSource, directionId: 0 | 1): Promise<Readonly<Record<string, readonly LineTransfer[]>>> {
   const cacheKey = `${source.agencyId}:${source.routeId}:${directionId}`;
   const cached = transfersCache.get(cacheKey);
   if (cached) return cached;
-  const promise = getRouteTransfersCallable({ agencyId: source.agencyId, routeId: source.routeId, directionId })
-    .then(({ data }) => Object.fromEntries(Object.entries(data.transfers).map(([stopId, transfers]) => [stopId, transfers.map((transfer): LineTransfer => ({
+  const promise = fetchRouteGeometry(source, directionId)
+    .then(async (geometry) => geometry?.transfers ?? (await getRouteTransfersCallable({ agencyId: source.agencyId, routeId: source.routeId, directionId })).data.transfers)
+    .then((found) => Object.fromEntries(Object.entries(found).map(([stopId, transfers]) => [stopId, transfers.map((transfer): LineTransfer => ({
       agency: transfer.agencyDisplayName,
       agencyId: transfer.agencyId,
       color: transfer.color,

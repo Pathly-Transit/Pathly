@@ -47,7 +47,27 @@ export function isAgencyAvailable(agencyId: AgencyId): boolean {
 /** The published snapshot version this instance read the agency from, or null for its committed copy (or none). */
 export function agencySnapshotVersion(agencyId: AgencyId): string | null {
   const version = activeDataRoots.get(agencyId)?.version;
-  return version && version !== 'bundled' ? version : null;
+  if (!version) return routingOnlyVersions.get(agencyId) ?? null;
+  return version !== 'bundled' ? version : null;
+}
+
+/** Agencies whose routing timetable alone was read (plannerPack.ts), by snapshot version. */
+const routingOnlyVersions = new Map<AgencyId, string>();
+
+export function setRoutingOnlyVersion(agencyId: AgencyId, version: string | null): void {
+  if (version === null) routingOnlyVersions.delete(agencyId);
+  else routingOnlyVersions.set(agencyId, version);
+}
+
+/** Whether only the agency's routing timetable is here: its stop times and the rest can't be read. */
+export function isRoutingOnly(agencyId: AgencyId): boolean {
+  return !activeDataRoots.has(agencyId) && routingOnlyVersions.has(agencyId);
+}
+
+/** Whether this instance holds the agency's whole published snapshot. */
+export function hasHydratedSnapshot(agencyId: AgencyId): boolean {
+  const version = activeDataRoots.get(agencyId)?.version;
+  return version !== undefined && version !== 'bundled';
 }
 
 /** The configured agencies whose timetables this instance can read (call after preparing them). */
@@ -545,6 +565,7 @@ export async function prepareAgencyStaticData(
 /** Unit-test isolation only. */
 export function resetGtfsStaticDataForTests(): void {
   activeDataRoots.clear();
+  routingOnlyVersions.clear();
   routeFileIndexes.clear();
   onDemandStopTimes.deleteWhere(() => true);
   onDemandGeometry.deleteWhere(() => true);

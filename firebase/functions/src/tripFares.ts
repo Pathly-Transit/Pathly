@@ -145,7 +145,7 @@ function fareLineLabel(step: TransitStep, system: string): string {
 }
 
 /** Builds the estimator over the LIRR stations (GTFS stops), for matching Google's stops to zones. */
-export function createFareEstimator(lirrStops: Iterable<GtfsStop>): FareEstimator {
+export function createFareEstimator(lirrStops: Iterable<Pick<GtfsStop, 'name' | 'lat' | 'lon'>>): FareEstimator {
   const stations = [...lirrStops].filter((stop) => LIRR_STATION_ZONES[stop.name] !== undefined);
   const zoneAt = (location: { lat: number; lng: number }): LirrZone | undefined => {
     let best: { zone: LirrZone; meters: number } | undefined;

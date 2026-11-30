@@ -5,7 +5,7 @@ import { haversineMeters } from './geo';
 import { AGENCY_CONFIGS, type AgencyId } from './gtfsAgencies';
 import { gtfsServiceDaysFor } from './gtfsServiceTime';
 import { agencySnapshotVersion, isAgencyAvailable, prepareAgencyStaticData, readRoutingTimetableFile } from './gtfsStaticData';
-import { decodeRoutingTimetable } from './routingTimetable';
+import { packedAgency, releasePackedAgency, type PackedAgency } from './plannerPack';
 import {
   TRANSFER_DETOUR,
   TransitNetwork,
@@ -30,7 +30,7 @@ import {
 import { legEntrances } from './stationEntrances';
 import { liveTripRefs, type LiveTripRef } from './tripLive';
 import type { TripRunRef } from './tripLiveTypes';
-import { gtfsClock, rememberRunSchedule, resolveSelectedRun, scheduledRun, scheduleVersionForTimetable } from './tripRunSchedule';
+import { decodeRunTimetable, gtfsClock, rememberRunSchedule, resolveSelectedRun, scheduledRun, scheduleVersionForTimetable } from './tripRunSchedule';
 import { recoveryNetwork, type RecoveryCoverage, type RecoveryNetwork } from './tripRecoveryNetwork';
 import { hasWalkingData, walkingMeters, walkingPath } from './walkingGraph';
 import { createWalkingTransfers, type TransferResolver, type TransferWalk } from './walkingTransfers';
@@ -126,21 +126,36 @@ export function setTransitNetworkForTests(network: TransitNetwork | null): void 
 
 async function buildNetwork(): Promise<LoadedNetwork | null> {
   const agencyIds = Object.keys(AGENCY_CONFIGS) as AgencyId[];
-  await Promise.all(agencyIds.map((agencyId) => prepareAgencyStaticData(agencyId).catch(() => undefined)));
-  const available = agencyIds.filter(isAgencyAvailable);
-  const key = available.map((agencyId) => `${agencyId}@${agencySnapshotVersion(agencyId) ?? 'bundled'}`).join(',');
+  const packed = new Map<AgencyId, PackedAgency>();
+  const startedPreparing = Date.now();
+  await Promise.all(agencyIds.map(async (agencyId) => {
+    const entry = await packedAgency(agencyId).catch(() => null);
+    if (entry) {
+      packed.set(agencyId, entry);
+      return;
+    }
+    await prepareAgencyStaticData(agencyId).catch(() => undefined);
+    releasePackedAgency(agencyId);
+  }));
+  const available = agencyIds.filter((agencyId) => packed.has(agencyId) || isAgencyAvailable(agencyId));
+  const key = available.map((agencyId) => `${agencyId}@${packed.get(agencyId)?.version ?? agencySnapshotVersion(agencyId) ?? 'bundled'}`).join(',');
   if (loaded?.key === key && (loaded.retryAt === undefined || Date.now() < loaded.retryAt)) return loaded;
   const started = Date.now();
   const previous = new Map(loaded?.network.parts.map((part) => [part.agencyId, part]) ?? []);
   const failed: AgencyId[] = [];
   const timetables = await Promise.all(available.map(async (agencyId) => {
-    const version = agencySnapshotVersion(agencyId) ?? 'bundled';
+    const entry = packed.get(agencyId);
+    const version = entry?.version ?? agencySnapshotVersion(agencyId) ?? 'bundled';
     const lastGood = previous.get(agencyId);
     if (lastGood?.version === version) return { agencyId, version, timetable: lastGood.timetable };
+    if (entry) {
+      rememberRunSchedule(agencyId, entry.timetable, version);
+      return { agencyId, version, timetable: entry.timetable };
+    }
     try {
       const file = await readRoutingTimetableFile(agencyId);
       if (file) {
-        const timetable = decodeRoutingTimetable(file);
+        const timetable = decodeRunTimetable(file);
         rememberRunSchedule(agencyId, timetable, version === 'bundled' ? null : version);
         return { agencyId, version, timetable };
       }
@@ -167,6 +182,8 @@ async function buildNetwork(): Promise<LoadedNetwork | null> {
     trips: network.tripCount,
     complete: failed.length === 0,
     missingAgencies: failed,
+    packed: packed.size,
+    prepareMs: started - startedPreparing,
     ms: Date.now() - started,
   });
   return { key, ...(failed.length > 0 ? { retryAt: Date.now() + NETWORK_RETRY_MS } : {}), network, router: new TransitRouter(network, MAX_ROUNDS), walks: new Map() };

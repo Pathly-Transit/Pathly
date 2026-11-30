@@ -53,7 +53,33 @@ export function entranceCorner(from: { lat: number; lon: number }, to: { lat: nu
   return CORNERS[Math.round(bearing / 45) % 8];
 }
 
-function withCorner(station: GtfsStop | undefined, entrance: Omit<StationEntrance, 'corner'>): StationEntrance {
+/** Where a station is and its published entrances, when the agency's whole timetable isn't loaded. */
+export type StationSource = { station(stopId: string): { id: string; point?: { lat: number; lon: number }; published: readonly { lat: number; lon: number }[] } };
+const stationSources = new Map<AgencyId, StationSource>();
+
+export function setStationSource(agencyId: AgencyId, source: StationSource | null): void {
+  if (source) stationSources.set(agencyId, source);
+  else stationSources.delete(agencyId);
+}
+
+/** The agency's loaded timetable as a station source, or null when it can't be read here. */
+export function loadedStations(agencyId: AgencyId): StationSource | null {
+  let data: ReturnType<typeof loadAgencyStaticData>;
+  try {
+    data = loadAgencyStaticData(agencyId);
+  } catch {
+    return null;
+  }
+  return {
+    station(stopId) {
+      const id = data.stopsById.get(stopId)?.parentStation ?? stopId;
+      const stop = data.stopsById.get(id);
+      return { id, ...(stop ? { point: { lat: stop.lat, lon: stop.lon } } : {}), published: data.entrancesByStation?.get(id) ?? [] };
+    },
+  };
+}
+
+function withCorner(station: { lat: number; lon: number } | undefined, entrance: Omit<StationEntrance, 'corner'>): StationEntrance {
   const corner = station ? entranceCorner(station, entrance) : undefined;
   return corner ? { ...entrance, corner } : entrance;
 }
@@ -62,16 +88,9 @@ function withCorner(station: GtfsStop | undefined, entrance: Omit<StationEntranc
  * The entrances and exits of the station `stopId` is (or is a platform of), clockwise from north;
  * empty when the agency publishes none for it, or its data isn't loaded.
  */
-export function stationEntrances(agencyId: AgencyId, stopId: string): StationEntrance[] {
-  let data;
-  try {
-    data = loadAgencyStaticData(agencyId);
-  } catch {
-    return [];
-  }
-  const stationId = data.stopsById.get(stopId)?.parentStation ?? stopId;
-  const station = data.stopsById.get(stationId);
-  const published = data.entrancesByStation?.get(stationId) ?? [];
+export function stationEntrances(agencyId: AgencyId, stopId: string, source = stationSources.get(agencyId) ?? loadedStations(agencyId)): StationEntrance[] {
+  if (!source) return [];
+  const { id: stationId, point: station, published } = source.station(stopId);
   const entrances = published.length > 0
     ? published.map((point) => withCorner(station, { lat: point.lat, lon: point.lon, kind: 'entrance', access: 'both' }))
     : agencyId === 'subway'
@@ -82,9 +101,9 @@ export function stationEntrances(agencyId: AgencyId, stopId: string): StationEnt
 }
 
 /** The route's stops, each with its station's entrances when it has any. */
-export function withStopEntrances<T extends { stopId: string }>(agencyId: AgencyId, stops: readonly T[]): (T & { entrances?: StationEntrance[] })[] {
+export function withStopEntrances<T extends { stopId: string }>(agencyId: AgencyId, stops: readonly T[], source?: StationSource): (T & { entrances?: StationEntrance[] })[] {
   return stops.map((stop) => {
-    const entrances = stationEntrances(agencyId, stop.stopId);
+    const entrances = stationEntrances(agencyId, stop.stopId, source);
     return entrances.length > 0 ? { ...stop, entrances } : stop;
   });
 }

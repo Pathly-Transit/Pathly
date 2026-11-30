@@ -1669,6 +1669,24 @@ export function readNearbyIndexObject(name: string): Promise<string | null> {
     });
 }
 
+// Every agency's routing timetable in one file (plannerPack.ts), for a cold trip planner.
+const PLANNER_PACK_OBJECT = `${SNAPSHOT_ROOT}/planner.bin`;
+
+export async function savePlannerPackObject(body: Buffer): Promise<void> {
+  await bucket().file(PLANNER_PACK_OBJECT).save(body, { contentType: 'application/octet-stream', resumable: false });
+}
+
+/** The planner pack, or null when there is none or it can't be read. */
+export function readPlannerPackObject(): Promise<Buffer | null> {
+  if (!remoteSnapshotsEnabled()) return Promise.resolve(null);
+  return withTimeout(bucket().file(PLANNER_PACK_OBJECT).download(), SNAPSHOT_CHECK_TIMEOUT_MS, 'planner pack read timed out')
+    .then(([data]) => data)
+    .catch((error: unknown) => {
+      if (!isNotFound(error)) logger.warn('Could not read the planner pack', { reason: error instanceof Error ? error.message : String(error) });
+      return null;
+    });
+}
+
 // Each route's line and stops (gtfsRouteShapes.ts), one small file per route.
 const routeShapeObject = (agencyId: AgencyId, routeId: string) => `${SNAPSHOT_ROOT}/route-shapes/${agencyId}/${encodeURIComponent(routeId)}.json`;
 

@@ -43,6 +43,7 @@ import { getRouteStatus } from './gtfsStatus';
 import { isInServiceArea } from './serviceArea';
 import { lookupStations, prepareStopSearch, saveStopSearchIndex, searchStops, type StationLookup } from './stopSearch';
 import { createFareEstimator } from './tripFares';
+import { packedAgency, packedStops, savePlannerPack } from './plannerPack';
 import { planTransitTrip, recoveryCoverageFor, warmTripPlanner } from './tripPlanner';
 import type { RecoveryCoverage } from './tripRecoveryNetwork';
 import {
@@ -169,6 +170,7 @@ export const refreshGtfsStaticData = onSchedule(
     } finally {
       // Even after one agency failed: the others' new lines still belong in the list.
       await saveCurrentLineIndex();
+      await saveCurrentPlannerPack();
       await saveCurrentNearbyIndex();
       await saveCurrentStopSearchIndex();
       await saveCurrentMapLines();
@@ -226,7 +228,30 @@ export async function saveCurrentStopSearchIndex(): Promise<void> {
 }
 
 /**
- * Saves each route's line and stops (gtfsRouteShapes.ts), so route view reads one small file. An
+ * Saves every agency's routing timetable in one file (plannerPack.ts), so a cold trip planner reads
+ * that instead of every snapshot. A failure is only logged: the planner then reads the snapshots.
+ */
+export async function saveCurrentPlannerPack(): Promise<void> {
+  const startedAt = Date.now();
+  try {
+    await prepareAllAgencyStaticData({ tolerant: true });
+    const { agencies, bytes } = await savePlannerPack(availableAgencyIds());
+    logger.info('Saved the planner pack', { event: 'planner_pack_saved', agencies, bytes, ms: Date.now() - startedAt });
+  } catch (error) {
+    logger.warn('Could not save the planner pack', { event: 'planner_pack_save_failed', reason: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+/** Every LIRR stop, for its fare zones: from the planner pack, else its timetable. */
+async function lirrStops(): Promise<Iterable<{ name: string; lat: number; lon: number }>> {
+  const packed = await packedAgency('lirr').catch(() => null);
+  if (packed) return packedStops(packed);
+  await prepareAgencyStaticData('lirr');
+  return loadAgencyStaticData('lirr').stopsById.values();
+}
+
+/**
+ * Saves each route's line, stops and transfers (gtfsRouteShapes.ts), so route view reads one small file. An
  * agency that fails is only logged: getRouteGeometry then reads its timetable.
  */
 export async function saveCurrentRouteShapes(): Promise<void> {
@@ -692,7 +717,7 @@ export const getRouteGeometry = onCall<RouteGeometryRequest>(protectedCallableOp
   if (directionId !== 0 && directionId !== 1) throw new HttpsError('invalid-argument', 'directionId must be 0 or 1');
   // The daily refresh's file for this route: a cold instance doesn't wait on the agency's timetable.
   const saved = await readRouteShape(agencyId, requiredString(data.routeId, 'routeId', 100), directionId);
-  if (saved) return { ...saved, stops: withStopEntrances(agencyId, saved.stops) };
+  if (saved) return { ...saved.geometry, stops: withStopEntrances(agencyId, saved.geometry.stops, saved.stations), transfers: saved.transfers };
   await prepareAgencyStaticData(agencyId);
   const routeId = requiredRouteId(agencyId, data.routeId);
 
@@ -738,10 +763,13 @@ export const getRouteTransfers = onCall<RouteGeometryRequest>(protectedCallableO
   await enforceCallableSecurity(request, 'getRouteTransfers', RATE_LIMITS.getRouteGeometry);
   const data = request.data ?? ({} as RouteGeometryRequest);
   const agencyId = requiredAgencyId(data.agencyId);
-  await prepareAgencyStaticData(agencyId);
-  const routeId = requiredRouteId(agencyId, data.routeId);
   const { directionId } = data;
   if (directionId !== 0 && directionId !== 1) throw new HttpsError('invalid-argument', 'directionId must be 0 or 1');
+  // Saved with the route's line, when it is: no timetable is loaded.
+  const saved = await readRouteShape(agencyId, requiredString(data.routeId, 'routeId', 100), directionId);
+  if (saved) return { transfers: saved.transfers };
+  await prepareAgencyStaticData(agencyId);
+  const routeId = requiredRouteId(agencyId, data.routeId);
   // Only the agencies with a stop near this route: a Long Island route doesn't download the city's buses.
   const geometry = await getRouteGeometryDiscovery(agencyId, routeId, directionId);
   await prepareAllAgencyStaticData({ agencyIds: agenciesNearStops(geometry?.stops ?? []) });
@@ -938,8 +966,7 @@ export const planTrip = onCall<PlanTripRequest & WarmupRequest, Promise<{ itiner
     await enforceCallableSecurity(request, 'planTrip', RATE_LIMITS.planTrip);
     // Opening search warms an instance, so it's loading while the rider picks a destination.
     if (request.data?.warmup === true) {
-      await Promise.all([prepareAgencyStaticData('lirr'), warmTripPlanner()]);
-      loadAgencyStaticData('lirr');
+      await Promise.all([lirrStops(), warmTripPlanner()]);
       return { warmed: true };
     }
     const nowMs = Date.now();
@@ -948,8 +975,8 @@ export const planTrip = onCall<PlanTripRequest & WarmupRequest, Promise<{ itiner
     if (![origin, destination].every((point) => isInServiceArea(point.lat, point.lng))) throw outOfArea();
 
     // Fares come from the agencies' published fare rules; the LIRR's depend on each station's zone.
-    await prepareAgencyStaticData('lirr');
-    const estimateFare = createFareEstimator(loadAgencyStaticData('lirr').stopsById.values());
+    const estimateFare = createFareEstimator(await lirrStops());
+    const planStartedMs = Date.now();
     let itineraries: Itinerary[];
     try {
       itineraries = await transitPlanner({ request: trip, origin, destination, nowMs, estimateFare });
@@ -957,11 +984,13 @@ export const planTrip = onCall<PlanTripRequest & WarmupRequest, Promise<{ itiner
       logger.error('Trip planning failed', { event: 'trip_planning_unavailable', reason: error instanceof Error ? error.message : String(error) });
       throw new HttpsError('unavailable', 'Trips could not be loaded right now.');
     }
+    const plannedMs = Date.now();
     const walkOnly = walkOnlyOption(trip, origin, destination, nowMs, itineraries);
     if (walkOnly) itineraries.push(walkOnly);
     // Each leg against the agencies' live feeds: cancelled trips, live times, missed connections.
     const recoveryCoverage = recoveryCoverageFor(itineraries);
     const checked = await addLiveStatus(itineraries, TRIP_LIVE_BUDGET_MS, nowMs, tripLiveLookup, undefined, tripAlertsLookup);
+    const checkedMs = Date.now();
     // A line that's suspended or delayed: plan around it too, and offer what runs normally first.
     const avoidRoutes = disruptedLines(checked);
     if (avoidRoutes.size > 0) {
@@ -971,6 +1000,7 @@ export const planTrip = onCall<PlanTripRequest & WarmupRequest, Promise<{ itiner
       checked.push(...around);
       checked.sort((a, b) => Date.parse(a.arrivalTime) - Date.parse(b.arrivalTime));
     }
+    logger.info('Planned a trip', { event: 'trip_planned', results: checked.length, readyMs: planStartedMs - nowMs, planMs: plannedMs - planStartedMs, liveMs: checkedMs - plannedMs, aroundMs: Date.now() - checkedMs });
     return { itineraries: orderByDisruption(checked, MAX_TRIP_RESULTS), ...(recoveryCoverage ? { recoveryCoverage } : {}) };
   },
 );

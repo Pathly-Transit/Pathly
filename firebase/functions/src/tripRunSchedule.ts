@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import type { AgencyId } from './gtfsAgencies';
 import { gtfsServiceDaysFor } from './gtfsServiceTime';
-import { agencySnapshotVersion, loadRouteStopTimes, readRoutingTimetableFile } from './gtfsStaticData';
+import { agencySnapshotVersion, isRoutingOnly, loadRouteStopTimes, readRoutingTimetableFile } from './gtfsStaticData';
 import { decodeRoutingTimetable, encodeRoutingTimetable, NO_DROP_OFF, NO_PICKUP, serviceRunsOn, type RoutingTimetable } from './routingTimetable';
 import type { ResolvedTripRun, ResolveRideGuideRunRequest, TripRunRef } from './tripLiveTypes';
 
@@ -20,6 +20,21 @@ export function scheduleVersionForTimetable(timetable: RoutingTimetable): string
   return version;
 }
 
+/** The version a timetable was saved with, so it isn't worked out again. */
+export function knowScheduleVersion(timetable: RoutingTimetable, version: string): void {
+  versions.set(timetable, version);
+}
+
+/**
+ * Decodes a routing timetable file, its version taken from the file itself: encoding the decoded
+ * timetable again gives the same bytes, and compressing a whole agency's takes far longer.
+ */
+export function decodeRunTimetable(file: Buffer): RoutingTimetable {
+  const timetable = decodeRoutingTimetable(file);
+  knowScheduleVersion(timetable, `routing-v1:${createHash('sha256').update(file).digest('hex')}`);
+  return timetable;
+}
+
 /** A prepared planner may share its already decoded agency; stale work cannot replace a newer root. */
 export function rememberRunSchedule(agencyId: AgencyId, timetable: RoutingTimetable, sourceVersion: string | null): void {
   if (agencySnapshotVersion(agencyId) !== sourceVersion) return;
@@ -34,7 +49,7 @@ async function scheduleFor(agencyId: AgencyId): Promise<Schedule | null> {
     sourceVersion,
     promise: readRoutingTimetableFile(agencyId).then((file) => {
       if (!file || agencySnapshotVersion(agencyId) !== sourceVersion) return null;
-      const timetable = decodeRoutingTimetable(file);
+      const timetable = decodeRunTimetable(file);
       return { timetable, version: scheduleVersionForTimetable(timetable) };
     }),
   };
@@ -110,7 +125,7 @@ export async function resolveSelectedRun(ref: TripRunRef): Promise<ResolvedTripR
   if (!schedule || sourceVersion !== agencySnapshotVersion(ref.agencyId)) return null;
   const run = scheduledRun(schedule.timetable, ref);
   if (!run) return null;
-  const rows = run.stops.every((stop) => stop.stopSequence !== undefined) ? undefined : (await loadRouteStopTimes(ref.agencyId, ref.routeId)).byTrip.get(ref.tripId);
+  const rows = isRoutingOnly(ref.agencyId) || run.stops.every((stop) => stop.stopSequence !== undefined) ? undefined : (await loadRouteStopTimes(ref.agencyId, ref.routeId)).byTrip.get(ref.tripId);
   if (sourceVersion !== agencySnapshotVersion(ref.agencyId)) return null;
   if (rows?.length) {
     const ordered = [...rows].sort((a, b) => a.stopSequence - b.stopSequence);

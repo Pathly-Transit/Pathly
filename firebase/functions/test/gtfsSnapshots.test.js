@@ -1639,7 +1639,8 @@ test('saved route shapes are read only while they match the published snapshot',
   global.fetch = async () => new Response(bytes);
   process.env.GTFS_USE_CLOUD_STORAGE = 'true';
   const toward = { headsign: 'Port Jefferson', stops: [{ stopId: 's1', name: 'Stony Brook', lat: 40.92, lon: -73.12, offsetMinutes: 0 }] };
-  const save = (snapshotVersion, format = ROUTE_SHAPES_FORMAT) => saveRouteShapeObject('lirr', 'a/b', JSON.stringify({ format, snapshotVersion, directions: [toward, null] }));
+  const transfers = { s1: [{ agencyId: 'suffolk', agencyDisplayName: 'Suffolk County Transit', routeId: '51', shortName: '51', color: '#0454A2' }] };
+  const save = (snapshotVersion, format = ROUTE_SHAPES_FORMAT) => saveRouteShapeObject('lirr', 'a/b', JSON.stringify({ format, snapshotVersion, directions: [toward, null], transfers: [transfers, {}], stations: { s1: { id: 's1', point: { lat: 40.92, lon: -73.12 }, published: [{ lat: 40.921, lon: -73.12 }] } } }));
   try {
     assert.equal(await refreshGtfsSnapshot('lirr'), 'published');
     resetGtfsSnapshotStateForTests();
@@ -1648,7 +1649,10 @@ test('saved route shapes are read only while they match the published snapshot',
     assert.equal(await readRouteShape('lirr', 'a/b', 0), null);
     await save(version);
     assert.ok(fakeBucket.objects.has('gtfs/v1/route-shapes/lirr/a%2Fb.json'), 'a route id never adds a folder');
-    assert.deepEqual(await readRouteShape('lirr', 'a/b', 0), toward);
+    const saved = await readRouteShape('lirr', 'a/b', 0);
+    assert.deepEqual([saved.geometry, saved.transfers], [toward, transfers]);
+    const { withStopEntrances } = require('../lib/stationEntrances');
+    assert.equal(withStopEntrances('lirr', toward.stops, saved.stations)[0].entrances[0].corner, 'N');
     assert.equal(await readRouteShape('lirr', 'a/b', 1), null);
     await save('an-older-version');
     assert.equal(await readRouteShape('lirr', 'a/b', 0), null);
