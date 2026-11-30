@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useAuth } from '../auth/AuthContext';
 import { visibleTrains } from '../data/liveTrains';
@@ -82,7 +82,7 @@ function lineReach(geometry: RouteGeometry, line: LegLine): LineReach | null {
  * vehicles still to reach the rider's stop, or carrying them, show: one past where they get off no
  * longer matters. Empty for rides with no live feed (or a backend that doesn't say which line a ride is).
  */
-export function useTripVehicles(itinerary: Itinerary | null | undefined, fallbackColor: string): { vehicles: readonly TripVehicle[]; approachLines: readonly TripApproachLine[] } {
+export function useTripVehicles(itinerary: Itinerary | null | undefined, fallbackColor: string): { vehicles: readonly TripVehicle[]; approachLines: readonly TripApproachLine[]; refresh: () => Promise<void> } {
   const lines = useMemo(() => legLines(itinerary, fallbackColor), [itinerary, fallbackColor]);
   const linesKey = lines.map((line) => `${line.key}@${line.boardStopId}>${line.alight.lat},${line.alight.lng}`).join('|');
   const { user } = useAuth();
@@ -93,23 +93,25 @@ export function useTripVehicles(itinerary: Itinerary | null | undefined, fallbac
   const reaches = geometry?.key === linesKey ? geometry.reaches : NO_REACHES;
   const now = useNow(POLL_MS);
   const appActive = useAppActive();
+  const loadRef = useRef<(() => Promise<void>) | null>(null);
 
   useEffect(() => {
     // Paused in the background; coming back refreshes right away.
     if (lines.length === 0 || !appActive) return undefined;
     let cancelled = false;
-    const load = () => {
-      void Promise.all(lines.map((line) => fetchRouteLiveData(line.source).then((data) => [line.key, data.vehicles] as const, () => null))).then((results) => {
+    const load = (): Promise<void> => (
+      Promise.all(lines.map((line) => fetchRouteLiveData(line.source).then((data) => [line.key, data.vehicles] as const, () => null))).then((results) => {
         if (cancelled) return;
         setLoaded((current) => {
           const next = new Map(current?.key === ownerKey ? current.byLine : []);
           for (const result of results) if (result) next.set(result[0], result[1]);
           return { key: ownerKey, byLine: next };
         });
-      });
-    };
-    load();
-    const timer = setInterval(load, POLL_MS);
+      })
+    );
+    loadRef.current = load;
+    void load();
+    const timer = setInterval(() => { void load(); }, POLL_MS);
     // The line's shape (cached for the session), once per ride.
     void Promise.all(lines.map((line) => (line.directionId === 0 || line.directionId === 1
       ? fetchRouteGeometry(line.source, line.directionId).then((geometry) => {
@@ -122,6 +124,7 @@ export function useTripVehicles(itinerary: Itinerary | null | undefined, fallbac
     return () => {
       cancelled = true;
       clearInterval(timer);
+      loadRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the lines themselves, not the itinerary object
   }, [linesKey, ownerKey, appActive]);
@@ -142,5 +145,6 @@ export function useTripVehicles(itinerary: Itinerary | null | undefined, fallbac
     }),
     [lines, reaches],
   );
-  return { vehicles, approachLines };
+  const refresh = useCallback(() => loadRef.current?.() ?? Promise.resolve(), []);
+  return { vehicles, approachLines, refresh };
 }

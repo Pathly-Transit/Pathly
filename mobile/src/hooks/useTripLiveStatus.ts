@@ -58,20 +58,23 @@ export function useTripLiveStatus({ uid, sessionId, itinerary, enabled = true }:
   }, [enabled, uid, appActive, legs.length]);
   const [loaded, setLoaded] = useState<{ key: string; data: TripLiveResponse | null; refreshing: boolean } | null>(null);
   const inFlight = useRef<{ key: string; promise: Promise<TripLiveResponse | null> } | null>(null);
-  const refreshRef = useRef<(() => Promise<void>) | null>(null);
+  const refreshRef = useRef<((asked?: boolean) => Promise<void>) | null>(null);
 
   useEffect(() => {
     if (!enabled || !uid || !appActive || legs.length === 0) return undefined;
     let cancelled = false;
-    let working = false;
+    let working: object | null = null;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const request: TripLiveRequest = { version: 1, legs };
     const isCurrent = () => !cancelled && auth.currentUser?.uid === uid;
-    const refresh = async () => {
-      if (working || !isCurrent()) return;
+    // Asked for by the rider, it doesn't wait on a request the connection may have dropped under.
+    const refresh = async (asked = false) => {
+      if ((working && !asked) || !isCurrent()) return;
+      if (asked) inFlight.current = null;
       // Age the previous source as soon as foreground refresh starts, even if the RPC is slow.
       setNow(Date.now());
-      working = true;
+      const attempt = {};
+      working = attempt;
       clearTimeout(retry);
       setLoaded((previous) => ({ key, data: previous?.key === key ? previous.data : null, refreshing: true }));
       try {
@@ -82,16 +85,16 @@ export function useTripLiveStatus({ uid, sessionId, itinerary, enabled = true }:
           void pending.promise.finally(() => { if (inFlight.current === pending) inFlight.current = null; }).catch(() => undefined);
         }
         const data = await inFlight.current!.promise;
-        if (isCurrent()) {
+        if (isCurrent() && working === attempt) {
           setLoaded((previous) => {
             const last = previous?.key === key ? previous.data : null;
             return { key, data: data ? keepLastPredictions(last, data) : last, refreshing: false };
           });
         }
       } catch {
-        if (isCurrent()) setLoaded((previous) => ({ key, data: previous?.key === key ? previous.data : null, refreshing: false }));
-        if (!cancelled) retry = setTimeout(() => { void refresh(); }, TRIP_STATUS_RETRY_MS);
-      } finally { working = false; }
+        if (isCurrent() && working === attempt) setLoaded((previous) => ({ key, data: previous?.key === key ? previous.data : null, refreshing: false }));
+        if (!cancelled && working === attempt) retry = setTimeout(() => { void refresh(); }, TRIP_STATUS_RETRY_MS);
+      } finally { if (working === attempt) working = null; }
     };
     refreshRef.current = refresh;
     void refresh();
@@ -120,6 +123,6 @@ export function useTripLiveStatus({ uid, sessionId, itinerary, enabled = true }:
     // eslint-disable-next-line react-hooks/exhaustive-deps -- key covers the owner, trip and runs
   }, [key, enabled]);
 
-  const refresh = useCallback(() => { void refreshRef.current?.(); }, []);
+  const refresh = useCallback((): Promise<void> => refreshRef.current?.(true) ?? Promise.resolve(), []);
   return { statuses: loaded?.key === key ? loaded.data : null, refreshing: loaded?.key === key && loaded.refreshing, now, refresh };
 }

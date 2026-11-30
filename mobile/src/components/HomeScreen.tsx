@@ -1041,6 +1041,7 @@ export function HomeScreen() {
     userLocationStale: enrouteLocationState !== 'located',
     hurry: hurryUp,
     cursor: activeTrip.cursor,
+    refreshTimes: selectedStatus.refresh,
     leavesAt: activeTiming ? leaveBy(activeTiming.projectedItinerary, activeTrip.cursor, firstWalkLeft) : null,
     ride: tripRide,
     startedAutomatically: autoStartedTripId === activeTrip.itinerary.id,

@@ -258,15 +258,25 @@ export function quickDepartureOptions(options: readonly LegDepartureOption[], co
   const start = selectedIndex >= 0 && (firstReachable < 0 || selectedIndex < firstReachable) ? selectedIndex : Math.max(0, firstReachable);
   const shown = options.slice(start).filter((option) => option.reachable || option.selected).slice(0, count);
   const selected = options[selectedIndex];
-  // The taken departure is always among them, even when it's later than the first few.
-  if (selected && !shown.includes(selected)) shown.splice(count - 1, 1, selected);
-  return shown;
+  // The one that gets there first (when a slower one leaves before it) and the taken one are always
+  // among them, even when they're later than the first few.
+  const first = options.some((option) => option.lineKey !== options[0]!.lineKey) ? firstToArrive(options) : undefined;
+  const kept = [first, selected].filter((option): option is LegDepartureOption => option !== undefined);
+  for (const option of kept) {
+    if (shown.includes(option)) continue;
+    const spare = shown.length < count ? -1 : shown.findLastIndex((other) => !kept.includes(other));
+    shown.splice(spare < 0 ? shown.length : spare, spare < 0 ? 0 : 1, option);
+  }
+  return shown.sort((a, b) => options.indexOf(a) - options.indexOf(b));
 }
 
-/** The departures of the line the leg is on, of all its lines'. */
-export function selectedLineOptions(options: readonly LegDepartureOption[]): LegDepartureOption[] {
-  const line = options.find((option) => option.selected)?.lineKey;
-  return line === undefined ? [...options] : options.filter((option) => option.lineKey === line);
+/** Of the departures that can be made, the one that gets there first, when it isn't simply the next to leave. */
+export function firstToArrive(options: readonly LegDepartureOption[]): LegDepartureOption | undefined {
+  const makeable = options.filter((option) => option.reachable);
+  const next = makeable[0];
+  if (!next) return undefined;
+  const first = makeable.reduce((best, option) => (ms(option.arrives) < ms(best.arrives) ? option : best));
+  return first === next ? undefined : first;
 }
 
 const SAME_STOP_METERS = 100;

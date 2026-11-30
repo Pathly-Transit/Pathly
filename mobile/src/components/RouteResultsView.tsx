@@ -3,6 +3,7 @@ import { Platform, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { SearchPlace } from '../data/placesSearch';
+import { tripAlternateLines } from '../data/tripAlternates';
 import { rideLineKey, rideLines } from '../data/tripDepartures';
 import { formatTripTimeChoice, type RoutePreference, type TripTimeChoice } from '../data/transit';
 import {
@@ -245,6 +246,7 @@ export function RouteResultsView({
       walkLimitMissed: maxWalkMinutes !== null && withinWalk === null && byMode.length > 0,
     };
   }, [enabledModes, maxWalkMinutes, planned, preference, travelPreferences.fareType, walkOnlyMaxMinutes]);
+  const alternateLines = useMemo(() => tripAlternateLines(visibleItineraries[0]), [visibleItineraries]);
   const notStepFree = useNotStepFreeTrips(visibleItineraries, stepFree);
   // Trips a wheelchair can't finish go last; the order is otherwise kept.
   const listedItineraries = notStepFree.size === 0 ? visibleItineraries : [...visibleItineraries].sort((a, b) => Number(notStepFree.has(a.id)) - Number(notStepFree.has(b.id)));
@@ -263,9 +265,7 @@ export function RouteResultsView({
   }, [autoRefresh, refresh]);
   const updatedLabel = plan.status !== 'loaded'
     ? ''
-    : plan.refreshing
-      ? 'Updating…'
-      : now - plan.fetchedAt < 60_000 ? 'Updated just now' : `Updated ${Math.round((now - plan.fetchedAt) / 60_000)} min ago`;
+    : now - plan.fetchedAt < 60_000 ? 'Updated just now' : `Updated ${Math.round((now - plan.fetchedAt) / 60_000)} min ago`;
   const storedOriginPoint = placePoint(criteria.originPlace);
   const originPoint = storedOriginPoint ?? (origin === CURRENT_LOCATION_LABEL
     ? (riderLocation ? { lat: riderLocation.latitude, lng: riderLocation.longitude } : null)
@@ -303,6 +303,7 @@ export function RouteResultsView({
     );
   }
 
+  const refreshing = plan.status === 'loading' || (plan.status === 'loaded' && plan.refreshing);
   const problem = plan.status === 'problem' ? PROBLEM_COPY[plan.problem] : null;
 
   const mapButtons = (
@@ -378,6 +379,7 @@ export function RouteResultsView({
         holdCamera={heldCamera}
         // Pannable and zoomable above the results sheet, which scrolls over it.
         interactive={true}
+        alternateLines={alternateLines}
         itinerary={visibleItineraries[0] ?? null}
         onUserCameraChange={(camera) => {
           lastMapCamera.current = { camera, tripKey };
@@ -411,7 +413,7 @@ export function RouteResultsView({
         // Just below the trip card, moving with it and the sheet.
         mapOverlay={
           <View pointerEvents="box-none" style={[styles.refreshButton, thumb.anchor(16), { top: tripCardBottom + 12 }]}>
-            <MapControlButton accessibilityLabel="Refresh route results" icon="refresh" onPress={refresh} testID="refresh-results" />
+            <MapControlButton accessibilityLabel="Refresh route results" busy={refreshing} icon="refresh" onPress={refresh} testID="refresh-results" />
           </View>
         }
         mapHeight={mapHeight}
@@ -545,11 +547,11 @@ export function RouteResultsView({
                             {step.kind === 'walk' ? (
                               <Icon color={colors.mutedInk} name="travel" size={18} testID={`itinerary-walk-${itinerary.id}-${partIndex}`} />
                             ) : (
-                              // Lines that go the same way are one ride: "R or W".
-                              rideLines(step).map((line, lineIndex) => (
-                                <View key={rideLineKey(line)} style={styles.segmentGroup}>
-                                  {lineIndex > 0 ? <Text style={styles.orLine}>or</Text> : null}
+                              // Lines that go the same way are one ride, their badges side by side.
+                              <View style={styles.rideLines}>
+                                {rideLines(step).map((line) => (
                                   <RouteBadge
+                                    key={rideLineKey(line)}
                                     agency={line.agency.name}
                                     alert={!!line.alerts?.length}
                                     color={line.line.color ?? colors.primary}
@@ -558,8 +560,8 @@ export function RouteResultsView({
                                     size="small"
                                     textColor={line.line.textColor}
                                   />
-                                </View>
-                              ))
+                                ))}
+                              </View>
                             )}
                             {partIndex < parts.length - 1 ? <Icon color={colors.mutedInk} name="forward" size={14} /> : null}
                           </View>
@@ -670,7 +672,7 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   segmentColumn: { minWidth: 0, flex: 1 },
   segmentColumnLargeText: { flexGrow: 0 },
   segmentRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4 },
-  orLine: { color: colors.mutedInk, ...typography.metadata, fontSize: 11 },
+  rideLines: { flexDirection: 'row', alignItems: 'center', gap: 2 },
   segmentGroup: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   nextRide: { marginTop: 6, color: colors.mutedInk, ...typography.metadata, fontSize: 10 },
   nextRideLive: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start' },

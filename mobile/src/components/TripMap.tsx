@@ -14,6 +14,8 @@ import { fontFamilies } from '../theme/typography';
 import { DestinationPinMarker } from './DestinationPinMarker';
 import { RiderLocationMarker } from './RiderLocationMarker';
 import { Icon } from './Icon';
+import { PressableScale } from './PressableScale';
+import { RouteBadge } from './RouteBadge';
 import { SavedPlaceMarkers } from './SavedPlaceMarkers';
 import { LiveVehicleMarker, zoomToFrame } from './RouteMap';
 
@@ -23,6 +25,8 @@ const CURRENT_WIDTH = 8;
 const COMPLETED_WIDTH = 4;
 const COMPLETED_OPACITY = 0.5;
 const APPROACH_ALPHA = 0.35;
+/** A line the ride could be taken on instead: behind the one taken. */
+const ALTERNATE_ALPHA = 0.4;
 // Walks are plain round gray dots, wide enough to read from far out.
 const WALK_WIDTH = 6;
 /** A walk inside a station (to its platform from the entrance, or out to the exit): thin, it isn't on the street yet. */
@@ -73,7 +77,9 @@ function openingCamera(points: readonly { lat: number; lng: number }[]): { cente
  * A planned trip on a real map: each leg in its line's color, walking dotted, a marker at every
  * stop. Interactive maps pan and zoom, label a tapped stop, and offer to re-frame the whole trip.
  */
-export function TripMap({ centerOnUserRequest = 0, destination, focusStop, followLocation, followUser, holdCamera, interactive = false, itinerary, navigationProgress, onFollowModeChange, onUserCameraChange, onUserPan, onVehiclePress, origin, padding = FIT_PADDING, testID = 'trip-map', userLocation, userLocationStale = false, vehicles = [], approachLines = [] }: TripMapProps) {
+const NO_LINES: NonNullable<TripMapProps['alternateLines']> = [];
+
+export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, destination, focusStop, followLocation, followUser, holdCamera, interactive = false, itinerary, navigationProgress, onAlternatePress, onFollowModeChange, onUserCameraChange, onUserPan, onVehiclePress, origin, padding = FIT_PADDING, testID = 'trip-map', userLocation, userLocationStale = false, vehicles = [], approachLines = [] }: TripMapProps) {
   const mapRef = useRef<MapCanvasRef>(null);
   // A held camera is where the rider had left this map; it opens there instead of on the trip.
   const holding = holdCamera != null;
@@ -94,7 +100,8 @@ export function TripMap({ centerOnUserRequest = 0, destination, focusStop, follo
   const progressStops = navigationProgress?.stops;
   const stops = useMemo(() => progressStops ? [...progressStops.filter((stop) => stop.visible), ...trip.stops.filter((stop) => stop.kind === 'entrance')] : trip.stops, [progressStops, trip.stops]);
   const destinationStop = stops.find((stop) => stop.kind === 'end');
-  const bounds = trip.bounds;
+  // With the other lines, so taking one doesn't frame the trip differently.
+  const bounds = useMemo(() => (alternateLines.length > 0 ? [...trip.bounds, ...alternateLines.flatMap((line) => line.path)] : trip.bounds), [alternateLines, trip.bounds]);
   const coordinates = useMemo(() => bounds.map(toPoint), [bounds]);
   const coordinatesKey = useMemo(() => coordinates.map((point) => `${point.latitude},${point.longitude}`).join(';'), [coordinates]);
   const hasNavigationProgress = navigationProgress != null;
@@ -236,6 +243,12 @@ export function TripMap({ centerOnUserRequest = 0, destination, focusStop, follo
     }];
     // eslint-disable-next-line react-hooks/exhaustive-deps -- viaShown reads zoom and revealZooms
   }), [colors.mutedInk, colors.primary, colors.white, isDark, land, revealZooms, selected, stops, zoom]);
+  // The stops only the other lines make, faded like them, once zoomed in to the trip's own.
+  const alternateCircles = useMemo(() => alternateLines.flatMap((line): MapCircle[] => {
+    if (line.stops.length === 0 || zoom < (revealZooms.get(line.legIndex) ?? 0)) return [];
+    const color = fadedOver(themedRouteColor(line.color ?? colors.primary, isDark), land, ALTERNATE_ALPHA);
+    return line.stops.map((stop, index) => ({ key: `${line.key}-${index}`, coordinate: toPoint(stop.point), radius: 4.5, color: land, strokeColor: color, strokeWidth: 2, sortKey: 1, testID: `trip-map-alternate-stop-${line.key}-${index}` }));
+  }), [alternateLines, colors.primary, isDark, land, revealZooms, zoom]);
   const entrances = stops.flatMap((stop, index) => (stop.kind === 'entrance' && (entrancesShown || index === selected) ? [{ stop, index }] : []));
 
   return (
@@ -272,6 +285,17 @@ export function TripMap({ centerOnUserRequest = 0, destination, focusStop, follo
             zIndex={0}
           />
         ))}
+        {alternateLines.map((line) => (
+          <MapPolyline
+            color={withAlpha(themedRouteColor(line.color ?? colors.primary, isDark), ALTERNATE_ALPHA)}
+            coordinates={line.path.map(toPoint)}
+            id={`trip-alternate-${line.key}`}
+            key={`alternate-${line.key}`}
+            testID={`trip-map-alternate-${line.key}`}
+            width={TRANSIT_WIDTH}
+            zIndex={0}
+          />
+        ))}
         {legs.map((leg, index) => {
           const progressState = 'state' in leg ? leg.state as ProgressState : undefined;
           const completed = progressState === 'completed';
@@ -298,6 +322,15 @@ export function TripMap({ centerOnUserRequest = 0, destination, focusStop, follo
           testID="trip-map-stops"
           zIndex={4}
         />
+        <MapCircles circles={alternateCircles} id="trip-alternate-stops" testID="trip-map-alternate-stops" zIndex={1} />
+        {alternateLines.map((line) => (line.badgeAt ? (
+          // Names the faded line where it's apart from the one taken; tapped, it's taken.
+          <MapMarker coordinate={toPoint(line.badgeAt)} key={`alternate-badge-${line.key}`} testID={`trip-map-alternate-badge-${line.key}`} zIndex={1}>
+            <PressableScale accessibilityLabel={`Take the ${line.shortName}`} accessibilityRole="button" disabled={!onAlternatePress} onPress={() => onAlternatePress?.(line)} style={styles.alternateBadge}>
+              <RouteBadge agency={line.agency} color={themedRouteColor(line.color ?? colors.primary, isDark)} mode={line.mode} shortName={line.shortName} size="small" textColor={line.textColor} />
+            </PressableScale>
+          </MapMarker>
+        ) : null))}
         {/* The rider's saved places, under the trip's own markers. */}
         <SavedPlaceMarkers zIndex={0} zoom={zoom} />
         {entrances.map(({ stop, index }) => (
@@ -337,6 +370,7 @@ export function TripMap({ centerOnUserRequest = 0, destination, focusStop, follo
 
 const createStyles = (colors: Palette) => StyleSheet.create({
   entranceDot: { width: 18, height: 18, alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: '#FFFFFF', borderRadius: 6 },
+  alternateBadge: { opacity: 0.85 },
   label: { maxWidth: 240, paddingVertical: 6, paddingHorizontal: 10, borderRadius: 12, backgroundColor: colors.surface, shadowColor: colors.shadow, shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.2, shadowRadius: 6, elevation: 4 },
   labelText: { color: colors.ink, fontFamily: fontFamilies.bold, fontSize: 13 },
 });

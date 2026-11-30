@@ -96,7 +96,7 @@ export function RideGuideView({ follow: followTrip = null, live = null, timing =
   const boarded = followingSelection && (live!.guidance.phase === 'riding' || live!.guidance.phase === 'arrived');
   const departures = useMemo(() => (departureBase && !boarded ? legDepartureOptions(departureBase, choices, now) : []), [boarded, choices, now, departureBase]);
   const projection = useMemo(() => itinerary ? (followingSelection && timing ? timing : projectTripTiming(itinerary, null, clock)) : null, [clock, followingSelection, itinerary, timing]);
-  const { vehicles, approachLines } = useTripVehicles(itinerary, colors.primary);
+  const { vehicles, approachLines, refresh: refreshVehicles } = useTripVehicles(itinerary, colors.primary);
   // The trip has taken the pick: if it moves on later (that departure missed), the page goes with it.
   if (edited && live && candidate && sameRide(candidate, live.itinerary)) setEdited(false);
   // Once the ride is under way the map follows the rider, as Trip Details does.
@@ -170,6 +170,7 @@ export function RideGuideView({ follow: followTrip = null, live = null, timing =
       current={live && following?.cursor && followingSelection ? currentCard(live.itinerary, following.cursor) : null}
       interactiveMap={true}
       isFavorite={false}
+      onRefresh={() => Promise.all([following?.refreshTimes?.(), refreshVehicles()])}
       mapPanel={following?.adminPanel}
       locationSelected={following ? follow.following : centered}
       map={(

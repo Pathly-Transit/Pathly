@@ -39,14 +39,31 @@ it('polls exact selected runs, pauses, resumes immediately and never replans for
   hook.unmount();
 });
 
-it('coalesces manual and timed refreshes while a request is pending', async () => {
+it('coalesces timed refreshes while a request is pending', async () => {
   const pending = deferred<{ data: ReturnType<typeof nativeResponse> }>();
   mockCall.mockReturnValue(pending.promise);
   const hook = render();
-  await act(async () => { hook.result.current.refresh(); await jest.advanceTimersByTimeAsync(120_000); });
+  await act(async () => { await jest.advanceTimersByTimeAsync(120_000); });
   expect(mockCall).toHaveBeenCalledTimes(1);
   await act(async () => { pending.resolve({ data: nativeResponse([nativeObservation(1)]) }); });
   expect(hook.result.current.refreshing).toBe(false);
+  hook.unmount();
+});
+
+it('asks again when the rider refreshes over a request stuck without a connection', async () => {
+  const stuck = deferred<{ data: ReturnType<typeof nativeResponse> }>();
+  mockCall.mockReturnValueOnce(stuck.promise);
+  const hook = render();
+  await act(async () => {});
+  expect(hook.result.current.refreshing).toBe(true);
+  await act(async () => { await hook.result.current.refresh(); });
+  expect(mockCall).toHaveBeenCalledTimes(2);
+  expect(hook.result.current.refreshing).toBe(false);
+  const loaded = hook.result.current.statuses;
+  expect(loaded?.legs).toHaveLength(2);
+  // The stuck one's answer, come late, changes nothing.
+  await act(async () => { stuck.resolve({ data: nativeResponse([nativeObservation(1, { status: 'cancelled' })]) }); });
+  expect(hook.result.current.statuses).toBe(loaded);
   hook.unmount();
 });
 

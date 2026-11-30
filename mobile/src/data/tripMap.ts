@@ -4,6 +4,7 @@ import { subwayEntrancesAt } from './subwayEntrances';
 import { formatTripClock, type Itinerary, type LatLng, type TransitStep, type TripStep } from './tripPlanning';
 import { distanceMeters, type NavigationCursor, type NormalizedNavigationPlan } from './enrouteNavigation';
 import type { RouteLiveVehicle } from './transitLive';
+import type { TripAlternateLine } from './tripAlternates';
 import type { TransitMode } from '../components/RouteBadge';
 
 /** A live vehicle on one of a trip's rides, colored and drawn like that ride's line. */
@@ -41,6 +42,10 @@ export type TripMapProps = {
   vehicles?: readonly TripVehicle[];
   /** A vehicle tapped, by its trip id; vehicles aren't tappable without it. */
   onVehiclePress?: (tripId: string) => void;
+  /** Lines a ride could be taken on instead (tripAlternates.ts), drawn faded behind the one taken. */
+  alternateLines?: readonly TripAlternateLine[];
+  /** An alternate line's badge tapped: take it. */
+  onAlternatePress?: (line: TripAlternateLine) => void;
   /** Each ride's line leading up to where the rider boards (useTripVehicles). */
   approachLines?: readonly TripApproachLine[];
   /**

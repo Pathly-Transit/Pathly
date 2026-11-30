@@ -2,9 +2,10 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { distanceMeters, type NavigationCursor } from '../data/enrouteNavigation';
+import { tripAlternateLines } from '../data/tripAlternates';
 import { legNotes } from '../data/tripLive';
 import { entranceName, legEntrances, type StationEntrance } from '../data/stationEntrances';
-import { departureChoiceKey, legDepartureOptions, quickDepartureOptions, retimeItinerary, rideLineKey, rideLines, selectedLineOptions, stopsApart, type DepartureChoices, type DeparturesUnderWay, type LegDepartureOption } from '../data/tripDepartures';
+import { departureChoiceKey, legDepartureOptions, firstToArrive, quickDepartureOptions, retimeItinerary, rideLineKey, rideLines, stopsApart, type DepartureChoices, type DeparturesUnderWay, type LegDepartureOption } from '../data/tripDepartures';
 
 import {
   badgeMode,
@@ -62,6 +63,8 @@ export type LiveTripFollow = {
   rideFix: RideFix | null;
   /** The ride the rider is on or waiting for, for ride reports. */
   currentRoute?: { agencyId: string; routeId: string; boardStopId: string };
+  /** Asks for the trip's live times now. */
+  refreshTimes?: () => Promise<void>;
   /** When to set off for the first ride (ISO); null once the rider has. */
   leavesAt?: string | null;
   /** Admin only: the trip's checkpoint stepper (TripDemoControls), on the map. */
@@ -174,36 +177,41 @@ function trackRow(track: string, use: 'enter' | 'exit', step: TransitStep): Trip
   return { title: use === 'enter' ? 'Best Entrance' : `Arrival ${kind}`, text: `${kind} ${track.toUpperCase()}`, point: use === 'enter' ? step.from.location : step.to.location };
 }
 
-function departureRow(option: LegDepartureOption): TripDetailDeparture {
-  return { key: departureChoiceKey(option), time: formatTripClock(option.departs), arriveTime: formatTripClock(option.arrives), selected: option.selected, reachable: option.reachable };
+function lineOf(step: TransitStep, primary: string): TripDetailLine {
+  return {
+    key: rideLineKey(step),
+    agency: step.agency.name,
+    color: step.line.color ?? primary,
+    mode: badgeMode(step),
+    shortName: lineBadge(step),
+    ...(step.line.textColor ? { textColor: step.line.textColor } : {}),
+  };
 }
 
-/** A leg's departures on the line it takes, and the lines to choose between when others go its way. */
+/**
+ * A leg's departures. With several lines going its way they're all in one list, each with its line
+ * and when it arrives, since the next to leave (a local) isn't always the first there.
+ */
 function departureFields(options: readonly LegDepartureOption[], step: TransitStep | undefined, primary: string): Pick<TripDetailLeg, 'departures' | 'quickDepartures' | 'lines'> {
-  const own = selectedLineOptions(options);
-  const lines = step ? rideLines(step) : [];
+  const lines = step && step.alternatives?.length
+    ? rideLines(step).map((line) => lineOf(line, primary)).sort((a, b) => a.shortName.localeCompare(b.shortName, undefined, { numeric: true }))
+    : [];
+  const firstThere = lines.length > 1 ? firstToArrive(options) : undefined;
+  const row = (option: LegDepartureOption): TripDetailDeparture => {
+    const line = lines.length > 1 ? lines.find(({ key }) => key === option.lineKey) : undefined;
+    return {
+      key: departureChoiceKey(option),
+      time: formatTripClock(option.departs),
+      arriveTime: formatTripClock(option.arrives),
+      selected: option.selected,
+      reachable: option.reachable,
+      ...(line ? { line } : {}),
+      ...(option === firstThere ? { firstThere: true } : {}),
+    };
+  };
   return {
-    ...(own.length > 1 ? { departures: own.map(departureRow), quickDepartures: quickDepartureOptions(own).map(departureRow) } : {}),
-    ...(step && lines.length > 1 ? {
-      lines: lines.map((line): TripDetailLine => {
-        const key = rideLineKey(line);
-        const ofLine = options.filter((option) => option.lineKey === key);
-        const selected = key === rideLineKey(step);
-        const next = ofLine.find((option) => option.selected) ?? ofLine.find((option) => option.reachable);
-        return {
-          key,
-          agency: line.agency.name,
-          color: line.line.color ?? primary,
-          mode: badgeMode(line),
-          shortName: lineBadge(line),
-          ...(line.line.textColor ? { textColor: line.line.textColor } : {}),
-          selected,
-          ...(next ? { time: formatTripClock(next.departs), arriveTime: formatTripClock(next.arrives) } : selected ? { time: formatTripClock(line.from.time), arriveTime: formatTripClock(line.to.time) } : {}),
-          ...(!selected && next ? { selectKey: departureChoiceKey(next) } : {}),
-          ownStops: stopsApart(line, lines.filter((other) => other !== line)).filter((stop) => stop.only).map((stop) => stop.name),
-        };
-      }).sort((a, b) => a.shortName.localeCompare(b.shortName, undefined, { numeric: true })),
-    } : {}),
+    ...(options.length > 1 ? { departures: options.map(row), quickDepartures: quickDepartureOptions(options).map(row) } : {}),
+    ...(lines.length > 1 ? { lines } : {}),
   };
 }
 
@@ -240,7 +248,8 @@ export function toTripDetailModel(itinerary: Itinerary, origin: string, destinat
       ? (Date.parse(step.from.time) - Date.parse(previous.to.time)) / 1000 - (pendingWalk?.durationSeconds ?? 0)
       : undefined;
     const options = departures[legs.length] ?? [];
-    const notes = legNotes(step);
+    // A delay shows in the times themselves; only a ride that won't come is called out.
+    const notes = legNotes(step).filter((note) => note.tone === 'danger');
     legs.push({
       agency: step.agency.name,
       ...departureFields(options, step, primary),
@@ -353,7 +362,7 @@ export function PlannedTripDetailView({ destination, destinationAddress, destina
   const now = useClock(30_000);
   const itinerary = useMemo(() => (isActive ? planned : retimeItinerary(planned, choices, now)), [choices, isActive, now, planned]);
   // The rides' live vehicles on the map, so the rider can watch theirs come in.
-  const { vehicles, approachLines } = useTripVehicles(itinerary, colors.primary);
+  const { vehicles, approachLines, refresh: refreshVehicles } = useTripVehicles(itinerary, colors.primary);
   const { shown: shownVehicles, reportTripId } = useLiveVehicles(vehicles, live);
   const { user } = useAuth();
   const selectedStatus = useTripLiveStatus({ uid: user?.uid, itinerary, enabled: !isActive });
@@ -373,6 +382,8 @@ export function PlannedTripDetailView({ destination, destinationAddress, destina
     [cursor, isActive, onChangeDepartures, planned, projectedSteps, remainingWalkSeconds]);
   const departures = useMemo(() => (!isActive ? legDepartureOptions(planned, choices, now)
     : underWay ? legDepartureOptions(planned, NO_CHOICES, now, underWay) : []), [choices, isActive, now, planned, underWay]);
+  const lockedLegs = underWay?.lockedLegs ?? (isActive ? Infinity : 0);
+  const alternateLines = useMemo(() => tripAlternateLines(itinerary, lockedLegs), [itinerary, lockedLegs]);
   const projectedRides = projectedSteps.filter((step): step is TransitStep => step.kind === 'transit');
   const selectDeparture = isActive
     ? underWay && onChangeDepartures ? (legIndex: number, key: string) => {
@@ -411,7 +422,13 @@ export function PlannedTripDetailView({ destination, destinationAddress, destina
           padding={tripDetailMapPadding(insets.top)}
           testID="search-trip-route-map"
           userLocation={userLocation}
+          alternateLines={alternateLines}
           approachLines={approachLines}
+          onAlternatePress={selectDeparture ? (line) => {
+            // The line's next departure that can still be made.
+            const next = departures[line.legIndex]?.find((option) => option.lineKey === line.lineKey && option.reachable);
+            if (next) selectDeparture(line.legIndex, departureChoiceKey(next));
+          } : undefined}
           vehicles={shownVehicles}
         />
       )}
@@ -430,6 +447,7 @@ export function PlannedTripDetailView({ destination, destinationAddress, destina
         setCenterRequest((count) => count + 1);
         setCentered(true);
       }}
+      onRefresh={() => Promise.all([live ? live.refreshTimes?.() : selectedStatus.refresh(), refreshVehicles()])}
       onSelectDeparture={selectDeparture}
       onFocusStop={(stop) => {
         // A stop picked from the list is looked at, so the map stops following until Locate.
