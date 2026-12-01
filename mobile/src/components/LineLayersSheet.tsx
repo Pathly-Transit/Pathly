@@ -21,8 +21,8 @@ type LineLayersSheetProps = {
 };
 
 /**
- * The home map's line layers: switch on every line an agency runs (sorted under Trains, Buses, and
- * Ferries, each with a switch-all), or single lines. Only the home map draws them; route view always shows just its own line.
+ * The maps' line layers: switch on every line an agency runs (sorted under Trains, Buses, and
+ * Ferries, each with a switch-all), or single lines. Every map draws them; on a line's or a trip's own map they're faint, under it.
  */
 export function LineLayersSheet({ choice, lines, onChange, onClose, visible }: LineLayersSheetProps) {
   const styles = useThemedStyles(createStyles);

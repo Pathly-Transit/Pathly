@@ -45,6 +45,14 @@ export function feedVehicles(vehicles: readonly RouteLiveVehicle[]): FeedVehicle
     : { tripId: vehicle.tripId, lat: vehicle.lat, lon: vehicle.lon, updatedAt: vehicle.updatedAt }));
 }
 
+/**
+ * The vehicles a rider can be found aboard: never an estimated one (the subway's), which a rider on
+ * the street above could match.
+ */
+export function detectableVehicles(vehicles: readonly RouteLiveVehicle[]): FeedVehicle[] {
+  return feedVehicles(vehicles.filter((vehicle) => !vehicle.estimated));
+}
+
 /** The rider's own avatar on the vehicle they're on, first in its stack, when the backend isn't already showing it (sharing off, or not reported yet). */
 export function withOwnAvatar<T extends RouteLiveVehicle>(vehicle: T, avatar: BeanAvatarConfig): T {
   const riders = vehicle.riders;
@@ -160,7 +168,7 @@ export function useRideTracking(source: LiveSource | undefined, vehicles: readon
   useEffect(() => {
     if (!sharingEnabled || !fix || fix.at === lastFixAt.current) return;
     lastFixAt.current = fix.at;
-    const next = nextRideState(state, fix, feedVehicles(vehiclesRef.current), dismissedNow(fix.at));
+    const next = nextRideState(state, fix, detectableVehicles(vehiclesRef.current), dismissedNow(fix.at));
     if (next !== state) setState(next);
     if (next.phase === 'riding') {
       const due = !lastReport.current || lastReport.current.tripId !== next.tripId || fix.at - lastReport.current.at >= REPORT_INTERVAL_MS;

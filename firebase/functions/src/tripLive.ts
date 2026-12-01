@@ -260,7 +260,7 @@ const AROUND_DELAYS_MS = 45 * 60_000;
  * Trips on lines running normally first, then delayed ones, then ones whose own train is cancelled
  * (the line's next one may do); ones on a suspended line only when there's nothing else.
  */
-export function orderByDisruption<T extends { id: string; arrivalTime: string; steps: { kind: string }[] }>(itineraries: readonly T[], max: number): T[] {
+export function orderByDisruption<T extends { id: string; arrivalTime: string; steps: { kind: string }[] }>(itineraries: readonly T[], max: number, anyLength = false): T[] {
   const unique = [...new Map(itineraries.map((itinerary) => [itinerary.id, itinerary])).values()];
   const kinds = new Map(unique.map((itinerary) => [itinerary, tripDisruption(itinerary)]));
   const suspended = (itinerary: T) => transitLegs(itinerary).some((step) => alertDisruptions.get(step) === 'out');
@@ -268,7 +268,8 @@ export function orderByDisruption<T extends { id: string; arrivalTime: string; s
   if (usable.length === 0) return unique.slice(0, max);
   const cancelled = usable.filter((itinerary) => kinds.get(itinerary) === 'out');
   const delayed = usable.filter((itinerary) => kinds.get(itinerary) === 'delayed');
-  const latest = delayed.length > 0 ? Math.min(...delayed.map((itinerary) => Date.parse(itinerary.arrivalTime))) + AROUND_DELAYS_MS : Infinity;
+  // Asked for the cheapest trips, slow ones are wanted too.
+  const latest = delayed.length > 0 && !anyLength ? Math.min(...delayed.map((itinerary) => Date.parse(itinerary.arrivalTime))) + AROUND_DELAYS_MS : Infinity;
   const clean = usable.filter((itinerary) => kinds.get(itinerary) === null);
   const near = clean.filter((itinerary) => Date.parse(itinerary.arrivalTime) <= latest);
   return [...near, ...delayed, ...clean.filter((itinerary) => !near.includes(itinerary)), ...cancelled].slice(0, max);

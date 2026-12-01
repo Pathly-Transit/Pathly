@@ -1,0 +1,117 @@
+import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
+import type { StyleProp, ViewStyle } from 'react-native';
+
+import type { MapLine } from '../data/lineLayers';
+import { lineStopDots } from '../data/lineStops';
+import { themedRouteColor } from '../data/routeColors';
+import type { SavedLocation } from '../data/userData';
+import { MapCircles, MapPolyline } from '../map/MapCanvas';
+import { mapLandColor } from '../map/mapStyle';
+import type { MapCircle, MapPoint, MapStop } from '../map/mapTypes';
+import { useTheme } from '../theme/AppSettings';
+import { MapControlButton } from './MapControlButton';
+import { StopPill } from './StopPill';
+
+/**
+ * What every map offers besides its own page's things, so nothing sends the rider back to the home
+ * screen for it: the lines they switched on and the button for them, stations and bus stops to tap,
+ * and their saved places' pins (HomeScreen provides them).
+ */
+export type MapExtras = {
+  lines: readonly MapLine[];
+  layersOn: boolean;
+  openLayers: () => void;
+  /** Lists the lines at a tapped stop. */
+  openStop: (stop: MapStop) => void;
+  openSavedPlace: (location: SavedLocation, stack: readonly SavedLocation[]) => void;
+};
+
+const MapExtrasContext = createContext<MapExtras | null>(null);
+
+export function MapExtrasProvider({ children, value }: { children: ReactNode; value: MapExtras }) {
+  return <MapExtrasContext.Provider value={value}>{children}</MapExtrasContext.Provider>;
+}
+
+/** Null on a map outside the app's pages. */
+export function useMapExtras(): MapExtras | null {
+  return useContext(MapExtrasContext);
+}
+
+/** The button that chooses which lines the map draws; nothing without any to choose. */
+export function MapLayersButton({ style, testID = 'map-layers' }: { style?: StyleProp<ViewStyle>; testID?: string }) {
+  const extras = useMapExtras();
+  if (!extras) return null;
+  return <MapControlButton accessibilityLabel="Map routes" icon="modes" onPress={extras.openLayers} selected={extras.layersOn} style={style} testID={testID} />;
+}
+
+/** The stop tapped on a map, if any: give `onStopPress` to the map, and `stop` to MapExtraLayers. */
+export function useTappedStop() {
+  const extras = useMapExtras();
+  const [stop, setStop] = useState<MapStop | null>(null);
+  return { stop, onStopPress: extras ? setStop : undefined, clearStop: () => setStop(null) };
+}
+
+type MapLineLayersProps = {
+  lines: readonly MapLine[];
+  center: MapPoint;
+  zoom: number;
+  /** A map with a line of its own draws these fainter, under it. */
+  faint?: boolean;
+  /** Lines the map already draws (lineLayerRouteKey). */
+  except?: readonly string[];
+  onStopPress?: (stop: MapStop) => void;
+};
+
+/** The lines a rider switched on, and up close their stops. Rendered before a map's own lines, which draw over them. */
+export function MapLineLayers({ center, except, faint = false, lines, onStopPress, zoom }: MapLineLayersProps) {
+  const { colors, isDark, mapTheme } = useTheme();
+  const land = mapLandColor(isDark, mapTheme);
+  const shown = useMemo(() => (except?.length ? lines.filter((line) => !except.includes(line.key)) : lines), [except, lines]);
+  const dots = useMemo(() => lineStopDots(shown, center, zoom), [center, shown, zoom]);
+  const circles = useMemo(() => dots.map((dot): MapCircle => ({
+    key: dot.key,
+    coordinate: dot.point,
+    radius: dot.kind === 'bus' ? 4 : dot.color ? 5 : 6,
+    color: land,
+    // Where lines of different colors stop, the dot belongs to none of them.
+    strokeColor: dot.color ? themedRouteColor(dot.color, isDark) : colors.ink,
+    strokeWidth: 2,
+    sortKey: dot.kind === 'bus' ? 0 : dot.color ? 1 : 2,
+    testID: `map-line-stop-${dot.name}`,
+  })), [colors.ink, dots, isDark, land]);
+  const pressDot = (key: string) => {
+    const dot = dots.find((entry) => entry.key === key);
+    if (dot) onStopPress?.({ name: dot.name, kind: dot.kind, coordinate: dot.point });
+  };
+  return (
+    <>
+      {shown.map((line) => (
+        <MapPolyline
+          color={themedRouteColor(line.color, isDark)}
+          coordinates={line.path}
+          id={`home-line-${line.key}`}
+          key={line.key}
+          opacity={faint ? 0.45 : 0.9}
+          testID={`map-line-${line.key}`}
+          width={3}
+          zIndex={0}
+        />
+      ))}
+      {circles.length > 0 ? <MapCircles circles={circles} id="map-line-stops" onPress={onStopPress ? pressDot : undefined} testID="map-line-stops" zIndex={1} /> : null}
+    </>
+  );
+}
+
+type MapExtraLayersProps = Omit<MapLineLayersProps, 'lines'> & { stop: MapStop | null };
+
+/** MapLineLayers with the lines the app provides, and the tapped stop's name pill. */
+export function MapExtraLayers({ stop, ...layers }: MapExtraLayersProps) {
+  const extras = useMapExtras();
+  if (!extras) return null;
+  return (
+    <>
+      <MapLineLayers {...layers} lines={extras.lines} />
+      {stop ? <StopPill key={`${stop.name}@${stop.coordinate.latitude},${stop.coordinate.longitude}`} onPress={() => extras.openStop(stop)} stop={stop} /> : null}
+    </>
+  );
+}

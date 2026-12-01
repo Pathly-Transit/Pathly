@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Animated, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Animated, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { addressAfterHeading } from '../data/placesSearch';
 import { useRouteColor } from '../data/routeColors';
@@ -65,13 +65,17 @@ export type TripDetailWalk = { minutes: number; distance: string; toName: string
 export type TripDetailStop = { name: string; time: string;
   /** Which of the leg's lines stop here, when not all do ("R only"). */
   lines?: string;
-  point: { lat: number; lng: number } };
+  point: { lat: number; lng: number };
+  /** What the map keeps in view around it, seen from farther than a stop on its own. */
+  area?: readonly { lat: number; lng: number }[] };
 /** Where to go into or out of a station ("Exit by the stair at the NE corner"), shown on the map when pressed. */
 export type TripDetailEntrance = {
   /** The card's heading, when it isn't Best Entrance or Best Exit. */
   title?: string;
   text: string;
   point: { lat: number; lng: number };
+  /** Its part of the route: the walk beside it and the platform. */
+  area?: readonly { lat: number; lng: number }[];
   /** About how long between this way in or out and the platform, when it's known. */
   minutes?: number;
 };
@@ -269,12 +273,13 @@ function EntranceCard({ entrance, onFocusStop, testID, use }: { entrance: TripDe
   const title = entrance.title ?? (use === 'enter' ? 'Best Entrance' : 'Best Exit');
   const duration = entrance.minutes !== undefined ? formatDurationMinutes(entrance.minutes) : null;
   return (
-    <PressableScale
+    <Pressable
       accessibilityHint={onFocusStop ? 'Shows it on the map' : undefined}
       accessibilityLabel={`${title}, ${entrance.text}${duration ? `, ${duration.accessibility} ${use === 'enter' ? 'to the platform' : 'from the platform'}` : ''}`}
       accessibilityRole={onFocusStop ? 'button' : undefined}
       disabled={!onFocusStop}
-      onPress={() => onFocusStop?.({ name: entrance.text, time: '', point: entrance.point })}
+      // No press animation: the map moving to it is the answer.
+      onPress={() => onFocusStop?.({ name: entrance.text, time: '', point: entrance.point, area: entrance.area })}
       style={styles.walkCard}
       testID={testID}
     >
@@ -284,7 +289,7 @@ function EntranceCard({ entrance, onFocusStop, testID, use }: { entrance: TripDe
         <Text style={styles.walkMeta}>{entrance.text}</Text>
       </View>
       {duration ? <Text style={styles.segmentDuration}>{duration.visible}</Text> : null}
-    </PressableScale>
+    </Pressable>
   );
 }
 
@@ -563,6 +568,12 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
     </View>
   );
 
+  // An entrance shows on the map with its part of the route, so a sheet pulled over the map comes back down.
+  const [revealMap, setRevealMap] = useState(0);
+  const showEntrance = onFocusStop ? (stop: TripDetailStop) => {
+    setRevealMap((count) => count + 1);
+    onFocusStop(stop);
+  } : undefined;
   const [refreshing, setRefreshing] = useState(false);
   const refreshCount = useRef(0);
   const refresh = () => {
@@ -612,6 +623,7 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
       // With no save button (a guided ride), Locate takes the top-right corner itself.
       mapButtonsTop={showFavorite ? TOP_ROW_BOTTOM : 8}
       mapHeight={mapHeight}
+      revealMapRequest={revealMap}
       mapTestID={`${testPrefix}-map`}
       scrollTestID={`${testPrefix}-scroll`}
       showHeader={false}
@@ -705,7 +717,7 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                   <Text style={styles.walkText}><Text style={styles.walkStrong}>Transfer</Text>{` and wait ${transferWait.visible}`}</Text>
                 </View>
               ) : null}
-              {leg.enter ? <EntranceCard entrance={leg.enter} onFocusStop={onFocusStop} testID={`${testPrefix}-enter-${index}`} use="enter" /> : null}
+              {leg.enter ? <EntranceCard entrance={leg.enter} onFocusStop={showEntrance} testID={`${testPrefix}-enter-${index}`} use="enter" /> : null}
               <View style={[styles.stepCard, { borderColor: shade(tint(leg.color), colors.surface, 0.3), backgroundColor: shade(tint(leg.color), colors.surface, isDark ? 0.14 : 0.07) }, riding && styles.currentCard]} testID={`${testPrefix}-${tone === 'recent' ? 'leg' : 'step'}-${index}`}>
                 {/* Grouped for screen readers; the departures and stop list below stay separately operable. */}
                 <View accessibilityLabel={`${riding ? 'You are here. ' : ''}${leg.routeName}, ${leg.direction}, ${duration.accessibility}, ${leg.startTime} to ${leg.endTime}`} accessible={true} style={styles.stepHeader}>
@@ -932,7 +944,7 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                 </View>
                 {riding ? <CurrentBorder color={tint(leg.color)} /> : null}
               </View>
-              {leg.exit ? <EntranceCard entrance={leg.exit} onFocusStop={onFocusStop} testID={`${testPrefix}-exit-${index}`} use="exit" /> : null}
+              {leg.exit ? <EntranceCard entrance={leg.exit} onFocusStop={showEntrance} testID={`${testPrefix}-exit-${index}`} use="exit" /> : null}
             </View>
           );
         })}

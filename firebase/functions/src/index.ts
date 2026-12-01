@@ -915,6 +915,11 @@ export function requiredPlanTripRequest(data: unknown, nowMs = Date.now()): Plan
   // Ferries alone (the app's Ferry switch the only one on) send no other mode, and say so.
   if (modes.length === 0 && request.ferry !== true) throw badTripRequest('modes are invalid');
   if (request.lessWalking !== undefined && typeof request.lessWalking !== 'boolean') throw badTripRequest('lessWalking is invalid');
+  const { maxTransfers, maxWalkMinutes } = request;
+  if (maxTransfers !== undefined && (typeof maxTransfers !== 'number' || !Number.isInteger(maxTransfers) || maxTransfers < 0 || maxTransfers > 5)) throw badTripRequest('maxTransfers is invalid');
+  if (maxWalkMinutes !== undefined && (typeof maxWalkMinutes !== 'number' || !Number.isInteger(maxWalkMinutes) || maxWalkMinutes < 1 || maxWalkMinutes > 120)) throw badTripRequest('maxWalkMinutes is invalid');
+  if (request.expressBus !== undefined && typeof request.expressBus !== 'boolean') throw badTripRequest('expressBus is invalid');
+  if (request.stepFree !== undefined && typeof request.stepFree !== 'boolean') throw badTripRequest('stepFree is invalid');
   const walkOnly = request.walkOnlyMaxMinutes;
   if (walkOnly !== undefined && (typeof walkOnly !== 'number' || !Number.isInteger(walkOnly) || walkOnly < 1 || walkOnly > MAX_WALK_ONLY_MINUTES)) throw badTripRequest('walkOnlyMaxMinutes is invalid');
   let recovery: PlanTripRequest['recovery'];
@@ -941,6 +946,10 @@ export function requiredPlanTripRequest(data: unknown, nowMs = Date.now()): Plan
     modes: [...new Set(modes as TravelModeOption[])],
     ...(request.ferry === false ? { ferry: false } : {}),
     ...(request.lessWalking === true ? { lessWalking: true } : {}),
+    ...(maxTransfers !== undefined ? { maxTransfers } : {}),
+    ...(maxWalkMinutes !== undefined ? { maxWalkMinutes } : {}),
+    ...(request.expressBus === false ? { expressBus: false } : {}),
+    ...(request.stepFree === true ? { stepFree: true } : {}),
     ...(walkOnly !== undefined ? { walkOnlyMaxMinutes: walkOnly } : {}),
     ...(recovery ? { recovery } : {}),
   };
@@ -989,7 +998,7 @@ export function setTransitPlannerForTests(planner: typeof planTransitTrip | unde
  * costs no outside request.
  * Each leg is then checked against the agencies' live feeds (tripLive.ts). An empty list means no
  * transit trip gets there.
- * Client call: httpsCallable(functions, 'planTrip')({ origin, destination, time, preference, modes, ferry?, lessWalking?, walkOnlyMaxMinutes? }),
+ * Client call: httpsCallable(functions, 'planTrip')({ origin, destination, time, preference, modes, ferry?, lessWalking?, maxTransfers?, maxWalkMinutes?, expressBus?, stepFree?, walkOnlyMaxMinutes? }),
  * or ({ warmup: true, lat?, lng?, rehearse? }): where the rider is, and whether to plan a trip or two for practice.
  */
 export const planTrip = onCall<PlanTripRequest & PlannerWarmupRequest, Promise<{ itineraries: Itinerary[]; recoveryCoverage?: RecoveryCoverage } | { warmed: true }>>(
@@ -1036,10 +1045,12 @@ export const planTrip = onCall<PlanTripRequest & PlannerWarmupRequest, Promise<{
         .then((found) => addLiveStatus(found, TRIP_LIVE_BUDGET_MS, nowMs, tripLiveLookup, undefined, tripAlertsLookup))
         .catch(() => []);
       checked.push(...around);
-      checked.sort((a, b) => Date.parse(a.arrivalTime) - Date.parse(b.arrivalTime));
+      const byArrival = (a: Itinerary, b: Itinerary) => Date.parse(a.arrivalTime) - Date.parse(b.arrivalTime);
+      // Cheapest first when that's what was asked for, so the most there's room for keeps them.
+      checked.sort(trip.preference === 'cheapest' ? (a, b) => (a.fare?.cents ?? Infinity) - (b.fare?.cents ?? Infinity) || byArrival(a, b) : byArrival);
     }
     logger.info('Planned a trip', { event: 'trip_planned', results: checked.length, readyMs: planStartedMs - nowMs, planMs: plannedMs - planStartedMs, liveMs: checkedMs - plannedMs, aroundMs: Date.now() - checkedMs });
-    return { itineraries: orderByDisruption(checked, MAX_TRIP_RESULTS), ...(recoveryCoverage ? { recoveryCoverage } : {}) };
+    return { itineraries: orderByDisruption(checked, MAX_TRIP_RESULTS, trip.preference === 'cheapest'), ...(recoveryCoverage ? { recoveryCoverage } : {}) };
   },
 );
 

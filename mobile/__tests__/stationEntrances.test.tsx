@@ -114,7 +114,7 @@ describe('a trip leg\'s way in and out', () => {
   it('shows in Trip Details under the boarding and alighting stops', () => {
     const itinerary: Itinerary = { id: 'e-train', departureTime: time(0), arrivalTime: time(30), durationSeconds: 1800, transfers: 0, steps };
     const model = toTripDetailModel(itinerary, 'Home', 'Office', false, '#2457C5');
-    expect(model.legs[0]?.enter).toEqual({ text: 'NE corner', point: { lat: elevator.lat, lng: elevator.lon }, minutes: expect.any(Number) });
+    expect(model.legs[0]?.enter).toEqual({ text: 'NE corner', point: { lat: elevator.lat, lng: elevator.lon }, area: expect.any(Array), minutes: expect.any(Number) });
     expect(model.legs[0]?.exit?.text).toBe('N side');
 
     const onFocusStop = jest.fn();
@@ -132,8 +132,8 @@ describe('a trip leg\'s way in and out', () => {
     const train = ride(board, alight, 10, { mode: 'rail', boardTrack: 'A', alightTrack: '19' });
     const itinerary: Itinerary = { id: 'train', departureTime: time(0), arrivalTime: time(30), durationSeconds: 1800, transfers: 0, steps: [steps[0]!, train] };
     const model = toTripDetailModel(itinerary, 'Home', 'Office', false, '#2457C5');
-    expect(model.legs[0]?.enter).toEqual({ title: 'Best Entrance', text: 'Platform A', point: board });
-    expect(model.legs[0]?.exit).toEqual({ title: 'Arrival Track', text: 'Track 19', point: alight });
+    expect(model.legs[0]?.enter).toEqual({ title: 'Best Entrance', text: 'Platform A', point: board, area: expect.any(Array) });
+    expect(model.legs[0]?.exit).toEqual({ title: 'Arrival Track', text: 'Track 19', point: alight, area: [alight] });
     const screen = render(
       <AppSettingsProvider initialReducedMotion={true}>
         <SharedTripDetailView actionLabel="Start" backLabel="Back" current={{ part: 'ride', legIndex: 0 }} isFavorite={false} map={<></>} model={model} onAction={jest.fn()} onBack={jest.fn()} onToggleFavorite={jest.fn()} rootTestID="search-trip" testPrefix="search-trip" />

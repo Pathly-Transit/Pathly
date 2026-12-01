@@ -91,7 +91,7 @@ export async function getRouteGeometry(agencyId: AgencyId, routeId: string, dire
  * many stops this direction still has after this one (0 at the end of the line), null when the
  * route's stop sequence couldn't be read.
  */
-export type RouteDirectionStop = { stopId: string; name: string; headsign: string | null; distanceMeters: number; walkMeters: number | null; stopsAhead: number | null; lat: number; lon: number };
+export type RouteDirectionStop = { stopId: string; name: string; headsign: string | null; distanceMeters: number; walkMeters: number | null; stopsAhead: number | null; lat: number; lon: number; /** The way this direction runs end to end, in degrees clockwise from north; absent when unknown. */ heading?: number };
 
 export type NearestRouteStop = {
   /** Smallest straight-line distance to direction1's/direction0's stop — "how far is the nearest thing on this route", for display and the Nearby radius. */
@@ -302,6 +302,19 @@ export async function routeDirectionStops(agencyId: AgencyId, routeId: string): 
   return { 0: direction0, 1: direction1 };
 }
 
+/** The compass bearing from a direction's first stop to its last; undefined when their order isn't known. */
+export function directionHeading(stops: readonly ServedStop[]): number | undefined {
+  const placed = stops.filter((stop) => stop.stopsAhead !== null);
+  if (placed.length < 2) return undefined;
+  const first = placed.reduce((a, b) => (b.stopsAhead! > a.stopsAhead! ? b : a));
+  const last = placed.reduce((a, b) => (b.stopsAhead! < a.stopsAhead! ? b : a));
+  const x = (last.lon - first.lon) * Math.cos(((first.lat + last.lat) / 2) * (Math.PI / 180));
+  const y = last.lat - first.lat;
+  // A loop that ends about where it began has no direction to speak of.
+  if (Math.hypot(x, y) < 0.003) return undefined;
+  return Math.round(((Math.atan2(x, y) * 180) / Math.PI + 360) % 360);
+}
+
 /** Each direction's stop nearest (lat, lon), on foot where walkable (pickWalkingNearest). Null when neither direction has one. */
 export function nearestOnRoute(directions: RouteDirectionStops, lat: number, lon: number, nowMs = Date.now()): NearestRouteStop | null {
   const seconds = gtfsServiceDaysFor(nowMs, [0])[0]!.seconds;
@@ -313,7 +326,9 @@ export function nearestOnRoute(directions: RouteDirectionStops, lat: number, lon
     candidates.sort((a, b) => a.distanceMeters - b.distanceMeters);
     const picked = pickWalkingNearest(candidates, lat, lon);
     if (!picked) return null;
+    const heading = directionHeading(stops);
     return {
+      ...(heading === undefined ? {} : { heading }),
       stopId: picked.stop.stopId,
       name: picked.stop.name,
       distanceMeters: Math.round(picked.stop.distanceMeters),
@@ -461,12 +476,12 @@ export function listLines(): IndexedLine[] {
 }
 
 /** One of an agency's lines for the home map's line layers: its look and a simplified path. */
-export type AgencyLine = { routeId: string; shortName: string; color: string; path: [number, number][] };
+export type AgencyLine = { routeId: string; shortName: string; color: string; path: [number, number][]; /** Its stops, for a map zoomed in on it. */ stops: [string, number, number][] };
 
 // Coarser than route view's paths: the layers are seen zoomed out, and "all buses" is hundreds of lines.
 const LINE_LAYER_SIMPLIFY_METERS = 25;
 /** Bumped when what the saved lines hold changes; older files are then ignored. */
-export const MAP_LINES_FORMAT = 1;
+export const MAP_LINES_FORMAT = 2;
 const LINE_LAYER_CONCURRENCY = 16;
 const agencyLinesCache = new Map<AgencyId, Promise<AgencyLine[]>>();
 
@@ -487,8 +502,10 @@ export function getAgencyLines(agencyId: AgencyId): Promise<AgencyLine[]> {
           ?? (await getRouteGeometry(agencyId, route.routeId, 1).catch(() => null));
         const points = geometry?.path ?? geometry?.stops.map((stop) => ({ lat: stop.lat, lon: stop.lon })) ?? [];
         if (points.length < 2) return null;
-        const path = simplifyPath(points, LINE_LAYER_SIMPLIFY_METERS).map((point): [number, number] => [Math.round(point.lat * 1e5) / 1e5, Math.round(point.lon * 1e5) / 1e5]);
-        return { routeId: route.routeId, shortName: route.shortName, color: displayRouteColor(agencyId, route), path };
+        const rounded = (degrees: number) => Math.round(degrees * 1e5) / 1e5;
+        const stops = (geometry?.stops ?? []).map((stop): [string, number, number] => [stop.name, rounded(stop.lat), rounded(stop.lon)]);
+        const path = simplifyPath(points, LINE_LAYER_SIMPLIFY_METERS).map((point): [number, number] => [rounded(point.lat), rounded(point.lon)]);
+        return { routeId: route.routeId, shortName: route.shortName, color: displayRouteColor(agencyId, route), path, stops };
       }));
       lines.push(...batch.filter((line): line is AgencyLine => line !== null));
     }

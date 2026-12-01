@@ -67,6 +67,9 @@ const SUFFOLK_TRANSFER_CENTS = 25;
 const TRANSFER_WINDOW_MS = 2 * 60 * 60 * 1000;
 // NYC express buses: X, BM, BxM, QM, and SIM routes.
 const EXPRESS_BUS = /^(X|BM|BxM|QM|SIM)\d/i;
+export const isExpressBus = (shortName: string | undefined) => EXPRESS_BUS.test(shortName ?? '');
+/** Subway trains boarded this near where the rider got off the last one: a change inside the station. */
+const SUBWAY_CHANGE_METERS = 300;
 
 const LIRR_ZONES = [1, 3, 4, 7, 9, 10, 12, 14] as const;
 type LirrZone = (typeof LIRR_ZONES)[number];
@@ -117,6 +120,9 @@ const LIRR_STATION_ZONES: Record<string, LirrZone> = Object.fromEntries(
     [14, ['Westhampton', 'Hampton Bays', 'Southampton', 'Bridgehampton', 'East Hampton', 'Amagansett', 'Montauk', 'Riverhead', 'Mattituck', 'Southold', 'Greenport']],
   ] as [LirrZone, string[]][]).flatMap(([zone, names]) => names.map((name) => [name, zone])),
 );
+
+/** An LIRR station's fare zone, by its GTFS name; undefined for any other stop. */
+export const lirrZoneOf = (stationName: string): number | undefined => LIRR_STATION_ZONES[stationName];
 
 /** Google's stop for an LIRR leg is matched to the nearest LIRR station; names differ between the two. */
 const MAX_STATION_MATCH_METERS = 400;
@@ -244,6 +250,13 @@ export function createFareEstimator(lirrStops: Iterable<Pick<GtfsStop, 'name' | 
         // A free ride issues no transfer to pass on.
         if (k12 && !nice && !express) {
           addLine(label, 0, 'With a Student OMNY card, up to 4 free trips a day');
+          continue;
+        }
+        // Changing trains inside the subway is part of the same ride, however often, and keeps its transfer.
+        const previous = steps[index - 1];
+        if (step.mode === 'subway' && previous?.mode === 'subway' && previous.agency.name === step.agency.name
+          && haversineMeters(previous.to.location.lat, previous.to.location.lng, step.from.location.lat, step.from.location.lng) <= SUBWAY_CHANGE_METERS) {
+          addLine(label, 0, 'Free transfer between trains');
           continue;
         }
         if (transferValid && transfer!.system === 'omny' && !express) {

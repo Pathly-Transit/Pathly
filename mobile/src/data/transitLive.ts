@@ -14,6 +14,8 @@ export type RouteLiveVehicle = {
   lon: number;
   /** When the vehicle's GPS position was measured (epoch ms); null if the backend didn't say. */
   updatedAt: number | null;
+  /** Placed by the stop it reports, not measured: subway trains have no GPS. */
+  estimated?: boolean;
   /** What riders on it say right now (rideReports.ts), most-reported first. */
   reports?: readonly VehicleReport[];
   /** Pathly riders sharing this ride (rideSessions.ts); when set, lat/lon/updatedAt are theirs. */
@@ -61,7 +63,7 @@ type RouteLiveStatusResponse = {
   routeId: string;
   routeName: string;
   /** `timestamp` is epoch seconds; absent from functions deployed before it was added. */
-  vehicles: { tripId: string; directionId: number; lat: number; lon: number; timestamp?: number | null; riders?: VehicleRidersResponse; reports?: { kind: string; count: number }[] }[];
+  vehicles: { tripId: string; directionId: number; lat: number; lon: number; timestamp?: number | null; estimated?: boolean; riders?: VehicleRidersResponse; reports?: { kind: string; count: number }[] }[];
   stopPredictions: StopPredictions;
   /** Absent from functions deployed before service alerts were added. */
   alerts?: ServiceAlert[];
@@ -225,6 +227,7 @@ function toRouteLiveData(data: RouteLiveStatusResponse & { nearestStop?: Nearest
       lat: vehicle.lat,
       lon: vehicle.lon,
       updatedAt: vehicle.timestamp != null ? vehicle.timestamp * 1000 : null,
+      ...(vehicle.estimated ? { estimated: true } : {}),
       ...(vehicle.reports ? { reports: vehicle.reports.filter((report): report is VehicleReport => isRideReportKind(report.kind)) } : {}),
       ...(vehicle.riders ? {
         riders: {

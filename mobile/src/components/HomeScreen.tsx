@@ -74,6 +74,7 @@ import { useHurryUp } from '../hooks/useHurryUp';
 import { RideGuideView } from './RideGuideView';
 import { HomeMap, type HomeMapCamera } from './HomeMap';
 import { LineLayersSheet } from './LineLayersSheet';
+import { MapExtrasProvider, type MapExtras } from './MapExtras';
 import { LineOpeningView } from './LineOpeningView';
 import { LoadingScreen } from './LoadingScreen';
 import { MAP_CONTROL_SIZE, MapControlButton } from './MapControlButton';
@@ -81,6 +82,7 @@ import { PressableScale } from './PressableScale';
 import { ProfileView } from './ProfileView';
 import type { RideFix } from '../data/rideDetection';
 import { rideFixFrom, type RideTracking } from '../data/rideTracking';
+import { rankByAgency } from '../data/agencyOrder';
 import { useUserPreferences } from '../data/userPreferences';
 import { MapPickerView } from './MapPickerView';
 import { RouteAlertsPrompt, type RouteAlertsRequest } from './RouteAlertsPrompt';
@@ -267,11 +269,14 @@ export function HomeScreen() {
   const [alertsPrompt, setAlertsPrompt] = useState<(RouteAlertsRequest & { route: RouteDetail }) | null>(null);
   // New searches start from the rider's travel preferences; a ref keeps the open callbacks stable.
   const { preferences: userPreferences, updatePreferences } = useUserPreferences();
+  const nearbyOrder = userPreferences.nearby;
   const travelPreferences = userPreferences.travel;
   const travelPreferencesRef = useRef(travelPreferences);
+  const stepFreeRef = useRef(userPreferences.stepFree);
   useEffect(() => {
     travelPreferencesRef.current = travelPreferences;
-  }, [travelPreferences]);
+    stepFreeRef.current = userPreferences.stepFree;
+  }, [travelPreferences, userPreferences.stepFree]);
   const trip = useActiveTrip(user?.uid);
   const {
     advance: advanceTrip,
@@ -480,11 +485,13 @@ export function HomeScreen() {
   );
   // What actually shows in the Nearby section: the same discovered routes, minus any that are
   // the exact same real line as one that's currently pinned (so it isn't shown twice) — a
-  // pure filter over `allDiscoveredRoutes`, re-evaluated on save/unsave without a network call.
+  // pure filter over `allDiscoveredRoutes`, re-evaluated on save/unsave without a network call —
+  // in the rider's agency order unless they chose closest first (as the search answers).
   const nearbyRoutes = useMemo(() => {
     const savedRoutes = savedRouteIds.map((id) => routes.find((route) => route.id === id) ?? accountRouteDetails.get(id)).filter((route): route is RouteDetail => route != null);
-    return filterOutPinnedDuplicates(allDiscoveredRoutes, savedRoutes);
-  }, [accountRouteDetails, allDiscoveredRoutes, savedRouteIds]);
+    const unsaved = filterOutPinnedDuplicates(allDiscoveredRoutes, savedRoutes);
+    return nearbyOrder.ranked ? rankByAgency(unsaved, nearbyOrder.agencyOrder) : unsaved;
+  }, [accountRouteDetails, allDiscoveredRoutes, nearbyOrder, savedRouteIds]);
   // Saved lines found by the nearby search (or with no live source to place them) lead Nearby.
   const savedNearbyRouteIds = useMemo(() => {
     const discovered = new Set(allDiscoveredRoutes.map((route) => (route.liveSource ? `${route.liveSource.agencyId}:${route.liveSource.routeId}` : route.id)));
@@ -668,7 +675,8 @@ export function HomeScreen() {
     const route = routeDetailAt(discovered, stop.coordinate);
     setStopRoutesFor(null);
     setMapStop(null);
-    setActiveView({ name: 'route', routeId: route.id, route });
+    // Back goes to the page whose map it was tapped on.
+    setActiveView((current) => ({ name: 'route', routeId: route.id, route, ...(current && current.name !== 'home' ? { previous: current } : {}) }));
   }, []);
 
   const thumb = useThumbSide();
@@ -695,7 +703,7 @@ export function HomeScreen() {
   }, []);
   const showRouteResults = useCallback((place: SearchPlace) => {
     setSelectedTrip(null);
-    setActiveView({ name: 'results', criteria: initialResultsCriteria(place.title, place, travelPreferencesRef.current), returnTo: 'search' });
+    setActiveView({ name: 'results', criteria: initialResultsCriteria(place.title, place, travelPreferencesRef.current, stepFreeRef.current), returnTo: 'search' });
   }, []);
   const showFavorites = useCallback(() => {
     setHomeTab('favorites');
@@ -725,7 +733,7 @@ export function HomeScreen() {
   const openSavedLocation = useCallback((location: SavedLocation) => {
     const place = locationToPlace(location.address);
     setSelectedTrip(null);
-    setActiveView({ name: 'results', criteria: initialResultsCriteria(place.title, place, travelPreferencesRef.current), returnTo: 'favorites' });
+    setActiveView({ name: 'results', criteria: initialResultsCriteria(place.title, place, travelPreferencesRef.current, stepFreeRef.current), returnTo: 'favorites' });
   }, []);
   // Adding a saved place: search for it, then name it (or save it straight away as Home or Work).
   const [saveRequest, setSaveRequest] = useState<SavePlaceRequest | null>(null);
@@ -784,7 +792,7 @@ export function HomeScreen() {
     setMapPlaces([]);
     const place = locationToPlace(location.address);
     setSelectedTrip(null);
-    setActiveView({ name: 'results', criteria: initialResultsCriteria(place.title, place, travelPreferencesRef.current), returnTo: 'home' });
+    setActiveView({ name: 'results', criteria: initialResultsCriteria(place.title, place, travelPreferencesRef.current, stepFreeRef.current), returnTo: 'home' });
   }, []);
   const showPlannedTrip = useCallback((itinerary: Itinerary, resumeRequest: ResumePlanRequest) => {
     setSelectedTrip({ itinerary, resumeRequest });
@@ -950,11 +958,32 @@ export function HomeScreen() {
     ? [...allDiscoveredRoutes, openedRoute]
     : allDiscoveredRoutes;
   const activeLiveRouteIds = activeView.name === 'home' ? visibleRouteIds : openedRoute ? [openedRoute.id] : [];
+  const layersOn = lineChoice.groups.length > 0 || lineChoice.routes.length > 0;
+  const mapExtras = useMemo((): MapExtras => ({
+    lines: mapLines,
+    layersOn,
+    openLayers: () => setLayersOpen(true),
+    openStop: setStopRoutesFor,
+    openSavedPlace: openSavedLocationFromMap,
+  }), [layersOn, mapLines, openSavedLocationFromMap]);
   const screen = (node: ReactNode) => (
     <TransitLiveProvider activeRouteIds={activeLiveRouteIds} extraRoutes={liveRoutes} key={user?.uid ?? 'signed-out'} location={livePoint}>
       <SavedPlacesProvider locations={savedLocations}>
+      <MapExtrasProvider value={mapExtras}>
       <ScreenTransition depth={activeView.name === 'home' ? 0 : activeView.name === 'search' ? 1 : 2} group="home" key={transitionKey}>{node}</ScreenTransition>
+      </MapExtrasProvider>
       </SavedPlacesProvider>
+      <LineLayersSheet choice={lineChoice} lines={layerCandidates} onChange={changeLineChoice} onClose={() => setLayersOpen(false)} visible={layersOpen} />
+      <StopRoutesSheet onClose={() => setStopRoutesFor(null)} onOpenRoute={openRouteAtMapStop} stop={stopRoutesFor} />
+      <SavedPlaceDetailsSheet
+        onClose={() => setMapPlaces([])}
+        onEdit={uid ? (place) => {
+          setMapPlaces([]);
+          editSavedPlace(place);
+        } : undefined}
+        onGo={goToSavedPlaceFromMap}
+        places={mapPlaces}
+      />
       {savePlaceSheet}
       <Toast message={actionFeedback?.uid === uid ? actionFeedback : null} onHidden={() => setActionFeedback(null)} />
       <ConfirmDialog
@@ -1407,7 +1436,7 @@ export function HomeScreen() {
           accessibilityLabel="Map routes"
           icon="modes"
           onPress={() => setLayersOpen(true)}
-          selected={lineChoice.groups.length > 0 || lineChoice.routes.length > 0}
+          selected={layersOn}
           style={[styles.layersButton, { top: layersButtonTop }, thumb.anchor(20)]}
           testID="line-layers-button"
         />
@@ -1532,17 +1561,6 @@ export function HomeScreen() {
         <Toast message={actionFeedback?.uid === uid ? actionFeedback : null} onHidden={() => setActionFeedback(null)} />
         {/* Admin tools' preview of a new account's onboarding (it saves for real). */}
         {popupPreview === 'onboarding' ? <View style={styles.onboardingPreview} testID="home-onboarding-preview"><OnboardingScreen onDone={() => setPopupPreview(null)} /></View> : null}
-        <LineLayersSheet choice={lineChoice} lines={layerCandidates} onChange={changeLineChoice} onClose={() => setLayersOpen(false)} visible={layersOpen} />
-        <StopRoutesSheet onClose={() => setStopRoutesFor(null)} onOpenRoute={openRouteAtMapStop} stop={stopRoutesFor} />
-        <SavedPlaceDetailsSheet
-          onClose={() => setMapPlaces([])}
-          onEdit={uid ? (place) => {
-            setMapPlaces([]);
-            editSavedPlace(place);
-          } : undefined}
-          onGo={goToSavedPlaceFromMap}
-          places={mapPlaces}
-        />
         <ConfirmDialog
           body={`You made it to ${arrivedDestination ?? 'your destination'}.`}
           confirmLabel="Done"

@@ -7,8 +7,9 @@ import { rideGuideItinerary, rideStopTimes, type RideGuideRequest } from '../dat
 import { departureChoiceKey, legDepartureOptions, retimeItinerary, type DepartureChoices } from '../data/tripDepartures';
 import { rideRunSeedKey, sameTripRunRef } from '../data/tripRunRef';
 import { projectTripTiming, tripTimingNote, type TripTimingProjection } from '../data/tripTiming';
+import type { TripMapFocus } from '../data/tripMap';
 import type { TripDisruption } from '../data/tripDisruptions';
-import { formatTripClock, type Itinerary, type LatLng, type TransitStep } from '../data/tripPlanning';
+import { formatTripClock, type Itinerary, type TransitStep } from '../data/tripPlanning';
 import { useUserPreferences } from '../data/userPreferences';
 import type { Coordinates } from '../hooks/useCurrentLocation';
 import { useClock } from '../hooks/useClock';
@@ -78,7 +79,7 @@ export function RideGuideView({ follow: followTrip = null, live = null, timing =
   const [choices, setChoices] = useState<DepartureChoices>(() => (liveRide ? new Map([[0, departureChoiceKey({ departs: liveRide.from.time, arrives: liveRide.to.time, runSeed: liveRide.runSeed, runRef: liveRide.runRef })]]) : new Map()));
   const [edited, setEdited] = useState(false);
   const requestedSelection = useRef<string | null>(null);
-  const [focusStop, setFocusStop] = useState<{ point: LatLng; key: number } | null>(null);
+  const [focusStop, setFocusStop] = useState<TripMapFocus | null>(null);
   const [centerRequest, setCenterRequest] = useState(0);
   const [centered, setCentered] = useState(false);
   // A vehicle tapped on the map, shown in the same sheet as Route View's.
@@ -135,7 +136,7 @@ export function RideGuideView({ follow: followTrip = null, live = null, timing =
   });
   const userLocation = following ? following.userLocation : riderLocation ? { lat: riderLocation.latitude, lng: riderLocation.longitude } : null;
   const model = {
-    ...withStepFree(toTripDetailModel(projection!.projectedItinerary, request.stops[0]!.name, alight.name, false, colors.primary, departures, preferences.travel.fareType), notStepFree.get(itinerary.id)),
+    ...withStepFree(toTripDetailModel(projection!.projectedItinerary, request.stops[0]!.name, alight.name, false, colors.primary, departures, preferences.travel.fareType, preferences.units), notStepFree.get(itinerary.id)),
     arriveTime: projection!.arrivalTime ? formatTripClock(projection!.arrivalTime) : 'Updating…',
     detailNote: tripTimingNote(projection!),
     // No fare is known for a ride picked this way; the page doesn't guess one.
@@ -208,7 +209,7 @@ export function RideGuideView({ follow: followTrip = null, live = null, timing =
       }}
       onFocusStop={(stop) => {
         if (following) follow.setFollowing(false);
-        setFocusStop((current) => ({ point: stop.point, key: (current?.key ?? 0) + 1 }));
+        setFocusStop((current) => ({ point: stop.point, area: stop.area, key: (current?.key ?? 0) + 1 }));
       }}
       onSelectDeparture={(legIndex, departs) => { setEdited(true); setChoices((current) => new Map(current).set(legIndex, departs)); }}
       onToggleFavorite={() => undefined}

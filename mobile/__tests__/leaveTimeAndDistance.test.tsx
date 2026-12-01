@@ -3,7 +3,8 @@ import { fireEvent, render, within } from '@testing-library/react-native';
 import { LeaveTimeSheet, newYorkMinutesAt } from '../src/components/LeaveTimeSheet';
 import { wheelItemFor } from '../src/components/WheelColumn';
 import { tripDayLabel, tripTimeAt } from '../src/data/tripPlanning';
-import { formatDistanceAway, placeDistanceMeters } from '../src/data/placesSearch';
+import { placeDistanceMeters } from '../src/data/placesSearch';
+import { formatDistanceAway } from '../src/data/units';
 import { AppSettingsProvider } from '../src/theme/AppSettings';
 
 // 4:12 PM in New York (EDT).

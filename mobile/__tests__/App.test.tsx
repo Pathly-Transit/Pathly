@@ -714,6 +714,29 @@ describe('Pathly prototype navigation', () => {
     await waitFor(() => expect(screen.getAllByTestId(/^itinerary-/)[0]!.props.testID).toBe(`itinerary-${LIRR_TRIP.id}`));
   });
 
+  it('limits trips by transfers, walking, express buses and step-free stations, and clears the limits', async () => {
+    const screen = await openResults();
+    expect(screen.queryByText(/^Filters [(]/)).toBeNull();
+    fireEvent.press(resultsOption(screen, 'filter-transfers-0'));
+    await waitFor(() => expect(planTripMock()).toHaveBeenLastCalledWith(expect.objectContaining({ maxTransfers: 0 })));
+    // The sheet stays open, so several can be set.
+    fireEvent.press(screen.getByTestId('filter-step-free'));
+    fireEvent.press(screen.getByTestId('filter-express-bus'));
+    fireEvent.press(screen.getByTestId('filter-walk-10'));
+    await waitFor(() => expect(planTripMock()).toHaveBeenLastCalledWith(expect.objectContaining({ maxTransfers: 0, maxWalkMinutes: 10, expressBus: false, stepFree: true })));
+    expect(screen.getByText('Filters (4)')).toBeTruthy();
+    // A trip outside the limits isn't shown even if it comes back.
+    planTripMock().mockResolvedValue({ data: { itineraries: realItineraries.map((itinerary) => ({ ...itinerary, transfers: 1 })) } });
+    try {
+      fireEvent.press(screen.getByTestId('filter-walk-15'));
+      fireEvent.press(await screen.findByTestId('results-reset-modes'));
+      await waitFor(() => expect(screen.queryByText(/^Filters [(]/)).toBeNull());
+      expect(await screen.findByTestId(`itinerary-${LIRR_TRIP.id}`)).toBeTruthy();
+    } finally {
+      planTripMock().mockImplementation(() => Promise.resolve({ data: { itineraries: realItineraries.map((itinerary) => ({ ...itinerary })) } }));
+    }
+  });
+
   it('orders by lowest fare with unknown fares last, and labels estimates', async () => {
     const priced = (itinerary: typeof LIRR_TRIP, cents: number) => ({ ...itinerary, fare: { text: `$${(cents / 100).toFixed(2)}`, cents, currency: 'USD', estimated: true } });
     // Another line: the same route at another time would fold into LIRR_TRIP's card.

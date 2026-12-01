@@ -3,7 +3,9 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 
 import { useAuth } from '../auth/AuthContext';
 import type { TransitMode } from '../components/RouteBadge';
+import { DEFAULT_AGENCY_ORDER, normalizeAgencyOrder, type RankedAgency } from './agencyOrder';
 import type { FareType } from './tripPlanning';
+import type { Units } from './units';
 
 /**
  * A rider's own preferences (Settings -> Notifications, Travel preferences, step-free routes,
@@ -26,6 +28,10 @@ export type UserPreferences = {
     /** Which fare trip cards show. A fare category, never an age, and never sent anywhere. */
     fareType: FareType;
   };
+  /** How Nearby orders lines: by the rider's ranking of agencies (agencyOrder.ts), or with `ranked` off, closest first. */
+  nearby: { ranked: boolean; agencyOrder: RankedAgency[] };
+  /** Miles and feet, or kilometers and meters. */
+  units: Units;
   stepFree: boolean;
   /** Off by default: lets rides be detected and shown to other riders (rideTracking.ts). */
   shareRides: boolean;
@@ -46,6 +52,8 @@ export const WALK_ONLY_OPTIONS: readonly (number | null)[] = [15, 20, 30, 40, 60
 export const DEFAULT_PREFERENCES: UserPreferences = {
   notifications: { enabled: true, serviceAlerts: true, tripReminders: true, disruptions: true },
   travel: { modes: [...ALL_TRANSIT_MODES], allowWalking: true, fewerTransfers: false, maxWalkMinutes: null, walkOnlyMaxMinutes: 40, fareType: 'full' },
+  nearby: { ranked: true, agencyOrder: [...DEFAULT_AGENCY_ORDER] },
+  units: 'us',
   stepFree: false,
   shareRides: false,
   supportPrompts: true,
@@ -88,6 +96,11 @@ export function parsePreferences(text: string | null): UserPreferences {
   return {
     notifications,
     travel,
+    nearby: {
+      ranked: isBoolean(saved.nearby?.ranked) ? saved.nearby.ranked : base.nearby.ranked,
+      agencyOrder: normalizeAgencyOrder(saved.nearby?.agencyOrder),
+    },
+    units: saved.units === 'metric' || saved.units === 'us' ? saved.units : base.units,
     stepFree: isBoolean(saved.stepFree) ? saved.stepFree : base.stepFree,
     shareRides: isBoolean(saved.shareRides) ? saved.shareRides : base.shareRides,
     supportPrompts: isBoolean(saved.supportPrompts) ? saved.supportPrompts : base.supportPrompts,
@@ -98,6 +111,8 @@ export function parsePreferences(text: string | null): UserPreferences {
 export type PreferencesPatch = {
   notifications?: Partial<UserPreferences['notifications']>;
   travel?: Partial<UserPreferences['travel']>;
+  nearby?: Partial<UserPreferences['nearby']>;
+  units?: Units;
   stepFree?: boolean;
   shareRides?: boolean;
   supportPrompts?: boolean;
@@ -108,6 +123,8 @@ export function applyPreferencesPatch(current: UserPreferences, patch: Preferenc
   return {
     notifications: { ...current.notifications, ...patch.notifications },
     travel: { ...current.travel, ...patch.travel },
+    nearby: { ...current.nearby, ...patch.nearby },
+    units: patch.units ?? current.units,
     stepFree: patch.stepFree ?? current.stepFree,
     shareRides: patch.shareRides ?? current.shareRides,
     supportPrompts: patch.supportPrompts ?? current.supportPrompts,

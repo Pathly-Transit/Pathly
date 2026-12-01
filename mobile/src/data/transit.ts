@@ -28,6 +28,8 @@ export type TransitDirection = {
   stopLon?: number;
   /** Stops this direction still serves after `stopId` (0 at the end of the line), when known. */
   stopsAhead?: number;
+  /** The way this direction runs end to end, in degrees clockwise from north, when the backend said. */
+  heading?: number;
   /** True when this route has a `liveSource` but real data hasn't loaded (or failed to) — `minutes`/`live` are stale placeholders in that case and shouldn't be shown; UI should show a loading/unavailable state instead. Absent for routes with no `liveSource` (always-static, `minutes` is legitimate illustrative data). */
   unavailable?: boolean;
 };
@@ -63,29 +65,72 @@ export function preferredDirectionIndex(directions: readonly TransitDirection[])
 
 type Compass = 'north' | 'south' | 'east' | 'west';
 const compassOf = (direction: string): Compass | null => {
-  const match = /\b(north|south|east|west)(?:bound)?\b/i.exec(direction);
-  return match ? (match[1]!.toLowerCase() as Compass) : null;
+  const match = /\b(north|south|east|west)bound\b|^(uptown|downtown)\b/i.exec(direction);
+  const word = (match?.[1] ?? match?.[2])?.toLowerCase();
+  return word === 'uptown' ? 'north' : word === 'downtown' ? 'south' : (word as Compass | undefined) ?? null;
 };
 
+// Subway platforms end in N or S, which is how the MTA signs them: N is uptown. That side goes left
+// everywhere it's also the north or west side of the map, which is nearly the whole system (the 1
+// in Manhattan, the L, the 4 along Eastern Parkway). These few run the other way.
+/** Lines whose N direction runs east their whole length: to Flushing, and to Jamaica. */
+const EASTBOUND_NORTH_LINES = new Set(['7', '7X', 'J', 'Z']);
+/** Queens Boulevard and Archer Av stations, where the E, F, M and R's N direction runs east to Jamaica or Forest Hills. */
+const QUEENS_BOULEVARD_STOP = /^(?:G(?:0[5-9]|1\d|2[01])|F0[1-7]|B04)[NS]$/;
+const QUEENS_BOULEVARD_LINES = new Set(['E', 'F', 'FX', 'M', 'R']);
+
+/** Whether a subway line's directions at these platforms are right-to-left of the map; null when they aren't subway platforms. */
+function isSubwayReversed(routeId: string, directions: readonly TransitDirection[]): boolean | null {
+  const [first, second] = directions;
+  const side = /[NS]$/.exec(first?.stopId ?? '')?.[0];
+  const other = /[NS]$/.exec(second?.stopId ?? '')?.[0];
+  if (!side && !other) return null;
+  const firstIsNorth = side ? side === 'N' : other === 'S';
+  const northRunsEast = EASTBOUND_NORTH_LINES.has(routeId)
+    || (QUEENS_BOULEVARD_LINES.has(routeId) && QUEENS_BOULEVARD_STOP.test(first?.stopId ?? second?.stopId ?? ''));
+  return firstIsNorth === northRunsEast;
+}
+
 /**
- * Whether a two-way route's compass-named directions are in the wrong order. Riders read west as
+ * Turned this far, the compass puts Manhattan's avenues (29 degrees east of north) and the lines
+ * beyond them (to New Haven) with north, and Long Island's lines with east.
+ */
+const GRID_DEGREES = 15;
+
+/** Whether a heading is one that goes on the left: up the map, or to its west. */
+function headsLeft(heading: number): boolean {
+  const turned = ((heading - GRID_DEGREES + 45) % 360 + 360) % 360;
+  // 0-90 north, 90-180 east, 180-270 south, 270-360 west.
+  return turned < 90 || turned >= 270;
+}
+
+/**
+ * Whether a two-way route's directions are in the wrong order: by their compass names, else by the
+ * subway platforms they leave from, else by the way they run. Riders read west as
  * left and east as right, like a map; and north comes first, like reading a map top-down.
  */
-function isCompassReversed(directions: readonly TransitDirection[]): boolean {
+function isCompassReversed(directions: readonly TransitDirection[], liveSource: LiveSource | undefined): boolean {
   const [first, second] = directions;
   if (!first || !second) return false;
-  const pair = `${compassOf(first.direction)}-${compassOf(second.direction)}`;
+  const [firstCompass, secondCompass] = [compassOf(first.direction), compassOf(second.direction)];
+  if (!firstCompass || !secondCompass) {
+    const subway = liveSource?.agencyId === 'subway' ? isSubwayReversed(liveSource.routeId, directions) : null;
+    if (subway !== null) return subway;
+    const heading = first.heading ?? (second.heading === undefined ? undefined : second.heading + 180);
+    return heading !== undefined && !headsLeft(heading);
+  }
+  const pair = `${firstCompass}-${secondCompass}`;
   return pair === 'east-west' || pair === 'south-north';
 }
 
 /**
- * `route` with Westbound first (left) and Eastbound second (right), or Northbound first and
- * Southbound second, when its directions are named that way. Everything tied to a `directions`
+ * `route` with its westbound or uptown direction first (left) and its eastbound or downtown one
+ * second (right), where that's known. Everything tied to a `directions`
  * index moves with it: which one is GTFS direction 1, which way `stops` is authored, and each
  * direction's predictions.
  */
 export function compassOrdered<T extends RouteDetail>(route: T): T {
-  if (!isCompassReversed(route.directions)) return route;
+  if (!isCompassReversed(route.directions, route.liveSource)) return route;
   const [first, second] = route.directions as readonly [TransitDirection, TransitDirection];
   return {
     ...route,

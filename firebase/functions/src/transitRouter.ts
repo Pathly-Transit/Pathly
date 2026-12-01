@@ -40,6 +40,8 @@ export type SearchOptions = {
   modes: ReadonlySet<TransitMode>;
   bannedRoutes?: ReadonlySet<number>;
   bannedTrips?: ReadonlySet<number>;
+  /** Stops not boarded or left a vehicle at. */
+  bannedStops?: ReadonlySet<number>;
   bannedRuns?: ReadonlySet<string>;
   /** Forward recovery can prefer the existing line on its first ride without banning later transfers. */
   firstRoutes?: ReadonlySet<number>;
@@ -238,7 +240,7 @@ export class TransitRouter {
   forward(departs: number, access: readonly StopTime[], egress: readonly StopTime[], options: SearchOptions, active: Uint8Array[]): Journey[] {
     this.prepare(options, active);
     const { network, best, marked, rideMarked, queuePosition, patternAllowed, egressSeconds } = this;
-    const { maxRounds, bounds, everyLine } = options;
+    const { maxRounds, bounds, everyLine, bannedStops } = options;
     const horizon = departs + options.horizonSeconds;
     const ends = new Map<string, LineEnd>();
     this.resetRounds(INF);
@@ -312,7 +314,7 @@ export class TransitRouter {
         let via = 0;
         for (let position = from; position < count; position += 1) {
           const stop = patternStops[base + position]!;
-          const flags = patternFlags[base + position]!;
+          const flags = bannedStops?.has(stop) ? NO_PICKUP | NO_DROP_OFF : patternFlags[base + position]!;
           if (trip >= 0 && (flags & NO_DROP_OFF) === 0) {
             const arrives = startTime + profileArr[profile + position]! + offset;
             if (everyLine && egressSeconds[stop]! >= 0 && arrives + egressSeconds[stop]! <= horizon) {
@@ -494,7 +496,7 @@ export class TransitRouter {
   backward(arrives: number, access: readonly StopTime[], egress: readonly StopTime[], options: SearchOptions, active: Uint8Array[]): Journey[] {
     this.prepare(options, active);
     const { network, best, marked, rideMarked, queuePosition, patternAllowed, egressSeconds } = this;
-    const { maxRounds, bounds, everyLine } = options;
+    const { maxRounds, bounds, everyLine, bannedStops } = options;
     const horizon = arrives - options.horizonSeconds;
     const ends = new Map<string, LineEnd>();
     this.resetRounds(NEG_INF);
@@ -558,7 +560,7 @@ export class TransitRouter {
         let via = 0;
         for (let position = from; position >= 0; position -= 1) {
           const stop = patternStops[base + position]!;
-          const flags = patternFlags[base + position]!;
+          const flags = bannedStops?.has(stop) ? NO_PICKUP | NO_DROP_OFF : patternFlags[base + position]!;
           if (trip >= 0 && (flags & NO_PICKUP) === 0) {
             const departs = startTime + profileDep[profile + position]! + offset;
             if (everyLine && egressSeconds[stop]! >= 0 && departs - egressSeconds[stop]! >= horizon) {

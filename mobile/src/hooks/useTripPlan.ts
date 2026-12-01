@@ -7,6 +7,7 @@ import {
   type Itinerary,
   type ResumePlanRequest,
   type TripEndpoints,
+  type TripFilters,
   type TripMode,
   type TripPlanProblem,
 } from '../data/tripPlanning';
@@ -29,6 +30,7 @@ type UseTripPlanOptions = {
   lessWalking?: boolean;
   /** Also offer walking the whole way up to this many minutes; null is off. */
   walkOnlyMaxMinutes?: number | null;
+  filters?: TripFilters;
   /** The rider's real position, or null when unknown. */
   location: Coordinates | null;
   /** True while the first location fix is still coming; "Current location" trips wait for it. */
@@ -40,11 +42,11 @@ type Answer = { key: string; refresh: number; state: Exclude<TripPlanState, { st
 
 /**
  * Real itineraries for Route Results' criteria. Plans again when an endpoint, the time, the
- * modes, or the fewer-transfers preference change (fastest and lowest fare only re-sort), and on
+ * modes, the filters, or what's looked for (fastest, cheapest, ...) change, and on
  * refresh, which keeps showing the current itineraries meanwhile. The rider's position is read
  * when planning, so routine GPS updates don't plan again.
  */
-export function useTripPlan({ endpoints, time, preference, modes, ferry = true, lessWalking = false, walkOnlyMaxMinutes = null, location, locationPending }: UseTripPlanOptions) {
+export function useTripPlan({ endpoints, time, preference, modes, ferry = true, lessWalking = false, walkOnlyMaxMinutes = null, filters = {}, location, locationPending }: UseTripPlanOptions) {
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [refreshCount, setRefreshCount] = useState(0);
   const locationRef = useRef(location);
@@ -61,11 +63,12 @@ export function useTripPlan({ endpoints, time, preference, modes, ferry = true, 
     origin: [endpoints.origin, endpoints.originPlace?.id],
     destination: [endpoints.destination, endpoints.destinationPlace?.id],
     time,
-    transfers: preference === 'transfers',
+    preference,
     modes: [...modes].sort(),
     ferry,
     lessWalking,
     walkOnlyMaxMinutes,
+    filters,
     hasLocation: needsLiveOrigin && location !== null,
   });
   // The refresh count the current criteria were first planned at: later counts are refreshes.
@@ -81,7 +84,7 @@ export function useTripPlan({ endpoints, time, preference, modes, ferry = true, 
     const pending = { key };
     pendingRequest.current = pending;
     let cancelled = false;
-    void planTrip({ endpoints, location: locationRef.current, time, preference, modes, ferry, lessWalking, walkOnlyMaxMinutes, refresh }).then((result) => {
+    void planTrip({ endpoints, location: locationRef.current, time, preference, modes, ferry, lessWalking, walkOnlyMaxMinutes, filters, refresh }).then((result) => {
       if (cancelled) return;
       setAnswer({
         key,

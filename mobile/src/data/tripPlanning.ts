@@ -116,7 +116,29 @@ type PlanTripRequest = {
   /** Also plan walking the whole way, when it takes at most this many minutes. */
   walkOnlyMaxMinutes?: number;
   recovery?: TripRecoveryRequest;
+} & TripFilters;
+
+/** Route Results' filters besides modes; each left out is no limit. */
+export type TripFilters = {
+  /** At most this many changes of vehicle. */
+  maxTransfers?: number;
+  /** Trips that walk no longer than this, where there are any. */
+  maxWalkMinutes?: number;
+  /** False leaves out express buses. */
+  expressBus?: false;
+  /** Only stops a wheelchair user can board and get off at. */
+  stepFree?: true;
 };
+
+/** The filters set, without the ones that aren't. */
+function setFilters({ expressBus, maxTransfers, maxWalkMinutes, stepFree }: TripFilters): TripFilters {
+  return {
+    ...(maxTransfers === undefined ? {} : { maxTransfers }),
+    ...(maxWalkMinutes === undefined ? {} : { maxWalkMinutes }),
+    ...(expressBus === false ? { expressBus } : {}),
+    ...(stepFree ? { stepFree } : {}),
+  };
+}
 
 export type TripRecoveryRequest = { excludedRuns: TripRunRef[]; preferredRoute?: { agencyId: string; routeId: string }; incomingRun?: TripRunRef };
 export type TripRecoveryCoverage = { state: 'complete' | 'partial'; scope?: 'candidate-routes'; reasons: string[]; updatedRuns: number };
@@ -141,13 +163,18 @@ export type ResumePlanRequest = {
   origin: TripEndpointReference;
   destination: TripEndpointReference;
   time: { mode: 'depart' | 'arrive'; at: string };
-  preference: 'fastest' | 'transfers';
+  preference: PlannedPreference;
   modes: TripMode[];
   /** The Ferry switch is independent of the three land-transit modes. */
   ferry?: false;
   /** Planned asking for less walking, so a resumed trip is looked for among the same results. */
   lessWalking?: true;
-};
+} & TripFilters;
+
+/** What the planner looks for; less walking is asked for on its own. */
+export type PlannedPreference = 'fastest' | 'transfers' | 'cheapest';
+
+const plannedPreference = (preference: RoutePreference): PlannedPreference => (preference === 'transfers' || preference === 'cheapest' ? preference : 'fastest');
 
 export type ResumePlanResult =
   | { ok: true; itinerary: Itinerary; fetchedAt: number }
@@ -365,6 +392,7 @@ export type PlanTripOptions = {
   lessWalking?: boolean;
   /** Also offer walking the whole way up to this many minutes (Settings -> Travel preferences); null is off. */
   walkOnlyMaxMinutes?: number | null;
+  filters?: TripFilters;
   /** Skip the short-lived cache (the refresh control). */
   refresh?: boolean;
   now?: Date;
@@ -376,7 +404,7 @@ export type PlanTripOptions = {
  * coordinates of a place it found.
  */
 export function createResumePlanRequest(
-  { endpoints, location, time, preference, modes, ferry = true, lessWalking = false, now = new Date(appNow()) }: PlanTripOptions,
+  { endpoints, location, time, preference, modes, ferry = true, lessWalking = false, filters = {}, now = new Date(appNow()) }: PlanTripOptions,
   savedAt = Date.now(),
 ): ResumePlanRequest | null {
   const origin = endpointFor(endpoints.origin, endpoints.originPlace, location);
@@ -392,10 +420,11 @@ export function createResumePlanRequest(
     time: time.mode === 'now'
       ? { mode: 'depart', at: now.toISOString() }
       : { mode: time.mode, at: tripTimeAt(time, now).at },
-    preference: preference === 'transfers' ? 'transfers' : 'fastest',
+    preference: plannedPreference(preference),
     modes: [...modes],
     ...(ferry ? {} : { ferry: false as const }),
     ...(asksLessWalking(preference, lessWalking) ? { lessWalking: true as const } : {}),
+    ...setFilters(filters),
   };
 }
 
@@ -412,7 +441,7 @@ function asksLessWalking(preference: RoutePreference, lessWalking: boolean): boo
  * from the agencies' timetables). Results are kept for two minutes in memory only, so moving
  * between results and a trip doesn't plan again; they're never stored, since itineraries go stale.
  */
-export async function planTrip({ endpoints, location, time, preference, modes, ferry = true, lessWalking = false, walkOnlyMaxMinutes = null, refresh = false, now = new Date(appNow()) }: PlanTripOptions): Promise<TripPlanResult> {
+export async function planTrip({ endpoints, location, time, preference, modes, ferry = true, lessWalking = false, walkOnlyMaxMinutes = null, filters = {}, refresh = false, now = new Date(appNow()) }: PlanTripOptions): Promise<TripPlanResult> {
   const origin = endpointFor(endpoints.origin, endpoints.originPlace, location);
   if ('problem' in origin) return { ok: false, problem: origin.problem, field: 'origin' };
   const destination = endpointFor(endpoints.destination, endpoints.destinationPlace, location);
@@ -423,18 +452,18 @@ export async function planTrip({ endpoints, location, time, preference, modes, f
     destination: destination.endpoint,
     // The backend's "now" is real, so an admin's mock time goes as an explicit departure.
     time: time.mode === 'now' ? (isMockClock() ? { mode: 'depart', at: now.toISOString() } : { mode: 'now' }) : { mode: time.mode, at: tripTimeAt(time, now).at },
-    // Lowest fare and fastest sort the same results; fewer transfers and less walking plan
-    // differently.
-    preference: preference === 'transfers' ? 'transfers' : 'fastest',
+    // Each looks for its own trips, not just another order of the fastest ones.
+    preference: plannedPreference(preference),
     modes: [...modes],
     ...(ferry ? {} : { ferry: false as const }),
     ...(asksLessWalking(preference, lessWalking) ? { lessWalking: true } : {}),
+    ...setFilters(filters),
     // Walking turned off in Settings means no walk-only trip either.
     ...(walkOnlyMaxMinutes !== null && !lessWalking ? { walkOnlyMaxMinutes } : {}),
   };
   // Coordinate retention is based on when the device actually saved it, not the admin's mock
   // planning clock (which can deliberately be months in the past or future).
-  const resumeRequest = createResumePlanRequest({ endpoints, location, time, preference, modes, ferry, lessWalking, now }, Date.now());
+  const resumeRequest = createResumePlanRequest({ endpoints, location, time, preference, modes, ferry, lessWalking, filters, now }, Date.now());
   if (!resumeRequest) return { ok: false, problem: 'needs-place' };
   const key = JSON.stringify({ ...request, minute: time.mode === 'now' ? Math.floor(now.getTime() / ONE_MINUTE_MS) : undefined });
   const cached = cache.get(key);
@@ -543,6 +572,7 @@ export async function planTripForResume(request: ResumePlanRequest, selection: T
       modes: [...request.modes],
       ...(request.ferry === false ? { ferry: false as const } : {}),
       ...(request.lessWalking ? { lessWalking: true } : {}),
+      ...setFilters(request),
       // A walk-only trip resumes too: it's planned again only to be matched exactly.
       ...(request.lessWalking ? {} : { walkOnlyMaxMinutes: MAX_WALK_ONLY_MINUTES }),
     };
@@ -591,6 +621,7 @@ export async function planTripAlternativesForRecovery(request: ResumePlanRequest
     origin: requestEndpoint(origin), destination: requestEndpoint(request.destination), time: resumeRequest.time,
     preference: request.preference, modes: [...request.modes], ...(request.ferry === false ? { ferry: false as const } : {}),
     ...(request.lessWalking ? { lessWalking: true } : { walkOnlyMaxMinutes: MAX_WALK_ONLY_MINUTES }),
+    ...setFilters(request),
     ...(recovery ? { recovery } : {}),
   });
   return { itineraries: data.itineraries, fetchedAt: Date.now(), resumeRequest, ...(data.recoveryCoverage ? { recoveryCoverage: data.recoveryCoverage } : {}) };
@@ -663,6 +694,14 @@ export function filterItinerariesByWalk(itineraries: readonly Itinerary[], maxWa
   const withRide = itineraries.filter((itinerary) => !isWalkOnly(itinerary));
   const within = withRide.filter((itinerary) => walkingSeconds(itinerary) <= maxWalkMinutes * 60);
   return within.length > 0 ? [...within, ...itineraries.filter(isWalkOnly)] : null;
+}
+
+const EXPRESS_BUS = /^(X|BM|BxM|QM|SIM)\d/i;
+
+/** Itineraries within the rider's filters (a plan from before one was set, or an older planner's, may not be). */
+export function filterItineraries(itineraries: readonly Itinerary[], { expressBus, maxTransfers }: TripFilters): Itinerary[] {
+  return itineraries.filter((itinerary) => (maxTransfers === undefined || itinerary.transfers <= maxTransfers)
+    && (expressBus !== false || !transitSteps(itinerary).some((step) => step.mode === 'bus' && EXPRESS_BUS.test(step.line.shortName ?? ''))));
 }
 
 /** Itineraries that use only enabled modes (a plan from before a switch changed may not). */

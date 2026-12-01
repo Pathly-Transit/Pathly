@@ -5,7 +5,7 @@ import { whenWarm } from './backendWarmup';
 import { distanceMeters } from './rideGeometry';
 import { preferredDirectionIndex, compassOrdered, type LiveSource, type RouteDetail, type TransitDirection } from './transit';
 
-type DiscoveredDirection = { stopId: string; name: string; headsign: string | null; distanceMeters?: number; stopsAhead?: number | null; lat?: number; lon?: number } | null;
+type DiscoveredDirection = { stopId: string; name: string; headsign: string | null; distanceMeters?: number; stopsAhead?: number | null; lat?: number; lon?: number; heading?: number } | null;
 
 export type DiscoveredRoute = {
   agencyId: LiveSource['agencyId'];
@@ -123,6 +123,7 @@ export function discoveredRouteToRouteDetail(discovered: DiscoveredRoute): Route
     stopLat: primary?.lat,
     stopLon: primary?.lon,
     stopsAhead: primary?.stopsAhead ?? undefined,
+    ...(primary?.heading != null ? { heading: primary.heading } : {}),
     unavailable: true,
   });
   // Direction 1 comes first unless direction 0 is clearly the one to ride: on the Staten Island
@@ -131,7 +132,7 @@ export function discoveredRouteToRouteDetail(discovered: DiscoveredRoute): Route
   const direction1Index = preferredDirectionIndex(byDirectionId) === 1 ? 1 : 0;
   const lead = direction1Index === 0 ? direction1 ?? direction0 : direction0;
 
-  // Named by compass: west left of east, north before south, whichever came up first.
+  // Like the map: uptown or west on the left, downtown or east on the right, whichever came up first.
   return compassOrdered({
     agency: discovered.agencyDisplayName,
     alert: 'No delays reported on this route.',

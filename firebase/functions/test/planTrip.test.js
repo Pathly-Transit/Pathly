@@ -220,3 +220,17 @@ test('a trip whose own train is cancelled comes last', async () => {
   setTripLiveLookupForTests(async ({ routeId }) => (routeId === '1' ? { status: 'cancelled' } : undefined));
   assert.deepEqual(ids(await planWith({}, () => [])), ['2-6', '1-5']);
 });
+
+test('planTrip takes the filters, and refuses bad ones', () => {
+  const now = Date.parse('2026-10-14T12:00:00Z');
+  const bad = (patch) => assert.throws(() => requiredPlanTripRequest({ ...validData, ...patch }, now), (error) => error.details?.reason === 'bad-request');
+  bad({ maxTransfers: -1 });
+  bad({ maxTransfers: '1' });
+  bad({ maxWalkMinutes: 0 });
+  bad({ expressBus: 'no' });
+  bad({ stepFree: 1 });
+  const ok = requiredPlanTripRequest({ ...validData, preference: 'cheapest', maxTransfers: 0, maxWalkMinutes: 10, expressBus: false, stepFree: true }, now);
+  assert.deepEqual([ok.preference, ok.maxTransfers, ok.maxWalkMinutes, ok.expressBus, ok.stepFree], ['cheapest', 0, 10, false, true]);
+  const none = requiredPlanTripRequest({ ...validData, expressBus: true, stepFree: false }, now);
+  for (const field of ['maxTransfers', 'maxWalkMinutes', 'expressBus', 'stepFree']) assert.equal(field in none, false);
+});

@@ -27,8 +27,10 @@ import {
   type TripStop,
   type WalkStep,
 } from './tripPlanning';
+import { chooseCheapest, lirrZoneCuts, PREMIUM_SYSTEMS, premiumRoutes } from './cheapestTrips';
 import { similarRides } from './similarRides';
-import { legEntrances } from './stationEntrances';
+import { legEntrances, type StationEntrance } from './stationEntrances';
+import { stepFreeStops, type StepFreeLookup } from './accessibleStops';
 import { liveTripRefs, type LiveTripRef } from './tripLive';
 import type { TripRunRef } from './tripLiveTypes';
 import { decodeRunTimetable, gtfsClock, rememberRunSchedule, resolveSelectedRun, scheduledRun, scheduleVersionForTimetable } from './tripRunSchedule';
@@ -93,6 +95,20 @@ const ALTERNATIVE_WALK_SECONDS = 8 * 60;
 const SAME_RIDE_SHARE = 0.6;
 /** Departures offered of the very same lines, when other lines leave room. */
 const MAX_SAME_LINES = 2;
+/**
+ * Looking for the lowest fare or the fewest transfers, a trip may take this much longer than the
+ * fastest: two and a half times its length, at least and at most these.
+ */
+const WIDE_SHARE = 2.5;
+const MIN_WIDE_SECONDS = 90 * 60;
+const MAX_WIDE_SECONDS = 4 * 3600;
+/** Passes and walk checks for those trips, on top of the fastest ones'. */
+const WIDE_PASSES = 4;
+const WIDE_WALK_CHECKS = 64;
+/** Trips with fewer transfers than the fastest ones, for each number of them. */
+const MAX_FEWER_TRANSFERS = 2;
+/** Walking this much farther than the fastest trips saves nobody a transfer. */
+const MAX_WALK_FOR_FEWER_SECONDS = 20 * 60;
 /** Bound routing work, returning only journeys whose transfer walks have been validated. */
 const MAX_WALK_CHECK_PASSES = 12;
 const MAX_TRANSFER_WALK_CHECKS = 128;
@@ -259,8 +275,12 @@ type PlanContext = {
   /** Seconds after the base day's midnight: leaving at, or arriving by. */
   time: number;
   bannedRuns?: ReadonlySet<string>;
-  /** Lines to plan around (suspended or delayed). */
+  /** Vehicles ridden at most (one more than the rider's limit on transfers). */
+  maxRounds: number;
+  /** Lines to plan around (suspended or delayed, or express buses turned off). */
   avoidedRoutes?: ReadonlySet<number>;
+  /** Stops not boarded or left a vehicle at: without step-free access, when that's what was asked for. */
+  avoidedStops?: ReadonlySet<number>;
   firstRoutes?: ReadonlySet<number>;
   incomingRide?: SearchOptions['incomingRide'];
   incomingDate?: number;
@@ -308,8 +328,9 @@ function linesAt(network: TransitNetwork, stops: readonly StopTime[]): number {
   return routes.size;
 }
 
-function walkableStops(network: TransitNetwork, point: LatLng, lessWalking: boolean): (StopTime & { meters: number })[] {
+function walkableStops(network: TransitNetwork, point: LatLng, lessWalking: boolean, everywhere = false): (StopTime & { meters: number })[] {
   const [near, far] = lessWalking ? LESS_WALKING_ACCESS_METERS : ACCESS_METERS;
+  if (everywhere) return stopsWithinWalk(network, point, far);
   const nearby = stopsWithinWalk(network, point, near);
   return linesAt(network, nearby) >= MIN_NEARBY_LINES ? nearby : stopsWithinWalk(network, point, far);
 }
@@ -323,8 +344,9 @@ function incomingAccess(network: TransitNetwork, transfers: TransferResolver, st
 }
 
 function searchOptions(context: PlanContext, extra: Partial<SearchOptions> = {}): SearchOptions {
-  return { days: context.days, maxRounds: MAX_ROUNDS, modes: context.modes, horizonSeconds: HORIZON_SECONDS, transfers: context.transfers.resolve, ...(context.bannedRuns ? { bannedRuns: context.bannedRuns } : {}), ...(context.firstRoutes ? { firstRoutes: context.firstRoutes } : {}), ...(context.incomingRide ? { incomingRide: context.incomingRide } : {}), ...extra,
-    ...(context.avoidedRoutes ? { bannedRoutes: new Set([...context.avoidedRoutes, ...(extra.bannedRoutes ?? [])]) } : {}) };
+  return { days: context.days, maxRounds: context.maxRounds, modes: context.modes, horizonSeconds: HORIZON_SECONDS, transfers: context.transfers.resolve, ...(context.bannedRuns ? { bannedRuns: context.bannedRuns } : {}), ...(context.firstRoutes ? { firstRoutes: context.firstRoutes } : {}), ...(context.incomingRide ? { incomingRide: context.incomingRide } : {}), ...extra,
+    ...(context.avoidedRoutes ? { bannedRoutes: new Set([...context.avoidedRoutes, ...(extra.bannedRoutes ?? [])]) } : {}),
+    ...(context.avoidedStops ? { bannedStops: extra.bannedStops ? new Set([...context.avoidedStops, ...extra.bannedStops]) : context.avoidedStops } : {}) };
 }
 
 function search(context: PlanContext, time: number, extra: Partial<SearchOptions> = {}): Journey[] {
@@ -349,7 +371,7 @@ function remembered(context: PlanContext, direction: 'forward' | 'backward', tim
   };
   if (context.incomingRide || context.firstRoutes) return run();
   const key = [direction, time, options.everyLine ?? false, options.bounds ? context.bounds!.limit : '', options.maxRounds, options.horizonSeconds,
-    [...(options.bannedRoutes ?? [])].sort((a, b) => a - b)].join('|');
+    [...(options.bannedRoutes ?? [])].sort((a, b) => a - b), [...(options.bannedStops ?? [])].join()].join('|');
   const known = context.searches.get(key);
   if (known?.every((journey) => context.transfers.stillHolds(journey))) {
     context.work.reused += 1;
@@ -410,7 +432,7 @@ function runSearches(context: PlanContext): Journey[] {
       : context.router.latestAt(context.time, limit, context.access, context.egress, options, context.active) };
   }
   const bounds = context.bounds.stops;
-  const maxRounds = Math.min(MAX_ROUNDS, Math.max(...found.map((journey) => journey.rides)) + 1);
+  const maxRounds = Math.min(context.maxRounds, Math.max(...found.map((journey) => journey.rides)) + 1);
   const explore = (time: number, banned?: ReadonlySet<number>): Journey[] => {
     const horizonSeconds = Math.abs(limit - time);
     if (arriveBy ? time <= limit : time >= limit) return [];
@@ -488,7 +510,7 @@ function boardWhereClosest(context: PlanContext, journey: Journey): Journey {
   for (let position = ride.boardPosition + 1; position < ride.alightPosition; position += 1) {
     const stop = network.patternStops[base + position]!;
     const seconds = accessSeconds.get(stop);
-    if (seconds === undefined || !network.canBoard(ride.pattern, position)) continue;
+    if (seconds === undefined || context.avoidedStops?.has(stop) || !network.canBoard(ride.pattern, position)) continue;
     const leaves = network.departure(ride.trip, position) + offset - seconds;
     if (!context.arriveBy && leaves < context.time) continue;
     if (leaves > best.leaves || (leaves === best.leaves && seconds < best.walk)) best = { position, leaves, walk: seconds };
@@ -601,6 +623,131 @@ const lineKeyOf = (network: TransitNetwork) => (journey: Journey) => rides(journ
   network.patternRoute[ride.pattern]!,
   ...similarRides(network, ride.pattern, ride.boardPosition, ride.alightPosition).map((similar) => similar.route),
 ])].sort((a, b) => a - b).join('/')).join('>');
+
+// ---------------------------------------------------------------------------------------------
+// The lowest fare and the fewest transfers, looked for rather than sorted to the top
+
+let stepFreeLookup: StepFreeLookup = stepFreeStops;
+/** Unit-test dependency injection only: which stops are step-free. */
+export function setStepFreeLookupForTests(lookup: StepFreeLookup | null): void {
+  stepFreeLookup = lookup ?? stepFreeStops;
+}
+
+/** The network's stops without step-free access, as far as their agencies say. */
+async function notStepFree(network: TransitNetwork): Promise<ReadonlySet<number>> {
+  const avoided = new Set<number>();
+  await Promise.all(network.parts.map(async (part) => {
+    const stepFree = await stepFreeLookup(part.agencyId);
+    if (!stepFree) return;
+    part.timetable.stopIds.forEach((stopId, index) => {
+      if (!stepFree.has(stopId)) avoided.add(part.stopOffset + index);
+    });
+  }));
+  return avoided;
+}
+
+/** Stops walked to in at most this many minutes; all of them when none are that near. */
+function withinMinutes(stops: PlanContext['access'], minutes: number | undefined): PlanContext['access'] {
+  if (minutes === undefined) return stops;
+  const near = stops.filter((stop) => stop.seconds <= minutes * 60);
+  return near.length > 0 ? near : stops;
+}
+
+/** The latest arrival (arriving by a time, the earliest departure) worth looking at for a trip that isn't chosen by time. */
+function wideLimit(context: PlanContext, fastest: readonly Journey[]): number {
+  const best = bestOf(fastest, context.arriveBy)!;
+  const edge = context.arriveBy ? best.departs : best.arrives;
+  const longer = Math.round(Math.min(MAX_WIDE_SECONDS, Math.max(MIN_WIDE_SECONDS, WIDE_SHARE * Math.abs(edge - context.time))));
+  return context.arriveBy ? edge - longer : edge + longer;
+}
+
+/** Journeys `choose` picks from what `look` finds and the ones already found, once their walks are measured. */
+function settledJourneys(context: PlanContext, known: readonly Journey[], look: () => Journey[], choose: (journeys: readonly Journey[]) => Journey[]): Journey[] {
+  const settled: Journey[] = [...known];
+  let checks = 0;
+  for (let pass = 0; pass < WIDE_PASSES; pass += 1) {
+    const chosen = choose([...known, ...look()]);
+    const validation = context.transfers.validate(chosen, WIDE_WALK_CHECKS - checks);
+    checks += validation.checks;
+    settled.push(...chosen.filter((journey) => context.transfers.isValidated(journey)));
+    if (!validation.changed) break;
+  }
+  return choose(settled);
+}
+
+/** A journey's fare in cents from its rides alone; null when the published fares don't cover it. */
+function journeyCents(context: PlanContext, journey: Journey, estimateFare: FareEstimator): number | null {
+  const { network } = context;
+  const iso = (seconds: number) => new Date(context.baseStartMs + seconds * 1000).toISOString();
+  const steps = rides(journey).map((ride): TransitStep => {
+    const route = network.routes[network.patternRoute[ride.pattern]!]!;
+    return {
+      kind: 'transit',
+      mode: route.mode,
+      agency: { name: route.agencyName },
+      line: { name: route.longName || route.shortName || route.routeId, ...(route.shortName ? { shortName: route.shortName } : {}) },
+      from: { name: network.stopName(ride.boardStop), location: stopPoint(network, ride.boardStop), time: iso(ride.departs) },
+      to: { name: network.stopName(ride.alightStop), location: stopPoint(network, ride.alightStop), time: iso(ride.arrives) },
+      stopCount: ride.alightPosition - ride.boardPosition,
+      durationSeconds: ride.arrives - ride.departs,
+      path: [],
+    };
+  });
+  return estimateFare(steps, iso(journey.departs))?.cents ?? null;
+}
+
+/**
+ * Trips by fare, cheapest first (cheapestTrips.ts): the fastest ones, and others found without the
+ * systems that charge their own fare, with only one of them, and over fewer LIRR zones, though
+ * they take longer.
+ */
+function cheapestJourneys(context: PlanContext, fastest: readonly Journey[], estimateFare: FareEstimator): Journey[] {
+  const { network, arriveBy } = context;
+  const limit = wideLimit(context, fastest);
+  const horizonSeconds = Math.abs(limit - context.time);
+  const premium = premiumRoutes(network);
+  const without = (kept?: keyof typeof premium) => new Set(PREMIUM_SYSTEMS.flatMap((system) => (system === kept ? [] : premium[system])));
+  const look = (): Journey[] => {
+    const find = (extra: Partial<SearchOptions>) => search(context, context.time, { horizonSeconds, ...extra });
+    const found = find({ bannedRoutes: without(), everyLine: true });
+    for (const system of PREMIUM_SYSTEMS) {
+      if (premium[system].length > 0) found.push(...find({ bannedRoutes: without(system) }));
+    }
+    const ridesLirr = [...fastest, ...found].some((journey) => rides(journey).some((ride) => network.agencyOfStop(ride.boardStop) === 'lirr'));
+    if (ridesLirr) for (const bannedStops of lirrZoneCuts(network)) found.push(...find({ bannedRoutes: without('lirr'), bannedStops }));
+    return found;
+  };
+  const cents = new Map<string, number | null>();
+  const centsOf = (journey: Journey) => {
+    const key = journeyKey(journey);
+    if (!cents.has(key)) cents.set(key, journeyCents(context, journey, estimateFare));
+    return cents.get(key)!;
+  };
+  const linesOf = lineKeyOf(network);
+  const cheapest = settledJourneys(context, fastest, look, (journeys) => (
+    chooseCheapest(journeys, arriveBy, centsOf, (sameFare) => chooseJourneys(sameFare, arriveBy, context.time, linesOf), MAX_ITINERARIES)));
+  // Room left goes to the rest of the fastest trips, for what the extra fare buys.
+  const keys = new Set(cheapest.map(journeyKey));
+  return [...cheapest, ...fastest.filter((journey) => !keys.has(journeyKey(journey)))].slice(0, MAX_ITINERARIES);
+}
+
+/** The fastest trips, led by ones with fewer transfers than any of them, though they take longer or walk farther. */
+function fewestTransferJourneys(context: PlanContext, fastest: readonly Journey[]): Journey[] {
+  const { network, arriveBy } = context;
+  const fewest = Math.min(...fastest.map((journey) => journey.rides));
+  if (fewest <= 1) return [...fastest];
+  const walked = Math.min(...fastest.map(walkingSecondsOf));
+  const horizonSeconds = Math.abs(wideLimit(context, fastest) - context.time);
+  const linesOf = lineKeyOf(network);
+  const fewer = settledJourneys(
+    context,
+    [],
+    () => search(context, context.time, { horizonSeconds, maxRounds: fewest - 1, everyLine: true }),
+    (journeys) => Array.from({ length: fewest - 1 }, (_, index) => index + 1).flatMap((count) => (
+      chooseJourneys(journeys.filter((journey) => journey.rides === count && walkingSecondsOf(journey) <= walked + MAX_WALK_FOR_FEWER_SECONDS), arriveBy, context.time, linesOf).slice(0, MAX_FEWER_TRANSFERS))),
+  );
+  return [...fewer, ...fastest].slice(0, MAX_ITINERARIES);
+}
 
 // ---------------------------------------------------------------------------------------------
 // Itineraries
@@ -733,11 +880,12 @@ const MAX_ALTERNATIVES = 3;
  * lines running around then: the N makes the R's stops downtown, but only late at night.
  */
 function alternativeSteps(context: PlanContext, ride: RideLeg, iso: (seconds: number) => string): NonNullable<TransitStep['alternatives']> {
-  const { network, days, active, avoidedRoutes } = context;
+  const { network, days, active, avoidedRoutes, avoidedStops } = context;
   const next = new Map<number, { ride: RideLeg; walkSeconds: number }>();
   for (const similar of similarRides(network, ride.pattern, ride.boardPosition, ride.alightPosition)) {
     if (avoidedRoutes?.has(similar.route)) continue;
     const base = network.patternStopStart[similar.pattern]!;
+    if (avoidedStops?.has(network.patternStops[base + similar.boardPosition]!) || avoidedStops?.has(network.patternStops[base + similar.alightPosition]!)) continue;
     for (let trip = network.patternTripStart[similar.pattern]!; trip < network.patternTripStart[similar.pattern + 1]!; trip += 1) {
       for (let day = 0; day < days.length; day += 1) {
         if (active[day]![network.tripService[trip]!] !== 1) continue;
@@ -758,6 +906,21 @@ function alternativeSteps(context: PlanContext, ride: RideLeg, iso: (seconds: nu
   }
   return [...next.values()].sort((a, b) => a.ride.departs - b.ride.departs).slice(0, MAX_ALTERNATIVES)
     .map((other) => Object.assign(rideStep(context, other.ride, iso), other.walkSeconds > 0 ? { boardWalkSeconds: other.walkSeconds } : {}));
+}
+
+/** Ways in without stairs or an escalator. */
+const STEP_FREE_ENTRANCES = new Set<StationEntrance['kind']>(['elevator', 'ramp']);
+
+/** A leg's entrances, only the step-free ones when that's what was asked for, at a station with any known. */
+function stepFreeEntrances(context: PlanContext, entrances: ReturnType<typeof legEntrances>): ReturnType<typeof legEntrances> {
+  if (!context.avoidedStops) return entrances;
+  const only = (list: StationEntrance[] | undefined) => {
+    const stepFree = list?.filter((entrance) => STEP_FREE_ENTRANCES.has(entrance.kind));
+    return stepFree?.length ? stepFree : list;
+  };
+  const board = only(entrances.boardEntrances);
+  const alight = only(entrances.alightEntrances);
+  return { ...(board ? { boardEntrances: board } : {}), ...(alight ? { alightEntrances: alight } : {}) };
 }
 
 function transitStep(context: PlanContext, ride: RideLeg, iso: (seconds: number) => string): TransitStep {
@@ -822,7 +985,7 @@ function rideStep(context: PlanContext, ride: RideLeg, iso: (seconds: number) =>
       ...(direction >= 0 ? { directionId: direction } : {}),
     },
     // Where to go in at the boarding station and out at the alighting one.
-    ...legEntrances(agencyId, network.stopId(ride.boardStop), network.stopId(ride.alightStop)),
+    ...stepFreeEntrances(context, legEntrances(agencyId, network.stopId(ride.boardStop), network.stopId(ride.alightStop))),
   };
   const departures = rideDepartures(context, ride, iso);
   if (departures.length > 1) step.departures = departures;
@@ -963,8 +1126,11 @@ export async function planTransitTrip({ request, origin, destination, nowMs, est
     incomingRide = { trip, stop, heldTrips: (network.timedTransfers.get(trip) ?? []).filter(([target, atStop]) => atStop === stop && active[day]![network.tripService[target]!] === 1).map(([target]) => target) };
   }
   const walkingStarted = performance.now();
-  const access = incomingRide ? incomingAccess(network, transfers, incomingRide.stop) : walkableStops(network, origin, lessWalking);
-  const egress = walkableStops(network, destination, lessWalking);
+  // Few transfers, or step-free stations only, can mean walking farther to the one line that goes there.
+  const everywhere = (request.maxTransfers !== undefined || request.stepFree === true) && !lessWalking;
+  const within = (stops: PlanContext['access']) => withinMinutes(stops, request.maxWalkMinutes);
+  const access = incomingRide ? incomingAccess(network, transfers, incomingRide.stop) : within(walkableStops(network, origin, lessWalking, everywhere));
+  const egress = within(walkableStops(network, destination, lessWalking, everywhere));
   const accessMs = performance.now() - walkingStarted;
   if ((access.length === 0 && !incomingRide) || egress.length === 0) return [];
   let context: PlanContext = {
@@ -980,8 +1146,10 @@ export async function planTransitTrip({ request, origin, destination, nowMs, est
     modes: modesFor(request),
     access,
     egress,
+    ...(request.stepFree ? { avoidedStops: await notStepFree(network) } : {}),
     arriveBy,
     time: Math.round((atMs - baseStartMs) / 1000),
+    maxRounds: Math.min(MAX_ROUNDS, (request.maxTransfers ?? MAX_ROUNDS) + 1),
     searches: new Map(),
     work: { searches: 0, reused: 0, searchMs: 0 },
     ...(incomingRide ? { incomingRide, incomingDate } : {}),
@@ -998,7 +1166,7 @@ export async function planTransitTrip({ request, origin, destination, nowMs, est
     const baseline = context;
     const preferred = request.recovery.preferredRoute;
     const preferredRoutes = preferred ? new Set(recovery.network.routes.flatMap((route, index) => route.agencyId === preferred.agencyId && route.routeId === preferred.routeId ? [index] : [])) : undefined;
-    context = { ...context, network: recovery.network, router: new TransitRouter(recovery.network, MAX_ROUNDS), transfers: createWalkingTransfers(recovery.network, walks, lessWalking), active: recovery.network.activeServices(days), bannedRuns: recovery.bannedRuns, baseline, recovery, bounds: undefined, searches: new Map(), ...(preferredRoutes?.size ? { firstRoutes: preferredRoutes } : {}) };
+    context = { ...context, network: recovery.network, router: new TransitRouter(recovery.network, MAX_ROUNDS), transfers: createWalkingTransfers(recovery.network, walks, lessWalking), active: recovery.network.activeServices(days), bannedRuns: recovery.bannedRuns, ...(request.stepFree ? { avoidedStops: await notStepFree(recovery.network) } : {}), baseline, recovery, bounds: undefined, searches: new Map(), ...(preferredRoutes?.size ? { firstRoutes: preferredRoutes } : {}) };
     if (incomingRide && incomingDate !== undefined) {
       const fromPart = network.parts.find((part) => incomingRide.trip >= part.tripOffset && incomingRide.trip < part.tripOffset + part.timetable.tripIds.length)!;
       const intoPart = recovery.network.parts.find((part) => part.agencyId === fromPart.agencyId)!;
@@ -1010,8 +1178,11 @@ export async function planTransitTrip({ request, origin, destination, nowMs, est
     if (context.firstRoutes && runSearches(context).length === 0) context.firstRoutes = undefined;
   }
 
-  if (avoidRoutes?.size) {
-    context.avoidedRoutes = new Set(context.network.routes.flatMap((route, index) => (avoidRoutes.has(`${route.agencyId}:${route.routeId}`) ? [index] : [])));
+  if (avoidRoutes?.size || request.expressBus === false) {
+    context.avoidedRoutes = new Set([
+      ...context.network.routes.flatMap((route, index) => (avoidRoutes?.has(`${route.agencyId}:${route.routeId}`) ? [index] : [])),
+      ...(request.expressBus === false ? premiumRoutes(context.network).express : []),
+    ]);
   }
 
   let journeys: Journey[] = [];
@@ -1051,6 +1222,17 @@ export async function planTransitTrip({ request, origin, destination, nowMs, est
     logger.info('Omitted unresolved transfer candidates after bounded walking validation', { event: 'trip_planner_walk_validation_limited', checkedWalks });
   }
   journeys = chooseJourneys(settled.filter((journey) => context.transfers.isValidated(transferJourney(context, journey))), arriveBy, context.time, lineKeyOf(context.network));
+  if (journeys.length > 0 && !request.recovery && (request.preference === 'transfers' || (request.preference === 'cheapest' && estimateFare))) {
+    // With the walks the rider would make to save a fare or a transfer.
+    const wide = lessWalking ? context : {
+      ...context,
+      access: within(walkableStops(network, origin, false, true)),
+      egress: within(walkableStops(network, destination, false, true)),
+      bounds: undefined,
+      searches: new Map<string, Journey[]>(),
+    };
+    journeys = request.preference === 'cheapest' ? cheapestJourneys(wide, journeys, estimateFare!) : fewestTransferJourneys(wide, journeys);
+  }
   const itineraries = journeys.map((journey) => itineraryFor(context, journey, request.destination.label, estimateFare));
   logger.info('Searched for trips', {
     event: 'trip_planner_searched', passes, ...context.work, searchMs: Math.round(context.work.searchMs), accessMs: Math.round(accessMs),

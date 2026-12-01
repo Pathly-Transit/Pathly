@@ -23,8 +23,6 @@ export type SearchPlace = {
   distanceMeters?: number;
 };
 
-const METERS_PER_MILE = 1609.344;
-
 /** How far a result is, straight line, from where the rider is searching around; null when unknown. */
 export function placeDistanceMeters(place: SearchPlace, near: { latitude: number; longitude: number } | null | undefined): number | null {
   if (place.location && near) {
@@ -35,13 +33,6 @@ export function placeDistanceMeters(place: SearchPlace, near: { latitude: number
     return 2 * 6_371_000 * Math.asin(Math.sqrt(a));
   }
   return place.distanceMeters ?? null;
-}
-
-/** "0.3 mi", "4.2 mi", "18 mi": enough to tell the right Main St from one across the island. */
-export function formatDistanceAway(meters: number): string {
-  const miles = meters / METERS_PER_MILE;
-  if (miles < 0.1) return '<0.1 mi';
-  return miles < 10 ? `${miles.toFixed(1)} mi` : `${Math.round(miles)} mi`;
 }
 
 /** A Google suggestion's kind from its place types: the first transit type it has, else a plain place. */

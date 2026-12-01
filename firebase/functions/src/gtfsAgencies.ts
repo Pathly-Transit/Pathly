@@ -59,6 +59,8 @@ export type AgencyConfig = {
    * directions and direction_id can be trusted.
    */
   directionalStops: boolean;
+  /** True when live trains report only the stop they're at or heading to, so their positions are estimated (estimatedPositions.ts). */
+  positionsFromStops?: true;
   /**
    * Whether the realtime feed's trip_ids match the static schedule's, so a timetable entry
    * can be dropped exactly when its trip is already tracked live (see gtfsSchedule.ts) —
@@ -232,6 +234,7 @@ export const AGENCY_CONFIGS: Record<AgencyId, AgencyConfig> = {
     ],
     serviceAlertAgencyIds: ['MTASBWY'],
     directionalStops: true,
+    positionsFromStops: true,
     realtimeTripIdsMatchStatic: false,
     feedRequestsForRoute: (routeId) => {
       const path = SUBWAY_FEED_PATH_BY_ROUTE_ID[routeId];

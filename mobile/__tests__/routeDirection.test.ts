@@ -179,3 +179,25 @@ describe('walkToStreetStop', () => {
     expect(walkToStreetStop(null, null, stop)).toBeNull();
   });
 });
+
+describe('visibleDirectionArrowAt', () => {
+  const { inMapView, visibleDirectionArrowAt } = jest.requireActual<typeof import('../src/data/routeDirection')>('../src/data/routeDirection');
+  const long = Array.from({ length: 101 }, (_, index) => ({ lat: 40.6 + index * 0.002, lon: -74 }));
+  const view = (lat: number, metersPerPx: number, lon = -74) => ({ center: { lat, lon }, metersPerPx, bearing: 0, reach: { top: 300, right: 180, bottom: 300, left: 180 } });
+
+  it('stays on screen at every zoom while the line is', () => {
+    for (const metersPerPx of [1, 4, 16, 40, 100, 400, 2000]) {
+      const at = view(40.7, metersPerPx);
+      const spot = visibleDirectionArrowAt(long, at);
+      expect(spot).not.toBeNull();
+      expect(inMapView(at, spot!.point)).toBe(true);
+      expect(Math.abs(spot!.bearing)).toBeLessThan(1);
+    }
+  });
+
+  it('moves to the part of the line in view, and goes only when none is', () => {
+    expect(visibleDirectionArrowAt(long, view(40.62, 2))!.point.lat).toBeLessThan(40.63);
+    expect(visibleDirectionArrowAt(long, view(40.78, 2))!.point.lat).toBeGreaterThan(40.77);
+    expect(visibleDirectionArrowAt(long, view(40.7, 2, -73.9))).toBeNull();
+  });
+});

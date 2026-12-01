@@ -759,6 +759,7 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
         fitPadding={{ top: insets.top + 8 + MAP_CONTROL_SIZE * 2 + 50, right: MAP_CONTROL_SIZE + 28, bottom: goAction ? 60 + 16 + 34 : 48, left: 48 }}
         focusStopId={wholeRoute ? undefined : activeDirection.stopId}
         focusStopName={wholeRoute ? undefined : activeDirection.stopName}
+        lineKey={route.liveSource ? `${route.liveSource.agencyId}:${route.liveSource.routeId}` : undefined}
         mode={vehicleIcon}
         onOpenStop={onOpenStop ? (stop) => {
           if (stop.lat == null || stop.lon == null || (!wholeRoute && stop.stopId === activeDirection.stopId)) return;

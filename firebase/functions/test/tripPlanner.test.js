@@ -153,3 +153,25 @@ test('different lines come before other departures of the same ones, up to seven
   assert.equal(chosen.length, 7);
   assert.equal(new Set(chosen.map(({ line }) => line)).size, 7);
 });
+
+test('step-free trips board and get off only at step-free stops', async () => {
+  const { setStepFreeLookupForTests } = require('../lib/tripPlanner');
+  const time = { mode: 'depart', at: new Date(wednesdayAt(7, 55)).toISOString() };
+  const stations = (itineraries) => new Set(itineraries.flatMap((trip) => trip.steps.flatMap((step) => (step.kind === 'transit' && step.liveRoute?.agencyId === 'subway' ? [step.liveRoute.boardStopId, step.liveRoute.alightStopId] : []))));
+  try {
+    setStepFreeLookupForTests(async (agencyId) => (agencyId === 'subway' ? new Set(['A1', 'A3']) : null));
+    const allowed = stations(await planAt(time, { stepFree: true }));
+    assert.ok(allowed.has('A1'), 'the trip still runs between step-free stations');
+    for (const stop of allowed) assert.ok(['A1', 'A3'].includes(stop), stop);
+    setStepFreeLookupForTests(async (agencyId) => (agencyId === 'subway' ? new Set() : null));
+    assert.equal(stations(await planAt(time, { stepFree: true })).size, 0);
+    assert.ok(stations(await planAt(time)).size > 0, 'only when asked for');
+  } finally {
+    setStepFreeLookupForTests(null);
+  }
+});
+
+test('a limit on transfers plans only trips within it', async () => {
+  const time = { mode: 'depart', at: new Date(wednesdayAt(7, 55)).toISOString() };
+  for (const trip of await planAt(time, { maxTransfers: 0 })) assert.equal(trip.transfers, 0);
+});

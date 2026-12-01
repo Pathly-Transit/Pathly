@@ -57,6 +57,16 @@ describe('active TripMap', () => {
     expect(StyleSheet.flatten(screen.getByTestId('trip-map-start-0', hidden).props.style).width).toBe(18);
   });
 
+  it('shows an entrance with its part of the route, and a stop on its own closer', () => {
+    const area = [ORIGIN, { lat: 40.905, lng: -73.115 }];
+    const map = (focusStop: { point: typeof ORIGIN; area?: typeof area; key: number }) => <TripMap destination={DESTINATION} focusStop={focusStop} interactive={true} origin={ORIGIN} testID="focus-map" />;
+    const screen = render(map({ point: ORIGIN, area, key: 1 }));
+    expect(kit().mockFitPoints).toHaveBeenLastCalledWith(area.map(({ lat, lng }) => ({ latitude: lat, longitude: lng })), expect.objectContaining({ maxZoom: 16 }));
+    kit().mockEaseTo.mockClear();
+    screen.rerender(map({ point: ORIGIN, key: 2 }));
+    expect(kit().mockEaseTo).toHaveBeenCalledTimes(1);
+  });
+
   it('follows movement, pauses after a pan, and resumes from locate', () => {
     const onFollowModeChange = jest.fn();
     const props = { destination: DESTINATION, interactive: true, navigationProgress: progress, onFollowModeChange, origin: ORIGIN, testID: 'follow-map' };

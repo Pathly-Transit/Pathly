@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { themedRouteColor } from '../data/routeColors';
+import { distanceMeters } from '../data/enrouteNavigation';
 import { withAlpha } from '../data/routeDirection';
 import { stopIndexAt, tripMapPoints, ENTRANCE_REVEAL_ZOOM, viaRevealZooms, type TripMapProps, type TripMapStop } from '../data/tripMap';
 import { zoomForRegion } from '../data/stopDeclutter';
@@ -17,6 +18,7 @@ import { Icon } from './Icon';
 import { PressableScale } from './PressableScale';
 import { RouteBadge } from './RouteBadge';
 import { SavedPlaceMarkers } from './SavedPlaceMarkers';
+import { MapExtraLayers, useMapExtras, useTappedStop } from './MapExtras';
 import { LiveVehicleMarker, zoomToFrame } from './RouteMap';
 
 const FIT_PADDING = { top: 90, right: 40, bottom: 60, left: 40 };
@@ -36,6 +38,14 @@ const ENDPOINT_FILL = '#D5D9DE';
 const ENDPOINT_RING = '#80868B';
 const FOCUS_ZOOM = 15;
 const FOCUS_DURATION_MS = 350;
+/** Framing a short trip stops here, at a few blocks, rather than at one street corner. */
+const FRAME_MAX_ZOOM = 17;
+/** A part of the trip looked at (a station's entrance with the walk to it) is seen from a little farther. */
+const AREA_MAX_ZOOM = 16;
+/** The next point of the trip is framed with the rider while it's this close; one farther off would zoom the map out past both. */
+const FOLLOW_TARGET_METERS = 1_500;
+/** A rider farther than this from the whole trip (looking at one elsewhere) isn't followed: the trip is framed instead. */
+const RIDER_AT_TRIP_METERS = 4_000;
 /** Where the map waits, before a trip is known, over the region. */
 const FALLBACK_CAMERA = { center: { latitude: 40.75, longitude: -73.95 }, zoom: 11 };
 /** The destination pin's tip sits this far above the destination dot's center: on its top edge. */
@@ -115,19 +125,24 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
   }, [followUser, onFollowModeChange]);
   // Stops passed in between are drawn only once they're zoomed apart (stopDeclutter.ts).
   const [zoom, setZoom] = useState(initialCamera.zoom);
+  const [center, setCenter] = useState<MapPoint>(initialCamera.center);
+  // What every map offers (MapExtras.tsx), besides the trip.
+  const extras = useMapExtras();
+  const { clearStop, onStopPress, stop: tappedStop } = useTappedStop();
   const revealZooms = useMemo(() => viaRevealZooms(stops), [stops]);
   const viaShown = (stop: TripMapStop) => zoom >= (revealZooms.get(stop.leg ?? -1) ?? 0);
   const entrancesShown = zoom >= ENTRANCE_REVEAL_ZOOM;
 
   const onCameraIdle = ({ bearing, center, zoom: restingZoom, userInteraction }: MapCameraChange) => {
     setZoom(restingZoom);
+    setCenter(center);
     mapBearing.current = bearing ?? 0;
     if (interactive && userInteraction) userMovedCamera.current = true;
     if (userMovedCamera.current) onUserCameraChange?.({ latitude: center.latitude, longitude: center.longitude, zoom: restingZoom, ...(bearing ? { bearing } : {}) });
   };
 
   const frame = useCallback(() => {
-    if (coordinates.length > 0) mapRef.current?.fitPoints(coordinates, { padding, durationMs: shown.current ? FOCUS_DURATION_MS : 0 });
+    if (coordinates.length > 0) mapRef.current?.fitPoints(coordinates, { padding, maxZoom: FRAME_MAX_ZOOM, durationMs: shown.current ? FOCUS_DURATION_MS : 0 });
     // `coordinates` and `padding` intentionally key this callback by their scalar contents below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [coordinatesKey, padding.top, padding.right, padding.bottom, padding.left]);
@@ -135,6 +150,10 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
   const cameraLocation = followLocation === undefined ? userLocation : followLocation;
   const userLatitude = cameraLocation?.lat;
   const userLongitude = cameraLocation?.lng;
+  // Whether there's a rider on or near the trip to follow. One far from it (looking at a trip across
+  // the region) stays off the map rather than stretching it to hold both.
+  const riderAtTrip = useMemo(() => userLatitude === undefined || userLongitude === undefined || bounds.length === 0
+    || Math.min(...bounds.map((point) => distanceMeters(point, { lat: userLatitude, lng: userLongitude }))) <= RIDER_AT_TRIP_METERS, [bounds, userLatitude, userLongitude]);
   const followLatitude = navigationProgress?.followTarget?.lat;
   const followLongitude = navigationProgress?.followTarget?.lng;
   const shiftX = (padding.right - padding.left) / 2;
@@ -143,7 +162,8 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
   const followCamera = useCallback((animated: boolean) => {
     if (userLatitude === undefined || userLongitude === undefined) return;
     const rider = { latitude: userLatitude, longitude: userLongitude };
-    if (followLatitude !== undefined && followLongitude !== undefined
+    if (riderAtTrip && followLatitude !== undefined && followLongitude !== undefined
+      && distanceMeters({ lat: userLatitude, lng: userLongitude }, { lat: followLatitude, lng: followLongitude }) <= FOLLOW_TARGET_METERS
       && (followLatitude !== userLatitude || followLongitude !== userLongitude)) {
       mapRef.current?.fitPoints(
         [rider, { latitude: followLatitude, longitude: followLongitude }],
@@ -155,12 +175,13 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
             left: Math.max(padding.left, 56),
           },
           durationMs: animated ? FOCUS_DURATION_MS : 0,
+          maxZoom: FRAME_MAX_ZOOM,
         },
       );
       return;
     }
     mapRef.current?.easeTo({ center: inView(rider), zoom: FOCUS_ZOOM, durationMs: animated ? FOCUS_DURATION_MS : 0 });
-  }, [followLatitude, followLongitude, inView, padding.bottom, padding.left, padding.right, padding.top, userLatitude, userLongitude]);
+  }, [followLatitude, followLongitude, riderAtTrip, inView, padding.bottom, padding.left, padding.right, padding.top, userLatitude, userLongitude]);
 
   // Frames the whole trip (or both endpoints while it loads) whenever it changes, unless the
   // camera is held where the rider left it; releasing the hold frames the trip again.
@@ -183,8 +204,15 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
   // target in view. Panning/zooming turns this off until the locate action resumes it.
   useEffect(() => {
     if (!mapReady || !hasNavigationProgress || !following || userLatitude === undefined || userLongitude === undefined) return;
+    if (!riderAtTrip) {
+      // Far from the trip: the trip itself is what's worth seeing, until the rider moves the map.
+      if (userMovedCamera.current && framedKey.current === frameKey) return;
+      framedKey.current = frameKey;
+      frame();
+      return;
+    }
     followCamera(true);
-  }, [followCamera, following, hasNavigationProgress, mapReady, userLatitude, userLongitude]);
+  }, [followCamera, following, frame, frameKey, hasNavigationProgress, mapReady, riderAtTrip, userLatitude, userLongitude]);
 
   // A stop picked from the trip's stop list: centered and labeled.
   const [handledFocusKey, setHandledFocusKey] = useState(focusStop?.key);
@@ -196,7 +224,9 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
     if (!focusStop || !mapReady) return;
     // Looked at on purpose: later updates leave the map there.
     userMovedCamera.current = true;
-    mapRef.current?.easeTo({ center: inView(toPoint(focusStop.point)), zoom: FOCUS_ZOOM, durationMs: FOCUS_DURATION_MS });
+    if (focusStop.area && focusStop.area.length > 1) mapRef.current?.fitPoints(focusStop.area.map(toPoint), { padding, maxZoom: AREA_MAX_ZOOM, durationMs: FOCUS_DURATION_MS });
+    else mapRef.current?.easeTo({ center: inView(toPoint(focusStop.point)), zoom: FOCUS_ZOOM, durationMs: FOCUS_DURATION_MS });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the request; the padding is read then
   }, [focusStop, inView, mapReady]);
 
   // The location button: centered on the rider, with the re-frame button offered to come back.
@@ -212,6 +242,7 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
     if (navigationProgress) onFollowModeChange?.(true);
     if (!userLocation) return;
     userMovedCamera.current = true;
+    framedKey.current = coordinatesKey;
     if (navigationProgress && userLatitude !== undefined && userLongitude !== undefined) followCamera(true);
     else mapRef.current?.easeTo({ center: inView(toPoint(userLocation)), zoom: Math.max(zoom, FOCUS_ZOOM), durationMs: FOCUS_DURATION_MS });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the request; the zoom is read then
@@ -258,7 +289,11 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
         interactive={interactive}
         onCameraIdle={onCameraIdle}
         // Tapping the map (not a stop) dismisses a stop's label.
-        onPress={interactive ? () => setSelected(null) : undefined}
+        onPress={interactive ? () => {
+          setSelected(null);
+          clearStop();
+        } : undefined}
+        onStopPress={interactive ? onStopPress : undefined}
         onReady={() => setMapReady(true)}
         onShown={() => {
           shown.current = true;
@@ -273,6 +308,8 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
         settling={!itinerary && !holding}
         testID={testID}
       >
+        {/* The lines the rider switched on, under the trip. */}
+        <MapExtraLayers center={center} faint={true} onStopPress={interactive ? onStopPress : undefined} stop={interactive ? tappedStop : null} zoom={zoom} />
         {/* A ride's line before the rider boards is faint, like Route View's line behind the rider's stop. */}
         {approachLines.map((line) => (
           <MapPolyline
@@ -332,7 +369,7 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
           </MapMarker>
         ) : null))}
         {/* The rider's saved places, under the trip's own markers. */}
-        <SavedPlaceMarkers zIndex={0} zoom={zoom} />
+        <SavedPlaceMarkers onPress={interactive ? extras?.openSavedPlace : undefined} zIndex={0} zoom={zoom} />
         {entrances.map(({ stop, index }) => (
           // A square in the line's color with a white arrow, for a station's way in or out.
           <MapMarker coordinate={toPoint(stop.point)} key={`entrance-${index}`} onPress={interactive ? () => setSelected(index) : undefined} testID={`trip-map-entrance-${index}`} zIndex={2}>

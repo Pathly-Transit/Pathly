@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import { BeanAvatar } from '../avatars/BeanAvatarImage';
 import { formatAge, visibleTrains } from '../data/liveTrains';
-import { approachingVehicle, ARROW_ZOOM_SLACK, directionArrowAt, focusStopIndex, metersPerPixel, middleDirectionArrowAt, riderNearStop, snapStopsToPath, splitPathAtStop, streetWalkToDraw, walkConnectors, walkToStreetStop, withAlpha } from '../data/routeDirection';
+import { approachingVehicle, ARROW_VIEW_INSET_PX, ARROW_ZOOM_SLACK, distanceMeters, focusStopIndex, inMapView, metersPerPixel, riderNearStop, snapStopsToPath, splitPathAtStop, streetWalkToDraw, visibleDirectionArrowAt, walkConnectors, walkToStreetStop, withAlpha, type DirectionArrowSpot, type MapView } from '../data/routeDirection';
 import { entranceLabel, type StationEntrance } from '../data/stationEntrances';
 import { stopRevealZoom, zoomForRegion } from '../data/stopDeclutter';
 import type { RouteLiveVehicle } from '../data/transitLive';
@@ -13,9 +13,11 @@ import { useNow } from '../hooks/useNow';
 import { SELECTED_SCALE, useSelectionScale } from '../hooks/useSelectionScale';
 import { MapCanvas, MapCircles, MapMarker, MapPolyline } from '../map/MapCanvas';
 import { mapLandColor } from '../map/mapStyle';
-import { fadedOver, type MapCameraChange, type MapCanvasRef, type MapCircle, type MapPoint } from '../map/mapTypes';
+import { sheetPaddingExtra, useSheetInset } from '../map/mapSheetInset';
+import { fadedOver, type MapCamera, type MapCameraChange, type MapCanvasRef, type MapCircle, type MapPoint } from '../map/mapTypes';
 import { useTheme } from '../theme/AppSettings';
 import { fontFamilies } from '../theme/typography';
+import { MapExtraLayers, useMapExtras, useTappedStop } from './MapExtras';
 import { DIRECTION_ARROW_BOX, DirectionArrow } from './DirectionArrow';
 import { RiderLocationMarker } from './RiderLocationMarker';
 import { Icon } from './Icon';
@@ -28,6 +30,8 @@ type GeometryStop = { stopId?: string; name: string; lat: number; lon: number; e
 /** Street-level scale around a focused stop or the rider. */
 const FOCUS_ZOOM = 13;
 const FOCUS_MS = 400;
+/** A vehicle farther than this (straight line) isn't framed with the rider's stop: the map would open zoomed out past both. */
+const FRAME_VEHICLE_METERS = 4_000;
 const ROUTE_FIT_PADDING = { top: 90, right: 40, bottom: 60, left: 40 };
 /** The closest a framing may zoom (~1.3 km across), so a bus right by the stop isn't framed at street level. */
 const FRAME_MAX_ZOOM = 15.5;
@@ -74,6 +78,8 @@ type RouteMapProps = {
   entranceFocus?: { stopId: string; key: number };
   /** Matches the rider's stop by name when its id isn't in `stops` (see focusStopIndex). */
   focusStopName?: string;
+  /** This line's lineLayerRouteKey: it's already drawn, so Map routes doesn't draw it again. */
+  lineKey?: string;
   /** Vehicle glyph and label (train vs bus). */
   mode?: TransitMode;
   /** Tapping a live vehicle opens its details. */
@@ -211,7 +217,7 @@ export function LiveVehicleMarker({ color, mode, onPosition, onPress, project, p
 }
 
 /** Real route map: actual stop positions, the real line, and live vehicles — for any route with a live feed. */
-export function RouteMap({ centerOnUserRequest = 0, color, directionId, entranceFocus, exploreFrom, fitPadding = ROUTE_FIT_PADDING, focusStopId, focusStopName, mode = 'rail', onOpenStop, onSelectedVehiclePosition, onUserPan, onVehiclePress, path, selectedVehicleId = null, settling = false, showRouteRequest = 0, stops, testID = 'route-map', userLocation, vehicles, walkPath }: RouteMapProps) {
+export function RouteMap({ centerOnUserRequest = 0, color, directionId, entranceFocus, exploreFrom, fitPadding = ROUTE_FIT_PADDING, focusStopId, focusStopName, lineKey, mode = 'rail', onOpenStop, onSelectedVehiclePosition, onUserPan, onVehiclePress, path, selectedVehicleId = null, settling = false, showRouteRequest = 0, stops, testID = 'route-map', userLocation, vehicles, walkPath }: RouteMapProps) {
   const mapRef = useRef<MapCanvasRef>(null);
   // Where the selected vehicle is on the screen, found again whenever the map comes to rest.
   const projectVehicle = useCallback((point: MapPoint) => mapRef.current?.pointForCoordinate(point) ?? Promise.resolve(null), []);
@@ -255,24 +261,48 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
     return { behind: behind.map(toPoint), ahead: ahead.map(toPoint), aheadPoints: ahead, behindPoints: behind, wholePoints: null, focusIndex };
   }, [focusStop, path, stops]);
 
-  // The zoom the whole line was first framed at (a line looked up by name, with no rider's stop).
-  const [wholeLineZoom, setWholeLineZoom] = useState<number | null>(null);
-  const awaitingWholeLineZoom = useRef(false);
-  // Placed once, for the zoom the map opens at, so zooming never moves it. Zoomed out well past that,
-  // the line's bends would reach it, so it's hidden there instead.
-  const arrowZoom = line.wholePoints ? wholeLineZoom ?? initialCamera.zoom : FOCUS_ZOOM;
-  const arrow = useMemo(() => {
-    if (arrowZoom <= 0) return null;
-    // A line looked up by name has no rider's stop: the arrow goes near the middle of the line, and
-    // moves to the other direction's line when the rider switches.
-    if (line.wholePoints) {
-      const middle = line.wholePoints[Math.floor(line.wholePoints.length / 2)];
-      return middle ? middleDirectionArrowAt(line.wholePoints, metersPerPixel(arrowZoom - ARROW_ZOOM_SLACK, middle.lat)) : null;
-    }
-    const start = line.aheadPoints[0];
-    // The faint line behind the stop is drawn too, so the arrow keeps clear of it as well.
-    return start ? directionArrowAt(line.aheadPoints, metersPerPixel(arrowZoom - ARROW_ZOOM_SLACK, start.lat), [line.behindPoints]) : null;
-  }, [arrowZoom, line.aheadPoints, line.behindPoints, line.wholePoints]);
+  // What every map offers (MapExtras.tsx), besides this line's own stops and vehicles.
+  const extras = useMapExtras();
+  const { clearStop, onStopPress, stop: tappedStop } = useTappedStop();
+  const ownLine = useMemo(() => (lineKey ? [lineKey] : []), [lineKey]);
+  // Where the map rests, and how much of it the page's sheet covers then.
+  const sheetInset = useSheetInset();
+  const window = useWindowDimensions();
+  const [size, setSize] = useState<{ width: number; height: number } | null>(null);
+  const [camera, setCamera] = useState<Pick<MapCamera, 'bearing' | 'center' | 'zoom'> & { covered: number }>(() => ({ ...initialCamera, bearing: 0, covered: sheetInset?.get() ?? 0 }));
+  const view = useMemo((): MapView => {
+    const width = size?.width ?? Math.min(window.width, 540);
+    const height = size?.height ?? window.height / 2;
+    const halfHeight = (height - sheetPaddingExtra(camera.covered, height, 0, 0)) / 2;
+    return {
+      center: { lat: camera.center.latitude, lon: camera.center.longitude },
+      metersPerPx: metersPerPixel(camera.zoom - ARROW_ZOOM_SLACK, camera.center.latitude),
+      bearing: camera.bearing,
+      // Clear of the controls over the map (the padding framing keeps), but never to a sliver.
+      reach: {
+        top: Math.max(halfHeight / 3, halfHeight - fitPadding.top),
+        right: Math.max(width / 6, width / 2 - fitPadding.right),
+        bottom: Math.max(halfHeight / 3, halfHeight - fitPadding.bottom),
+        left: Math.max(width / 6, width / 2 - fitPadding.left),
+      },
+    };
+  }, [camera, fitPadding.bottom, fitPadding.left, fitPadding.right, fitPadding.top, size, window.height, window.width]);
+  // The arrow stays put while it's on screen at about the zoom it was placed for, and moves to the
+  // part of the line in view once it isn't, so it never has to be looked for.
+  const [placedArrow, setPlacedArrow] = useState<{ line: typeof line; spot: DirectionArrowSpot | null; view: MapView } | null>(null);
+  const arrowStays = placedArrow !== null && placedArrow.line === line && (placedArrow.view === view || (placedArrow.spot !== null
+    && Math.abs(Math.log2(placedArrow.view.metersPerPx / view.metersPerPx)) <= ARROW_ZOOM_SLACK
+    && inMapView({ ...view, metersPerPx: metersPerPixel(camera.zoom, camera.center.latitude) }, placedArrow.spot.point, ARROW_VIEW_INSET_PX)));
+  if (!arrowStays) {
+    // The line ahead of the rider's stop, or, with only the faint part behind it in view, that. A
+    // line looked up by name has no rider's stop.
+    const start = line.aheadPoints[0] ?? null;
+    const spot = line.wholePoints
+      ? visibleDirectionArrowAt(line.wholePoints, view)
+      : visibleDirectionArrowAt(line.aheadPoints, view, start, [line.behindPoints]) ?? visibleDirectionArrowAt(line.behindPoints, view, null, [line.aheadPoints]);
+    setPlacedArrow({ line, spot, view });
+  }
+  const arrow = placedArrow?.line === line ? placedArrow.spot : null;
 
   const frame = (points: MapPoint[]) => mapRef.current?.fitPoints(points, { padding: fitPadding, durationMs: FOCUS_MS, maxZoom: FRAME_MAX_ZOOM });
 
@@ -320,7 +350,7 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
   useEffect(() => {
     if (!ready || shownFor.current !== null || framedVehicle.current || riderMovedMap.current || !focusStop) return;
     const vehicle = approachingVehicle(line.behindPoints, shownVehicles);
-    if (!vehicle) return;
+    if (!vehicle || distanceMeters(vehicle, focusStop) > FRAME_VEHICLE_METERS) return;
     framedVehicle.current = true;
     frame([toPoint(focusStop), { latitude: vehicle.lat, longitude: vehicle.lon }, ...(nearRider ? [nearRider] : [])]);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- re-checked as vehicles report; the rest is read then
@@ -363,17 +393,13 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
     setReady(true);
     refreshProjection?.();
     if (focusStop || wholeLine.length === 0) return;
-    // The whole line, clear of the controls over the map's top; the arrow is placed for the zoom it settles at.
-    awaitingWholeLineZoom.current = true;
+    // The whole line, clear of the controls over the map's top.
     mapRef.current?.fitPoints(wholeLine, { padding: fitPadding, durationMs: 0 });
   };
-  const onCameraIdle = ({ zoom: restingZoom }: MapCameraChange) => {
+  const onCameraIdle = ({ bearing, center, zoom: restingZoom }: MapCameraChange) => {
     setZoom(restingZoom);
+    setCamera({ bearing: bearing ?? 0, center, covered: sheetInset?.get() ?? 0, zoom: restingZoom });
     refreshProjection?.();
-    if (awaitingWholeLineZoom.current) {
-      awaitingWholeLineZoom.current = false;
-      setWholeLineZoom(restingZoom);
-    }
   };
 
   const circles = useMemo(() => stops.flatMap((stop, index): MapCircle[] => {
@@ -395,10 +421,15 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
   }), [color, dotSpots, focusStop, land, line.focusIndex, revealZoom, selectedStop, stops, zoom]);
 
   return (
+    <View onLayout={({ nativeEvent: { layout } }) => setSize((current) => (current?.width === layout.width && current.height === layout.height ? current : { width: layout.width, height: layout.height }))} style={StyleSheet.absoluteFill}>
     <MapCanvas
       initialCamera={initialCamera}
       onCameraIdle={onCameraIdle}
-      onPress={() => setSelectedStop(null)}
+      onPress={() => {
+        setSelectedStop(null);
+        clearStop();
+      }}
+      onStopPress={onStopPress}
       onReady={onReady}
       onShown={() => {
         shownFor.current = focusStop ? stopKey(focusStop) : '';
@@ -412,6 +443,8 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
       settling={settling}
       testID={testID}
     >
+      {/* The lines the rider switched on, under this one. */}
+      <MapExtraLayers center={camera.center} except={ownLine} faint={true} onStopPress={onStopPress} stop={tappedStop} zoom={zoom} />
       {line.behind.length > 1 ? <MapPolyline color={withAlpha(color, BEHIND_LINE_ALPHA)} coordinates={line.behind} id="route-line-behind" testID="route-line-behind" width={LINE_WIDTH} zIndex={0} /> : null}
       <MapPolyline color={color} coordinates={line.ahead} id="route-line" testID="route-line" width={LINE_WIDTH} zIndex={1} />
       {connectors.map((join, index) => (
@@ -429,10 +462,10 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
         zIndex={3}
       />
       {/* The rider's saved places, under the trip's own markers. */}
-      <SavedPlaceMarkers zIndex={0} zoom={zoom} />
-      {arrow && zoom >= arrowZoom - ARROW_ZOOM_SLACK ? (
-        // Which way the line runs, beside it just past the rider's stop; it turns with the map.
-        <MapMarker coordinate={toPoint(arrow.point)} rotation={arrow.bearing} testID="route-direction-arrow" zIndex={1}>
+      <SavedPlaceMarkers onPress={extras?.openSavedPlace} zIndex={0} zoom={zoom} />
+      {arrow ? (
+        // Which way the line runs, beside the part of it on screen; it turns with the map.
+        <MapMarker coordinate={toPoint(arrow.point)} key="direction-arrow" rotation={arrow.bearing} testID="route-direction-arrow" zIndex={1}>
           <View pointerEvents="none" style={{ width: DIRECTION_ARROW_BOX, height: DIRECTION_ARROW_BOX }}>
             <DirectionArrow color={color} side={arrow.side} />
           </View>
@@ -483,6 +516,7 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
       ) : null}
       {userLocation ? <RiderLocationMarker coordinate={userLocation} testID={`${testID}-user-location`} zIndex={5} /> : null}
     </MapCanvas>
+    </View>
   );
 }
 

@@ -30,6 +30,14 @@ export type PlanTripRequest = {
   modes: TravelModeOption[];
   /** Ferries may be ridden unless the rider turned them off (apps before this field always rode them). */
   ferry?: boolean;
+  /** At most this many changes of vehicle (0 is a direct ride). */
+  maxTransfers?: number;
+  /** Walks to the first stop and from the last take at most this many minutes, where any trip can keep to it. */
+  maxWalkMinutes?: number;
+  /** Express buses may be ridden unless the rider turned them off (they cost more than twice a local one). */
+  expressBus?: boolean;
+  /** Only stops a wheelchair user can board and get off at. */
+  stepFree?: boolean;
   /** The rider turned walking off (Settings -> Travel preferences): walk less to and between stops. */
   lessWalking?: boolean;
   /** Also offer walking the whole way when it takes at most this many minutes (walkOnlyItinerary). */

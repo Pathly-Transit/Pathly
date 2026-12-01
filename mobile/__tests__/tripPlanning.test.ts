@@ -86,11 +86,21 @@ describe('planTrip', () => {
     });
   });
 
-  it('sends the next occurrence for Depart at and asks Google only for fewer transfers', async () => {
+  it('sends the next occurrence for Depart at and says what to look for', async () => {
     await planTrip(options({ time: { mode: 'depart', minutes: 7 * 60 }, preference: 'cheapest', now: new Date('2026-10-15T03:00:00Z') }));
-    expect(planTripMock()).toHaveBeenLastCalledWith(expect.objectContaining({ time: { mode: 'depart', at: '2026-10-15T11:00:00.000Z' }, preference: 'fastest' }));
+    expect(planTripMock()).toHaveBeenLastCalledWith(expect.objectContaining({ time: { mode: 'depart', at: '2026-10-15T11:00:00.000Z' }, preference: 'cheapest' }));
     await planTrip(options({ preference: 'transfers' }));
     expect(planTripMock()).toHaveBeenLastCalledWith(expect.objectContaining({ preference: 'transfers' }));
+  });
+
+  it('sends the filters that are set, remembers them for resuming, and plans again when one changes', async () => {
+    const filters = { maxTransfers: 1, maxWalkMinutes: 10, expressBus: false, stepFree: true } as const;
+    await planTrip(options({ filters }));
+    expect(planTripMock()).toHaveBeenLastCalledWith(expect.objectContaining(filters));
+    expect(createResumePlanRequest(options({ filters, preference: 'cheapest' }))).toMatchObject({ ...filters, preference: 'cheapest' });
+    await planTrip(options({ filters: { ...filters, maxTransfers: 0 } }));
+    expect(planTripMock()).toHaveBeenCalledTimes(2);
+    expect(createResumePlanRequest(options({ filters: { maxTransfers: undefined } }))).not.toHaveProperty('maxTransfers');
   });
 
   it('uses real save time for coordinate retention even when the planning clock is mocked', async () => {

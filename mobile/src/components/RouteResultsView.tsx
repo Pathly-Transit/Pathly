@@ -11,6 +11,7 @@ import {
   CURRENT_LOCATION_LABEL,
   itineraryFareLabel,
   type TripFare,
+  filterItineraries,
   filterItinerariesByMode,
   filterItinerariesByWalk,
   filterWalkOnlyItineraries,
@@ -26,6 +27,7 @@ import {
   type Itinerary,
   type LatLng,
   type ResumePlanRequest,
+  type TripFilters,
 } from '../data/tripPlanning';
 import type { TripMapCamera } from '../data/tripMap';
 import type { Coordinates } from '../hooks/useCurrentLocation';
@@ -70,19 +72,28 @@ export type ResultsCriteria = {
   destinationPlace?: SearchPlace;
   preference: RoutePreference;
   enabledModes: readonly TransitMode[];
+  /** Limits set in Filters, for this search only; `maxWalkMinutes` starts at the rider's setting. */
+  filters?: TripFilters;
 };
 
 export { CURRENT_LOCATION_LABEL };
 
+/** The filters a search starts with, from the rider's settings. */
+const settingsFilters = (travel: UserPreferences['travel'], stepFree: boolean): TripFilters => ({
+  ...(travel.maxWalkMinutes === null ? {} : { maxWalkMinutes: travel.maxWalkMinutes }),
+  ...(stepFree ? { stepFree: true } : {}),
+});
+
 /** A new search's criteria, starting from the rider's travel preferences (Settings -> Travel preferences). */
-export function initialResultsCriteria(destination: string, destinationPlace?: SearchPlace, travel: UserPreferences['travel'] = DEFAULT_PREFERENCES.travel): ResultsCriteria {
+export function initialResultsCriteria(destination: string, destinationPlace?: SearchPlace, travel: UserPreferences['travel'] = DEFAULT_PREFERENCES.travel, stepFree = false): ResultsCriteria {
   return {
     origin: CURRENT_LOCATION_LABEL,
     destination,
     destinationPlace,
-    // Travel preferences set the starting sort; Fewer transfers wins, as it does with Google.
+    // Travel preferences set what's looked for; Fewer transfers wins.
     preference: travel.fewerTransfers ? 'transfers' : travel.allowWalking ? 'fastest' : 'walking',
     enabledModes: travel.modes.length > 0 ? [...travel.modes] : ['subway', 'bus', 'rail', 'ferry'],
+    filters: settingsFilters(travel, stepFree),
   };
 }
 
@@ -117,12 +128,13 @@ type RouteResultsViewProps = {
   tripTime: TripTimeChoice;
 };
 
-const preferences: { id: RoutePreference; label: string; icon: IconName }[] = [
-  { id: 'fastest', label: 'Fastest', icon: 'flash' },
-  { id: 'transfers', label: 'Less transfers', icon: 'transfer' },
-  { id: 'walking', label: 'Less walking', icon: 'travel' },
-  { id: 'cheapest', label: 'Lowest fare', icon: 'fare' },
+const preferences: { id: RoutePreference; label: string; icon: IconName; detail: string }[] = [
+  { id: 'fastest', label: 'Fastest', icon: 'flash', detail: 'Gets there soonest' },
+  { id: 'cheapest', label: 'Cheapest', icon: 'fare', detail: 'Finds lower fares, even if they take longer' },
+  { id: 'transfers', label: 'Simple', icon: 'transfer', detail: 'Fewest transfers, even if it takes longer' },
+  { id: 'walking', label: 'Less walking', icon: 'travel', detail: 'Starts and ends closer to you' },
 ];
+const NO_FILTERS: TripFilters = {};
 
 const transitModes: { id: TransitMode; label: string; icon: IconName }[] = [
   { id: 'subway', label: 'Subway', icon: 'subway' },
@@ -136,8 +148,8 @@ const ALL_MODES: readonly TransitMode[] = ['subway', 'bus', 'rail', 'ferry'];
 
 /** Room kept on the map below the trip card for its refresh button. */
 const BELOW_TRIP_CARD = 120;
-/** Walks at least this long show in a result's steps; shorter ones are just getting between platforms. */
-const SHOWN_WALK_SECONDS = 3 * 60;
+/** Walks at least this long show in a result's steps: a lot of walking, not the few minutes every trip has. */
+const SHOWN_WALK_SECONDS = 10 * 60;
 /** Live signals stay on for this long after the last successful update. */
 const LIVE_FRESH_MS = 2 * 60_000;
 /** Leaving now, the results plan again this often so their live times (and signals) stay current. */
@@ -183,7 +195,7 @@ export function RouteResultsView({
   // Fare and minutes keep the first row's right side at any width (the badges wrap instead).
   const stackLargeTextMetrics = fontScale >= 1.5;
   const { easyMode } = useAppSettings();
-  const { destination, enabledModes, origin, preference } = criteria;
+  const { destination, enabledModes, filters = NO_FILTERS, origin, preference } = criteria;
   const { stepFree, travel: travelPreferences } = useUserPreferences().preferences;
   const setPreference = (next: RoutePreference) => onChangeCriteria({ ...criteria, preference: next });
   const setEnabledModes = (update: readonly TransitMode[] | ((current: readonly TransitMode[]) => readonly TransitMode[])) => (
@@ -230,27 +242,36 @@ export function RouteResultsView({
     ferry: enabledModes.includes('ferry'),
     lessWalking: !travelPreferences.allowWalking,
     walkOnlyMaxMinutes: travelPreferences.walkOnlyMaxMinutes,
+    filters,
     location: riderLocation,
     locationPending,
   });
   const planned = useMemo(() => (plan.status === 'loaded' ? plan.itineraries : []), [plan]);
   const resumeRequest = plan.status === 'loaded' ? plan.resumeRequest : null;
-  const { maxWalkMinutes, walkOnlyMaxMinutes } = travelPreferences;
+  const { walkOnlyMaxMinutes } = travelPreferences;
+  const maxWalkMinutes = filters.maxWalkMinutes ?? null;
   const { visibleItineraries, walkLimitMissed } = useMemo(() => {
     // Walking the whole way ranks with the rest, by arrival like any trip.
-    const byMode = filterWalkOnlyItineraries(filterItinerariesByMode(planned, enabledModes), walkOnlyMaxMinutes);
+    const byMode = filterWalkOnlyItineraries(filterItineraries(filterItinerariesByMode(planned, enabledModes), filters), walkOnlyMaxMinutes);
     const withinWalk = filterItinerariesByWalk(byMode, maxWalkMinutes);
     return {
       visibleItineraries: distinctRouteItineraries(orderItineraries(withinWalk ?? byMode, preference, travelPreferences.fareType)),
       // Every trip walks longer than the rider's limit, so all of them show with a note.
       walkLimitMissed: maxWalkMinutes !== null && withinWalk === null && byMode.length > 0,
     };
-  }, [enabledModes, maxWalkMinutes, planned, preference, travelPreferences.fareType, walkOnlyMaxMinutes]);
+  }, [enabledModes, filters, maxWalkMinutes, planned, preference, travelPreferences.fareType, walkOnlyMaxMinutes]);
   const alternateLines = useMemo(() => tripAlternateLines(visibleItineraries[0]), [visibleItineraries]);
-  const notStepFree = useNotStepFreeTrips(visibleItineraries, stepFree);
+  const notStepFree = useNotStepFreeTrips(visibleItineraries, stepFree || filters.stepFree === true);
   // Trips a wheelchair can't finish go last; the order is otherwise kept.
   const listedItineraries = notStepFree.size === 0 ? visibleItineraries : [...visibleItineraries].sort((a, b) => Number(notStepFree.has(a.id)) - Number(notStepFree.has(b.id)));
   const modesFiltered = enabledModes.length < ALL_MODES.length;
+  // The walking limit from the rider's settings is theirs, not something set here.
+  const filtersSet = [filters.maxTransfers !== undefined, maxWalkMinutes !== travelPreferences.maxWalkMinutes, filters.expressBus === false, (filters.stepFree ?? false) !== stepFree].filter(Boolean).length;
+  const filtered = filtersSet > 0 || preference !== 'fastest';
+  const clearFilters = () => {
+    ease();
+    onChangeCriteria({ ...criteria, enabledModes: ALL_MODES, filters: settingsFilters(travelPreferences, stepFree) });
+  };
   const tripDay = tripTime.mode === 'now' ? '' : tripDayLabel(tripTime, new Date(now));
   // Live signals only while the last update is fresh: offline, refreshes fail and it ages out.
   // A refresh under way keeps them; the times shown are still the last live ones.
@@ -441,11 +462,11 @@ export function RouteResultsView({
             accessibilityRole="button"
             accessibilityState={{ expanded: openPanel === 'filter' }}
             onPress={() => setOpenPanel('filter')}
-            style={[styles.toolbarPill, openPanel === 'filter' && styles.activePill]}
+            style={[styles.toolbarPill, (openPanel === 'filter' || filtered) && styles.activePill]}
             testID="filter-control"
           >
-            <Icon color={colors.ink} name="filter" size={15} />
-            <Text style={styles.toolbarPillText}>Filters</Text>
+            <Icon color={filtered ? colors.primary : colors.ink} name="filter" size={15} />
+            <Text numberOfLines={1} style={[styles.toolbarPillText, filtered && styles.activePillText]}>{filtersSet > 0 ? `Filters (${filtersSet})` : preference === 'fastest' ? 'Filters' : preferences.find((option) => option.id === preference)!.label}</Text>
           </PressableScale> : null}
           <PressableScale
             accessibilityLabel="Change leave time"
@@ -487,6 +508,11 @@ export function RouteResultsView({
               <Mascot mood="sad" size={64} />
               <Text style={styles.emptyTitle}>No transit trips found</Text>
               <Text style={styles.emptyBody}>{`There's no transit for this trip at ${tripTime.mode === 'now' ? 'this time' : 'the time you picked'}.`}</Text>
+              {filtersSet > 0 ? (
+                <PressableScale accessibilityRole="button" onPress={clearFilters} style={styles.resetButton} testID="results-clear-filters">
+                  <Text style={styles.resetText}>Clear filters</Text>
+                </PressableScale>
+              ) : null}
               <PressableScale accessibilityRole="button" onPress={() => setTimeSheetOpen(true)} style={styles.resetButton} testID="results-change-time">
                 <Text style={styles.resetText}>Change time</Text>
               </PressableScale>
@@ -495,12 +521,9 @@ export function RouteResultsView({
           {plan.status === 'loaded' && planned.length > 0 && visibleItineraries.length === 0 ? (
             <View accessibilityLiveRegion="polite" style={styles.emptyResults} testID="results-empty">
               <Icon color={colors.mutedInk} name="modes" size={28} />
-              <Text style={styles.emptyTitle}>No routes match these modes</Text>
-              <PressableScale accessibilityRole="button" onPress={() => {
-                ease();
-                setEnabledModes(ALL_MODES);
-              }} style={styles.resetButton} testID="results-reset-modes">
-                <Text style={styles.resetText}>Show all modes</Text>
+              <Text style={styles.emptyTitle}>{filtersSet > 0 ? 'No routes match these filters' : 'No routes match these modes'}</Text>
+              <PressableScale accessibilityRole="button" onPress={clearFilters} style={styles.resetButton} testID="results-reset-modes">
+                <Text style={styles.resetText}>{filtersSet > 0 ? 'Clear filters' : 'Show all modes'}</Text>
               </PressableScale>
             </View>
           ) : null}
@@ -608,6 +631,11 @@ export function RouteResultsView({
       <SheetPresence>{openPanel === 'modes' ? <ModesSheet enabled={enabledModes} modes={transitModes} onClose={() => setOpenPanel(null)} onToggle={toggleMode} /> : null}</SheetPresence>
       <SheetPresence>{openPanel === 'filter' ? (
         <FiltersSheet
+          filters={filters}
+          onChangeFilters={(next) => {
+            ease();
+            onChangeCriteria({ ...criteria, filters: next });
+          }}
           onClose={() => setOpenPanel(null)}
           onSelect={(next) => {
             ease();

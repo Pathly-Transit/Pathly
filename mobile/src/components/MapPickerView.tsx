@@ -15,6 +15,7 @@ import { HomeMap } from './HomeMap';
 import { MapBearingContext, useMapBearingStore } from '../map/mapBearing';
 import { MapCompassButton } from './MapCompassButton';
 import { MapControlButton } from './MapControlButton';
+import { MapLayersButton } from './MapExtras';
 import { PressableScale } from './PressableScale';
 import { radii } from '../theme/shape';
 
@@ -115,6 +116,7 @@ export function MapPickerView({ location, locationKnown = false, onCancel, onPic
         </SafeAreaView>
         <View style={[styles.locateButton, thumb.anchor(16), { bottom: bottomInset + 16 + thumb.mapBottomClearance }]}>
           <CurrentLocationButton onPress={() => setRecenterRequest((count) => count + 1)} selected={false} testID="map-picker-locate" />
+          <MapLayersButton />
           <MapCompassButton />
         </View>
         <SafeAreaView edges={['bottom']} pointerEvents="box-none" onLayout={(event) => setBottomInset(event.nativeEvent.layout.height)} style={styles.bottomBar}>

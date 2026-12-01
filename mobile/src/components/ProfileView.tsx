@@ -104,7 +104,7 @@ const hubCards: readonly (readonly HubRow[])[] = [
     { id: 'notifications', title: 'Notifications', detail: 'Service alerts and lines you follow', icon: 'bell' },
   ],
   [
-    { id: 'travel', title: 'Preferences', detail: 'Modes, walking and transfers', icon: 'travel' },
+    { id: 'travel', title: 'Preferences', detail: 'Nearby order, modes, units and fares', icon: 'travel' },
     { id: 'accessibility', title: 'Accessibility', detail: 'Text size, motion, contrast, step-free', icon: 'accessibility' },
     { id: 'places', title: 'Favorites', detail: 'Home, work and your lists', icon: 'favorite' },
     { id: 'maps', title: 'Offline Maps', detail: 'MTA maps, saved for offline', icon: 'map' },

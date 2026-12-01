@@ -38,8 +38,16 @@ export type LineLayerChoice = { groups: readonly LineLayerGroupId[]; routes: rea
 
 export const EMPTY_LINE_LAYERS: LineLayerChoice = { groups: [], routes: [] };
 
-/** One drawn line: its color and path. */
-export type MapLine = { key: string; color: string; path: readonly { latitude: number; longitude: number }[] };
+/** One of a drawn line's stops. */
+export type MapLineStop = { name: string; latitude: number; longitude: number };
+/** One drawn line: its color, path, and the stops shown once the map is close enough. */
+export type MapLine = { key: string; color: string; path: readonly { latitude: number; longitude: number }[]; kind?: MapLineKind; stops?: readonly MapLineStop[] };
+export type MapLineKind = 'subway' | 'rail' | 'bus' | 'ferry';
+
+/** What a line of this agency is, for its stops. */
+export function lineKind(agencyId: string): MapLineKind {
+  return LINE_LAYER_GROUPS.find((group) => (group.agencies as readonly string[]).includes(agencyId))?.icon ?? 'bus';
+}
 
 const CHOICE_KEY = 'pathly.lineLayers.v1';
 // A choice is a preference, not a snapshot: it stays until the rider changes it.
@@ -65,7 +73,7 @@ export function lineLayerRouteKey(route: { agencyId: string; routeId: string }):
   return `${route.agencyId}:${route.routeId}`;
 }
 
-type AgencyLinesResponse = { lines: { routeId: string; shortName: string; color: string; path: [number, number][] }[] };
+type AgencyLinesResponse = { lines: { routeId: string; shortName: string; color: string; path: [number, number][]; stops?: [string, number, number][] }[] };
 const getAgencyLinesCallable = callable<{ agencyId: AgencyId }, AgencyLinesResponse>('getAgencyLines');
 const agencyLinesCache = new Map<AgencyId, Promise<MapLine[]>>();
 const savedLinesKey = (agencyId: AgencyId) => `pathly.mapLines.v1.${agencyId}`;
@@ -91,7 +99,8 @@ async function downloadAgencyLines(agencyId: AgencyId): Promise<AgencyLinesRespo
 
 async function agencyLines(agencyId: AgencyId): Promise<AgencyLinesResponse['lines']> {
   const fresh = await readCache<AgencyLinesResponse['lines']>(savedLinesKey(agencyId), SAVED_LINES_FRESH_MS);
-  if (fresh) return fresh;
+  // A copy saved before lines came with their stops is replaced now rather than in a week.
+  if (fresh) return fresh.some((line) => line.stops) ? fresh : downloadAgencyLines(agencyId).catch(() => fresh);
   const old = await readCache<AgencyLinesResponse['lines']>(savedLinesKey(agencyId), SAVED_LINES_MAX_AGE_MS);
   if (!old) return downloadAgencyLines(agencyId);
   // Drawn now; the new copy is for next time.
@@ -107,6 +116,8 @@ export function fetchAgencyLines(agencyId: AgencyId): Promise<MapLine[]> {
     key: lineLayerRouteKey({ agencyId, routeId: line.routeId }),
     color: routeColor(line.color),
     path: line.path.map(([latitude, longitude]) => ({ latitude, longitude })),
+    kind: lineKind(agencyId),
+    ...(line.stops ? { stops: line.stops.map(([name, latitude, longitude]) => ({ name, latitude, longitude })) } : {}),
   })));
   agencyLinesCache.set(agencyId, promise);
   promise.catch(() => agencyLinesCache.delete(agencyId));
@@ -123,6 +134,8 @@ export async function fetchRouteLine(route: LineLayerRoute): Promise<MapLine | n
     key: lineLayerRouteKey(route),
     color: routeColor(route.color),
     path: points.map((point) => ({ latitude: point.lat, longitude: point.lon })),
+    kind: lineKind(route.agencyId),
+    stops: geometry!.stops.map((stop) => ({ name: stop.name, latitude: stop.lat, longitude: stop.lon })),
   };
 }
 

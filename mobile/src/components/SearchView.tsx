@@ -17,7 +17,9 @@ import { warmTripSearch } from '../data/backendWarmup';
 import { searchLineIndex, useLineIndex, type IndexedLine } from '../data/lineIndex';
 import { onePathLinePerColor } from '../data/pathLines';
 import { searchTransitRoutes } from '../data/nearbyTransit';
-import { addressAfterName, fetchPlaceDetails, formatDistanceAway, placeDistanceMeters, type PlaceKind, type SearchPlace } from '../data/placesSearch';
+import { formatDistanceAway } from '../data/units';
+import { useUserPreferences } from '../data/userPreferences';
+import { addressAfterName, fetchPlaceDetails, placeDistanceMeters, type PlaceKind, type SearchPlace } from '../data/placesSearch';
 import { locationToPlace, recordSearch, removeSearch, subscribeToSearches, type SavedLocation } from '../data/userData';
 import { SERVICE_AREA_FALLBACK } from '../data/serviceArea';
 import { normalizeStopName } from '../data/stopSearch';
@@ -166,13 +168,14 @@ type SearchResultRowProps = {
 function SearchResultRow({ near, onPress, onRemove, place, recent = false, resolving = false, saved }: SearchResultRowProps) {
   const styles = useThemedStyles(createStyles);
   const { colors } = useTheme();
+  const { units } = useUserPreferences().preferences;
   const transitKind = saved ? undefined : place.kind && place.kind !== 'place' ? place.kind : undefined;
   const savedLines = saved ? savedPlaceLines(saved) : null;
   const subtitle = savedLines ? savedLines.subtitle : transitKind ? '' : addressAfterName(place.title, place.subtitle);
   const distance = placeDistanceMeters(place, near);
   const row = (
     <PressableScale
-      accessibilityLabel={distance != null ? `${rowLabel(place)}, ${formatDistanceAway(distance)} away` : rowLabel(place)}
+      accessibilityLabel={distance != null ? `${rowLabel(place)}, ${formatDistanceAway(distance, units)} away` : rowLabel(place)}
       accessibilityRole="button"
       accessibilityState={{ busy: resolving }}
       onPress={onPress}
@@ -190,7 +193,7 @@ function SearchResultRow({ near, onPress, onRemove, place, recent = false, resol
         )}
       </View>
       {/* As in Google Maps: a 20 mi result is likely the wrong place. */}
-      {distance != null ? <Text numberOfLines={1} style={styles.resultDistance} testID={`search-result-distance-${place.id}`}>{formatDistanceAway(distance)}</Text> : null}
+      {distance != null ? <Text numberOfLines={1} style={styles.resultDistance} testID={`search-result-distance-${place.id}`}>{formatDistanceAway(distance, units)}</Text> : null}
       </View>
 
       <View style={styles.resultCopy}>

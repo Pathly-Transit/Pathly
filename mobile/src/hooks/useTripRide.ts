@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { visibleTrains } from '../data/liveTrains';
 import { IDLE_RIDE, nextRideState, type RideFix, type RideState } from '../data/rideDetection';
-import { dismissedNow, feedVehicles, useRideTracking, type RideTracking } from '../data/rideTracking';
+import { detectableVehicles, dismissedNow, useRideTracking, type RideTracking } from '../data/rideTracking';
 import { fetchRouteLiveData, type RouteLiveVehicle } from '../data/transitLive';
 import type { TripStep } from '../data/tripPlanning';
 import { useUserPreferences } from '../data/userPreferences';
@@ -28,7 +28,7 @@ export function useOnBoardVehicle(vehicles: readonly RouteLiveVehicle[], fix: Ri
   useEffect(() => {
     if (!fix || fix.at === lastFixAt.current) return;
     lastFixAt.current = fix.at;
-    setState((current) => nextRideState(current, fix, feedVehicles(vehiclesRef.current), dismissedNow(fix.at)));
+    setState((current) => nextRideState(current, fix, detectableVehicles(vehiclesRef.current), dismissedNow(fix.at)));
   }, [fix]);
   if (state.phase !== 'riding') return null;
   return fix && dismissedNow(fix.at).has(state.tripId) ? null : state.tripId;

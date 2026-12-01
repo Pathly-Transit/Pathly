@@ -224,10 +224,13 @@ const ARROW_TO_PX = 160;
 const ARROW_STEP_PX = 6;
 
 /**
- * How far (zoom levels) the map may zoom out from where the arrow was placed before it's hidden.
- * The arrow is placed for that most zoomed-out view, where the line's bends come closest to it.
+ * How far (zoom levels) the map may zoom from where the arrow was placed before it's placed again.
+ * The arrow is placed for the most zoomed-out of those views, where the line's bends come closest.
  */
 export const ARROW_ZOOM_SLACK = 0.5;
+/** At most this many spots along the line are looked at, and this many checked for room. */
+const ARROW_MAX_SAMPLES = 4000;
+const ARROW_MAX_CHECKED = 60;
 
 /** Meters per screen pixel at a web-map zoom level and latitude. */
 export function metersPerPixel(zoom: number, lat: number): number {
@@ -263,6 +266,72 @@ export function middleDirectionArrowAt(points: readonly LatLon[], metersPerPx = 
   const halfSpan = ARROW_HALF_SPAN_PX * metersPerPx;
   if (!line || line.total < 2 * halfSpan) return null;
   return straightestSpot(line, metersPerPx, halfSpan, line.total - halfSpan, line.total / 2, [points]);
+}
+
+/** The part of the map a rider sees: its center, scale and turn, and how far (px) it reaches from the center on each side. */
+export type MapView = { center: LatLon; metersPerPx: number; bearing: number; reach: { top: number; right: number; bottom: number; left: number } };
+
+/** Whether a point is in view, at least `inset` px from its edges. */
+export function inMapView(view: MapView, point: LatLon, inset = 0): boolean {
+  const east = ((point.lon - view.center.lon) * METERS_PER_DEGREE * Math.cos(view.center.lat * (Math.PI / 180))) / view.metersPerPx;
+  const south = ((view.center.lat - point.lat) * METERS_PER_DEGREE) / view.metersPerPx;
+  const turn = (view.bearing * Math.PI) / 180;
+  const x = east * Math.cos(turn) + south * Math.sin(turn);
+  const y = south * Math.cos(turn) - east * Math.sin(turn);
+  return x >= inset - view.reach.left && x <= view.reach.right - inset && y >= inset - view.reach.top && y <= view.reach.bottom - inset;
+}
+
+/** Room (px) for the arrow between its spot on the line and the view's edge. */
+export const ARROW_VIEW_INSET_PX = ARROW_SIDE_OFFSET_PX + ARROW_HALF_LENGTH_PX;
+
+/**
+ * Where to draw the direction arrow so it's on screen: beside the part of the line in view, on a
+ * clear, straight stretch where there is one, else wherever the line shows. `prefer` (the rider's
+ * stop) keeps it near there while that's in view. Null only when none of the line is in view.
+ */
+export function visibleDirectionArrowAt(points: readonly LatLon[], view: MapView, prefer: LatLon | null = null, alsoDrawn: readonly (readonly LatLon[])[] = []): DirectionArrowSpot | null {
+  const line = measureLine(points);
+  if (!line) return null;
+  const { metersPerPx } = view;
+  const halfSpan = ARROW_HALF_SPAN_PX * metersPerPx;
+  // Zoomed out until the whole line is shorter than the arrow: it points from end to end.
+  if (line.total < 2 * halfSpan) {
+    const middle = line.along(line.total / 2);
+    return inMapView(view, middle) ? { point: middle, bearing: bearingDegrees(points[0]!, points[points.length - 1]!), side: 'right' } : null;
+  }
+  const near = prefer && inMapView(view, prefer) ? prefer : view.center;
+  const step = Math.max(ARROW_STEP_PX * metersPerPx, line.total / ARROW_MAX_SAMPLES);
+  const spots: (DirectionArrowSpot & { cost: number; straight: boolean })[] = [];
+  let edge: DirectionArrowSpot | null = null;
+  const sample = (at: number) => {
+    const point = line.along(at);
+    if (!inMapView(view, point)) return;
+    const start = line.along(at - halfSpan);
+    const end = line.along(at + halfSpan);
+    const bearing = bearingDegrees(start, end);
+    if (!inMapView(view, point, ARROW_VIEW_INSET_PX)) {
+      edge ??= { point, bearing, side: 'right' };
+      return;
+    }
+    let stray = 0;
+    for (let part = -4; part <= 4; part += 1) stray = Math.max(stray, distanceToChordMeters(line.along(at + (part / 4) * halfSpan), start, end));
+    const strayPx = stray / metersPerPx;
+    // Just past the stop rather than on it.
+    const apart = distanceMeters(point, near) / metersPerPx;
+    const off = prefer && near === prefer ? Math.abs(apart - 2 * ARROW_FROM_PX) : apart;
+    spots.push({ point, bearing, side: 'right', cost: strayPx + off * 0.05, straight: strayPx <= ARROW_MAX_STRAY_PX });
+  };
+  for (let at = halfSpan; at <= line.total - halfSpan; at += step) sample(at);
+  spots.sort((a, b) => Number(b.straight) - Number(a.straight) || a.cost - b.cost);
+  for (const spot of spots.slice(0, ARROW_MAX_CHECKED)) {
+    if (!spot.straight) break;
+    for (const side of ['right', 'left'] as const) {
+      if (arrowIsClear(spot.point, spot.bearing, side, metersPerPx, [points, ...alsoDrawn])) return { point: spot.point, bearing: spot.bearing, side };
+    }
+  }
+  // No clear straight stretch in view: the best there is, so the way the line runs always shows.
+  const best = spots[0];
+  return best ? { point: best.point, bearing: best.bearing, side: 'right' } : edge;
 }
 
 type MeasuredLine = { total: number; along: (meters: number) => LatLon };

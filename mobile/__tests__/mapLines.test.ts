@@ -7,7 +7,7 @@ jest.mock('../src/lib/firebase', () => ({ callable: () => (...args: unknown[]) =
 
 const DAY = 24 * 60 * 60_000;
 const START = Date.parse('2026-11-01T12:00:00Z');
-const line = (routeId: string) => ({ routeId, shortName: routeId, longName: routeId, color: '#00985F', textColor: '#FFFFFF', paths: [], path: [] });
+const line = (routeId: string) => ({ routeId, shortName: routeId, longName: routeId, color: '#00985F', textColor: '#FFFFFF', paths: [], path: [], stops: [['First St', 40.7, -73.9]] });
 const ids = async () => (await fetchAgencyLines('lirr' as never)).length;
 
 beforeEach(async () => {
@@ -41,6 +41,16 @@ it('draws lines from the device once downloaded, refreshing them when old', asyn
   reopen(9);
   expect(await ids()).toBe(2);
   expect(mockCall).toHaveBeenCalledTimes(2);
+});
+
+it('replaces a copy saved before lines came with their stops', async () => {
+  const { stops: _stops, ...without } = line('1');
+  mockCall.mockResolvedValue({ data: { lines: [without] } });
+  await ids();
+  await settle();
+  mockCall.mockResolvedValue({ data: { lines: [line('1')] } });
+  reopen(1);
+  expect((await fetchAgencyLines('lirr' as never))[0]?.stops).toEqual([{ name: 'First St', latitude: 40.7, longitude: -73.9 }]);
 });
 
 it('shows old lines offline', async () => {

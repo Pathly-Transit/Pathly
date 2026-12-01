@@ -12,6 +12,9 @@ export type TripVehicle = RouteLiveVehicle & { color: string; mode: TransitMode;
 /** A ride's line before the rider boards, drawn faint like Route View's line behind the rider's stop. */
 export type TripApproachLine = { key: string; color: string; path: readonly LatLng[] };
 
+/** `area`: what to keep in view around the point (an entrance's walk and platform), seen from farther. */
+export type TripMapFocus = { point: LatLng; area?: readonly LatLng[]; key: number };
+
 export type TripMapProps = {
   /** The planned trip; omitted while results load, when only the endpoints are shown. */
   itinerary?: Itinerary | null;
@@ -21,7 +24,7 @@ export type TripMapProps = {
   /** Pan and zoom by gesture, tap stops for their name and time, and re-frame the trip. */
   interactive?: boolean;
   /** Centers the map on a stop and shows its label; a new `key` repeats it for the same stop. */
-  focusStop?: { point: LatLng; key: number } | null;
+  focusStop?: TripMapFocus | null;
   /** The rider's real position: drawn on the map, and what the location button centers on. */
   userLocation?: LatLng | null;
   /** Last on-route, usable evidence allowed to drive automatic follow-camera movement. */

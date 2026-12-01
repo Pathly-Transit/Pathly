@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { distanceMeters, type NavigationCursor } from '../data/enrouteNavigation';
 import { tripAlternateLines } from '../data/tripAlternates';
 import { legNotes } from '../data/tripLive';
+import { formatWalkDistance, type Units } from '../data/units';
 import { entranceName, legEntrances, type StationEntrance } from '../data/stationEntrances';
 import { departureChoiceKey, legDepartureOptions, firstToArrive, quickDepartureOptions, retimeItinerary, rideLineKey, rideLines, stopsApart, type DepartureChoices, type DeparturesUnderWay, type LegDepartureOption } from '../data/tripDepartures';
 
@@ -31,7 +32,7 @@ import { SharedTripDetailView, tripDetailMapPadding, type TripDetailCurrent, typ
 import { TripMap } from './TripMap';
 import { TripVehicleSheet } from './TripVehicleSheet';
 import { useTripVehicles } from '../hooks/useTripVehicles';
-import type { TripMapProgress, TripVehicle } from '../data/tripMap';
+import type { TripMapFocus, TripMapProgress, TripVehicle } from '../data/tripMap';
 import { useAuth } from '../auth/AuthContext';
 import { normalizeBeanAvatar } from '../avatars/beanAvatar';
 import type { RideFix } from '../data/rideDetection';
@@ -140,18 +141,8 @@ type PlannedTripDetailViewProps = {
   onAutoStart?: (itinerary: Itinerary) => void;
 };
 
-const METERS_PER_MILE = 1609.344;
-const FEET_PER_METER = 3.28084;
-
-/** "0.4 mi", or feet for short walks ("250 ft"). */
-export function formatWalkDistance(meters: number): string {
-  const miles = meters / METERS_PER_MILE;
-  if (miles >= 0.1) return `${miles.toFixed(1)} mi`;
-  return `${Math.max(50, Math.round((meters * FEET_PER_METER) / 50) * 50)} ft`;
-}
-
-function walkRow(step: WalkStep): TripDetailWalk {
-  return { minutes: tripMinutes(step.durationSeconds), distance: formatWalkDistance(step.distanceMeters), toName: step.toName };
+function walkRow(step: WalkStep, units: Units): TripDetailWalk {
+  return { minutes: tripMinutes(step.durationSeconds), distance: formatWalkDistance(step.distanceMeters, units), toName: step.toName };
 }
 
 /** The planner's walking pace and street detour (backend transitNetwork.ts), for the walk inside a station. */
@@ -164,17 +155,18 @@ const SUBWAY_ACCESS_SECONDS = 60;
  * A way into or out of the ride's station, with about how long it takes between it and the
  * platform: the walk from the entrance to the stop's point, and the subway's stairs.
  */
-function entranceRow(entrance: StationEntrance, use: 'enter' | 'exit', step: TransitStep): TripDetailEntrance {
+function entranceRow(entrance: StationEntrance, use: 'enter' | 'exit', step: TransitStep, walk: WalkStep | undefined): TripDetailEntrance {
   const point = { lat: entrance.lat, lng: entrance.lon };
   const platform = use === 'enter' ? step.from.location : step.to.location;
   const seconds = (distanceMeters(point, platform) * STATION_WALK_DETOUR) / STATION_WALK_METERS_PER_SECOND + (step.mode === 'subway' ? SUBWAY_ACCESS_SECONDS : 0);
-  return { text: entranceName(entrance), point, minutes: Math.max(1, Math.round(seconds / 60)) };
+  return { text: entranceName(entrance), point, area: [point, platform, ...(walk?.path ?? [])], minutes: Math.max(1, Math.round(seconds / 60)) };
 }
 
 /** Where a train is boarded or got off, from its railroad's live track: the LIRR's small stations name platforms, the rest tracks. */
-function trackRow(track: string, use: 'enter' | 'exit', step: TransitStep): TripDetailEntrance {
+function trackRow(track: string, use: 'enter' | 'exit', step: TransitStep, walk: WalkStep | undefined): TripDetailEntrance {
   const kind = /^[A-Za-z]$/.test(track) ? 'Platform' : 'Track';
-  return { title: use === 'enter' ? 'Best Entrance' : `Arrival ${kind}`, text: `${kind} ${track.toUpperCase()}`, point: use === 'enter' ? step.from.location : step.to.location };
+  const point = use === 'enter' ? step.from.location : step.to.location;
+  return { title: use === 'enter' ? 'Best Entrance' : `Arrival ${kind}`, text: `${kind} ${track.toUpperCase()}`, point, area: [point, ...(walk?.path ?? [])] };
 }
 
 function lineOf(step: TransitStep, primary: string): TripDetailLine {
@@ -231,7 +223,7 @@ function stopRows(step: TransitStep): TripDetailStop[] {
  * A real itinerary in the shared trip-detail shape: walks, legs, and the waits between them.
  * `departures` are each transit leg's departure choices (legDepartureOptions), by leg.
  */
-export function toTripDetailModel(itinerary: Itinerary, origin: string, destination: string, isActive: boolean, primary: string, departures: readonly LegDepartureOption[][] = [], fareType: FareType = 'full'): TripDetailModel {
+export function toTripDetailModel(itinerary: Itinerary, origin: string, destination: string, isActive: boolean, primary: string, departures: readonly LegDepartureOption[][] = [], fareType: FareType = 'full', units: Units = 'us'): TripDetailModel {
   const legs: TripDetailLeg[] = [];
   let pendingWalk: WalkStep | null = null;
   let previous: TransitStep | null = null;
@@ -243,7 +235,12 @@ export function toTripDetailModel(itinerary: Itinerary, origin: string, destinat
       continue;
     }
     const { enter, exit } = legEntrances(itinerary.steps, stepIndex);
-    const walkBefore = pendingWalk ? walkRow(pendingWalk) : undefined;
+    // The walk to or from the station, shown with its entrance on the map.
+    const walkBeside = (by: -1 | 1) => {
+      const beside = itinerary.steps[stepIndex + by];
+      return beside?.kind === 'walk' ? beside : undefined;
+    };
+    const walkBefore = pendingWalk ? walkRow(pendingWalk, units) : undefined;
     const waitSeconds = previous
       ? (Date.parse(step.from.time) - Date.parse(previous.to.time)) / 1000 - (pendingWalk?.durationSeconds ?? 0)
       : undefined;
@@ -273,13 +270,13 @@ export function toTripDetailModel(itinerary: Itinerary, origin: string, destinat
       ...(notes.length > 0 ? { notes } : {}),
       ...(step.live?.status === 'tracked' ? { live: true } : {}),
       ...(step.alerts && step.alerts.length > 0 ? { alerts: step.alerts } : {}),
-      ...(enter ? { enter: entranceRow(enter, 'enter', step) } : step.boardTrack ? { enter: trackRow(step.boardTrack, 'enter', step) } : {}),
-      ...(exit ? { exit: entranceRow(exit, 'exit', step) } : step.alightTrack ? { exit: trackRow(step.alightTrack, 'exit', step) } : {}),
+      ...(enter ? { enter: entranceRow(enter, 'enter', step, walkBeside(-1)) } : step.boardTrack ? { enter: trackRow(step.boardTrack, 'enter', step, walkBeside(-1)) } : {}),
+      ...(exit ? { exit: entranceRow(exit, 'exit', step, walkBeside(1)) } : step.alightTrack ? { exit: trackRow(step.alightTrack, 'exit', step, walkBeside(1)) } : {}),
     });
     pendingWalk = null;
     previous = step;
   }
-  if (pendingWalk) walkAfter = walkRow(pendingWalk);
+  if (pendingWalk) walkAfter = walkRow(pendingWalk, units);
 
   return {
     id: itinerary.id,
@@ -347,7 +344,7 @@ export function PlannedTripDetailView({ destination, destinationAddress, destina
   const { preferences } = useUserPreferences();
   const { colors } = useTheme();
   // A stop pressed in a leg's stop list; the counter repeats a focus on the same stop.
-  const [focusStop, setFocusStop] = useState<{ point: LatLng; key: number } | null>(null);
+  const [focusStop, setFocusStop] = useState<TripMapFocus | null>(null);
   const [vehicleId, setVehicleId] = useState<string | null>(null);
   // The location button: each press centers the map on the rider, until they drag it.
   const [centerRequest, setCenterRequest] = useState(0);
@@ -370,7 +367,7 @@ export function PlannedTripDetailView({ destination, destinationAddress, destina
     [itinerary, selectedStatus.now, selectedStatus.statuses, timing]);
   const stepFreeTrips = useMemo(() => [planned], [planned]);
   const notStepFree = useNotStepFreeTrips(stepFreeTrips, preferences.stepFree).get(planned.id);
-  const model = withoutStaleLive({ ...withStepFree(toTripDetailModel(projection.projectedItinerary, origin, destination, isActive, colors.primary, [], preferences.travel.fareType), notStepFree),
+  const model = withoutStaleLive({ ...withStepFree(toTripDetailModel(projection.projectedItinerary, origin, destination, isActive, colors.primary, [], preferences.travel.fareType, preferences.units), notStepFree),
     ...(destinationAddress ? { destinationAddress } : {}), ...(destinationLines?.length ? { destinationLines } : {}),
     arriveTime: projection.arrivalTime ? formatTripClock(projection.arrivalTime) : 'Updating…',
     detailNote: tripTimingNote(projection),
@@ -452,7 +449,7 @@ export function PlannedTripDetailView({ destination, destinationAddress, destina
       onFocusStop={(stop) => {
         // A stop picked from the list is looked at, so the map stops following until Locate.
         if (live) follow.setFollowing(false);
-        setFocusStop((current) => ({ point: stop.point, key: (current?.key ?? 0) + 1 }));
+        setFocusStop((current) => ({ point: stop.point, area: stop.area, key: (current?.key ?? 0) + 1 }));
       }}
       onToggleFavorite={onToggleFavorite}
       rootTestID={isActive ? 'active-trip-detail' : `search-trip-detail-${itinerary.id}`}

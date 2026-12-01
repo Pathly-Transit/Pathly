@@ -1,16 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { MapLine } from '../data/lineLayers';
-import { themedRouteColor } from '../data/routeColors';
 import { MAP_EXPLORATION_BOUNDS } from '../data/serviceArea';
 import { zoomForRegion } from '../data/stopDeclutter';
 import { metersPerPixelAtZoom, savedPinUnderDot, stackSavedPins } from '../data/savedPlacePin';
 import { locationPoint, type SavedLocation } from '../data/userData';
 import type { Coordinates } from '../hooks/useCurrentLocation';
-import { MapCanvas, MapPolyline } from '../map/MapCanvas';
-import type { MapCameraChange, MapCanvasRef, MapStop } from '../map/mapTypes';
-import { useTheme } from '../theme/AppSettings';
+import { MapCanvas } from '../map/MapCanvas';
+import type { MapCameraChange, MapCanvasRef, MapPoint, MapStop } from '../map/mapTypes';
 import { CURRENT_LOCATION_SIZE } from './CurrentLocationMarker';
+import { MapLineLayers, useMapExtras } from './MapExtras';
 import { RiderLocationMarker } from './RiderLocationMarker';
 import { SavedPlaceMarkers } from './SavedPlaceMarkers';
 import { StopPill } from './StopPill';
@@ -28,6 +27,8 @@ const RECENTER_MS = 400;
 export type HomeMapCamera = { latitude: number; longitude: number; latitudeDelta?: number; longitudeDelta?: number; zoom?: number; bearing?: number };
 
 type Padding = { bottom?: number; left?: number; right?: number; top?: number };
+
+const NO_LINES: readonly MapLine[] = [];
 
 type HomeMapProps = {
   /** Camera to open on instead of the rider's location (e.g. where they had panned before). */
@@ -48,7 +49,7 @@ type HomeMapProps = {
   onLongPress?: (point: Coordinates) => void;
   /** Saved destinations with valid coordinates, drawn as tappable pins. */
   savedLocations?: readonly SavedLocation[];
-  /** Transit lines the rider switched on, drawn under everything else. */
+  /** Transit lines the rider switched on, drawn under everything else; the app's own choice when left out. */
   lines?: readonly MapLine[];
   /** A marker tapped: its place, and every place stacked with it there (itself included). */
   onSavedLocationPress?: (location: SavedLocation, stack: readonly SavedLocation[]) => void;
@@ -75,7 +76,7 @@ function cameraZoom(camera: HomeMapCamera, widthPx: number): number {
 /** The home map: the rider and their surroundings, the lines they switched on, and their saved places. */
 export function HomeMap({
   initialCamera,
-  lines = [],
+  lines: ownLines,
   location,
   onCameraChange,
   onLongPress,
@@ -95,13 +96,15 @@ export function HomeMap({
   testID = 'home-map',
 }: HomeMapProps) {
   const mapRef = useRef<MapCanvasRef>(null);
-  const { isDark } = useTheme();
+  const extras = useMapExtras();
+  const lines = ownLines ?? extras?.lines ?? NO_LINES;
   const [openedOn] = useState(() => (initialCamera
     ? { center: { latitude: initialCamera.latitude, longitude: initialCamera.longitude }, zoom: cameraZoom(initialCamera, 390), ...(initialCamera.bearing ? { bearing: initialCamera.bearing } : {}) }
     : { center: { latitude: location.latitude, longitude: location.longitude }, zoom: HOME_ZOOM }));
   const [restored] = useState(initialCamera != null);
   // Followed so saved-place pins can stack once zooming out would make them collide.
   const [zoom, setZoom] = useState(openedOn.zoom);
+  const [center, setCenter] = useState<MapPoint>(openedOn.center);
 
   // Re-centers only on a new request (the first GPS fix and the location button), so a rider who
   // has panned away isn't pulled back by routine GPS updates, and a rebuilt map keeps its camera.
@@ -115,6 +118,7 @@ export function HomeMap({
 
   const onCameraIdle = useCallback(({ bearing, center, zoom: restingZoom, userInteraction }: MapCameraChange) => {
     setZoom(restingZoom);
+    setCenter(center);
     onCameraChange?.({ latitude: center.latitude, longitude: center.longitude, zoom: restingZoom, ...(bearing ? { bearing } : {}) });
     // The center is the visible (padded) area's: where Nearby searches around.
     if (userInteraction) onUserMoveEnd?.(center);
@@ -153,18 +157,7 @@ export function HomeMap({
       settling={locating && !restored}
       testID={testID}
     >
-      {lines.map((line) => (
-        <MapPolyline
-          color={themedRouteColor(line.color, isDark)}
-          coordinates={line.path}
-          id={`home-line-${line.key}`}
-          key={line.key}
-          opacity={0.9}
-          testID={`map-line-${line.key}`}
-          width={3}
-          zIndex={0}
-        />
-      ))}
+      <MapLineLayers center={center} lines={lines} onStopPress={onStopPress} zoom={zoom} />
       <SavedPlaceMarkers locations={savedLocations} onPress={onSavedLocationPress} zIndex={1} zoom={zoom} />
       {selectedStop ? <StopPill key={`${selectedStop.name}@${selectedStop.coordinate.latitude},${selectedStop.coordinate.longitude}`} onPress={() => onOpenStop?.(selectedStop)} stop={selectedStop} /> : null}
       {showRider ? <RiderLocationMarker coordinate={location} onPress={onRiderPress} testID={simulatedLocation ? 'mock-location-marker' : `${testID}-user-location`} zIndex={5} /> : null}

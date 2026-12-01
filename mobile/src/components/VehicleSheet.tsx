@@ -94,7 +94,7 @@ export function VehicleSheet({ color, onColor, destination, focusStopId, focusSt
   const arrival = vehicleArrival(progress?.minutes ?? null, predictions, live);
   // The line's color, lightened where it's too dark to read on the sheet.
   const accent = readableColor(color, colors.surface, 3);
-  const canClaim = vehicle != null && sharingEnabled && !riding && riderAt != null && nearRider(feedVehicles([vehicle])[0]!, riderAt, now);
+  const canClaim = vehicle != null && sharingEnabled && !riding && riderAt != null && !vehicle.estimated && nearRider(feedVehicles([vehicle])[0]!, riderAt, now);
   const { isAdmin, rideAlong, setMockLocation, startRideAlong } = useDebug();
   const ridingAlong = vehicle != null && rideAlong?.tripId === vehicle.tripId;
   return (
@@ -118,6 +118,7 @@ export function VehicleSheet({ color, onColor, destination, focusStopId, focusSt
               <View style={styles.headerCopy}>
                 <Text accessibilityLabel={`${lineInWords(lineName)} ${NOUNS[mode]} to ${destination}`} accessibilityRole="header" numberOfLines={2} style={styles.title} testID="vehicle-sheet-title">{destination}</Text>
                 {stopsAway ? <Text numberOfLines={1} style={[styles.stopsAway, { color: accent }]} testID="vehicle-sheet-stops-away">{stopsAway}</Text> : null}
+                {vehicle.estimated ? <Text style={styles.whereNow} testID="vehicle-sheet-estimated">Position estimated from station reports</Text> : null}
                 {whereNow ? <Text numberOfLines={2} style={styles.whereNow} testID="vehicle-sheet-where">{whereNow}</Text> : null}
               </View>
               {arrival ? <ArrivalTime color={accent} live={arrival.live} minutes={arrival.minutes} testID="vehicle-sheet-arrival" /> : null}
