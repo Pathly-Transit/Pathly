@@ -34,7 +34,8 @@ module.exports = {
     // Native builds ignore baseUrl.
     experiments: { reactCompiler: true, baseUrl: '/app' },
     ios: {
-      supportsTablet: true,
+      // iPhone only: no iPad build.
+      supportsTablet: false,
       // Must match the app record in App Store Connect. Android's package stays com.pathly.app.
       bundleIdentifier: 'com.mpaxos.pathly',
       // Sign in with Apple, required on iOS because the app offers Google sign-in.

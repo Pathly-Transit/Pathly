@@ -13,7 +13,7 @@ import {
   type TripFare,
   filterItineraries,
   filterItinerariesByMode,
-  filterItinerariesByBuffer, filterItinerariesByWalk,
+  filterItinerariesByWalk,
   filterWalkOnlyItineraries,
   formatDurationMinutes,
   requestModes,
@@ -257,20 +257,20 @@ export function RouteResultsView({
   });
   const planned = useMemo(() => (plan.status === 'loaded' ? plan.itineraries : []), [plan]);
   const resumeRequest = plan.status === 'loaded' ? plan.resumeRequest : null;
-  const { modeFeelings, transferBufferMinutes, walkOnlyMaxMinutes } = travelPreferences;
+  const { walkOnlyMaxMinutes } = travelPreferences;
   const maxWalkMinutes = filters.maxWalkMinutes ?? null;
   const { visibleItineraries, walkLimitMissed } = useMemo(() => {
     // Walking the whole way ranks with the rest, by arrival like any trip.
     const byMode = filterWalkOnlyItineraries(filterItineraries(filterItinerariesByMode(planned, enabledModes), filters), walkOnlyMaxMinutes);
     const withinWalk = filterItinerariesByWalk(byMode, maxWalkMinutes);
     // Connections shorter than the rider's buffer go, while trips with time to spare are left.
-    const roomy = filterItinerariesByBuffer(withinWalk ?? byMode, transferBufferMinutes) ?? withinWalk ?? byMode;
+    const roomy = withinWalk ?? byMode;
     return {
-      visibleItineraries: distinctRouteItineraries(orderItineraries(roomy, preference, travelPreferences.fareType, { modeFeelings, transferBufferMinutes })),
+      visibleItineraries: distinctRouteItineraries(orderItineraries(roomy, preference, travelPreferences.fareType)),
       // Every trip walks longer than the rider's limit, so all of them show with a note.
       walkLimitMissed: maxWalkMinutes !== null && withinWalk === null && byMode.length > 0,
     };
-  }, [enabledModes, filters, maxWalkMinutes, modeFeelings, planned, preference, transferBufferMinutes, travelPreferences.fareType, walkOnlyMaxMinutes]);
+  }, [enabledModes, filters, maxWalkMinutes, planned, preference, travelPreferences.fareType, walkOnlyMaxMinutes]);
   const alternateLines = useMemo(() => tripAlternateLines(visibleItineraries[0]), [visibleItineraries]);
   const notStepFree = useNotStepFreeTrips(visibleItineraries, stepFree || filters.stepFree === true);
   // Trips a wheelchair can't finish go last; the order is otherwise kept.
