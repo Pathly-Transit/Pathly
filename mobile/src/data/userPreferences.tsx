@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { useAuth } from '../auth/AuthContext';
 import type { TransitMode } from '../components/RouteBadge';
 import { DEFAULT_AGENCY_ORDER, normalizeAgencyOrder, type RankedAgency } from './agencyOrder';
-import type { FareType } from './tripPlanning';
+import type { FareType, ModeFeeling } from './tripPlanning';
 import type { Units } from './units';
 
 /**
@@ -25,6 +25,10 @@ export type UserPreferences = {
     maxWalkMinutes: number | null;
     /** Trips changing more often than this are hidden; null is no limit. */
     maxTransfers: number | null;
+    /** Modes the rider would rather ride, or rather not (Best weighs them); never a mode turned off. */
+    modeFeelings: Partial<Record<TransitMode, ModeFeeling>>;
+    /** At least this many minutes to make each connection; 0 is whatever the timetable allows. */
+    transferBufferMinutes: number;
     /** Route Results also offers walking the whole way when it takes at most this long; null is off. */
     walkOnlyMaxMinutes: number | null;
     /** Which fare trip cards show. A fare category, never an age, and never sent anywhere. */
@@ -50,14 +54,16 @@ export type UserPreferences = {
 
 export const ALL_TRANSIT_MODES: readonly TransitMode[] = ['subway', 'bus', 'rail', 'ferry'];
 export const WALK_LIMIT_OPTIONS: readonly (number | null)[] = [5, 10, 15, 20, 30, null];
-/** Choices for walking the whole way; 90 minutes is the most the backend plans. */
 /** Settings -> Travel preferences -> Maximum transfers. */
 export const TRANSFER_LIMIT_OPTIONS: readonly (number | null)[] = [0, 1, 2, 3, null];
+/** Settings -> Travel preferences -> Time to transfer, in minutes. */
+export const TRANSFER_BUFFER_OPTIONS: readonly number[] = [0, 2, 3, 5, 8];
+/** Choices for walking the whole way; 90 minutes is the most the backend plans. */
 export const WALK_ONLY_OPTIONS: readonly (number | null)[] = [15, 20, 30, 40, 60, 90, null];
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
   notifications: { enabled: true, serviceAlerts: true, tripReminders: true, disruptions: true },
-  travel: { modes: [...ALL_TRANSIT_MODES], allowWalking: true, fewerTransfers: false, maxWalkMinutes: null, maxTransfers: null, walkOnlyMaxMinutes: 40, fareType: 'full' },
+  travel: { modes: [...ALL_TRANSIT_MODES], allowWalking: true, fewerTransfers: false, maxWalkMinutes: null, maxTransfers: null, modeFeelings: {}, transferBufferMinutes: 0, walkOnlyMaxMinutes: 40, fareType: 'full' },
   nearby: { ranked: true, agencyOrder: [...DEFAULT_AGENCY_ORDER] },
   units: 'us',
   stepFree: false,
@@ -94,6 +100,14 @@ export function parsePreferences(text: string | null): UserPreferences {
   if (isBoolean(saved.travel?.fewerTransfers)) travel.fewerTransfers = saved.travel.fewerTransfers;
   if (saved.travel?.maxWalkMinutes === null || WALK_LIMIT_OPTIONS.includes(saved.travel?.maxWalkMinutes)) travel.maxWalkMinutes = saved.travel?.maxWalkMinutes ?? null;
   if (saved.travel?.maxTransfers === null || TRANSFER_LIMIT_OPTIONS.includes(saved.travel?.maxTransfers)) travel.maxTransfers = saved.travel?.maxTransfers ?? null;
+  if (typeof saved.travel?.transferBufferMinutes === 'number' && TRANSFER_BUFFER_OPTIONS.includes(saved.travel.transferBufferMinutes)) travel.transferBufferMinutes = saved.travel.transferBufferMinutes;
+  const feelings = saved.travel?.modeFeelings;
+  if (feelings && typeof feelings === 'object') {
+    travel.modeFeelings = Object.fromEntries(ALL_TRANSIT_MODES.flatMap((mode) => {
+      const feeling = (feelings as Record<string, unknown>)[mode];
+      return feeling === 'prefer' || feeling === 'avoid' ? [[mode, feeling]] : [];
+    }));
+  }
   if (saved.travel?.walkOnlyMaxMinutes === null || WALK_ONLY_OPTIONS.includes(saved.travel?.walkOnlyMaxMinutes)) travel.walkOnlyMaxMinutes = saved.travel?.walkOnlyMaxMinutes ?? null;
   if (['full', 'reduced', 'student', 'college', 'fairFares'].includes(saved.travel?.fareType as string)) travel.fareType = saved.travel!.fareType!;
   const tripGuidance = { ...base.tripGuidance };

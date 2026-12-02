@@ -702,8 +702,8 @@ describe('Pathly prototype navigation', () => {
     expect(screen.queryByTestId(`itinerary-${BUS_TRIP.id}`)).toBeNull();
     fireEvent.press(resultsOption(screen, 'mode-bus'));
 
-    // Best (the default) and Fewer transfers both ask for trips with fewer transfers; Fastest doesn't.
-    expect(planTripMock()).toHaveBeenLastCalledWith(expect.objectContaining({ preference: 'transfers' }));
+    // Best (the default) asks for its own mix of fast, simple and cheap trips; Fastest for the fastest.
+    expect(planTripMock()).toHaveBeenLastCalledWith(expect.objectContaining({ preference: 'best' }));
     fireEvent.press(resultsOption(screen, 'preference-fastest'));
     await waitFor(() => expect(planTripMock()).toHaveBeenLastCalledWith(expect.objectContaining({ preference: 'fastest' })));
     // Fewer transfers orders the same trips by transfer count (tripPlanning.test.ts).

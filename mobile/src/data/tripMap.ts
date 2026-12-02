@@ -248,11 +248,13 @@ const THROUGH_ENTRANCE_METERS = 40;
  * A walk leaving a station, split where it comes out at the exit taken: the part inside the
  * station first, then the street part. Unsplit (null) when there's nothing left outside.
  */
-function splitAtExit(path: readonly LatLng[], exit: LatLng): { indoor: LatLng[]; outdoor: LatLng[] } | null {
+function splitAtExit(path: readonly LatLng[], exit: LatLng, onlyThrough = false): { indoor: LatLng[]; outdoor: LatLng[] } | null {
   if (path.length < 2) return null;
   let nearest = 0;
   for (let index = 1; index < path.length; index += 1) if (distanceMeters(path[index]!, exit) < distanceMeters(path[nearest]!, exit)) nearest = index;
   const through = distanceMeters(path[nearest]!, exit) <= THROUGH_ENTRANCE_METERS;
+  // A piece of a walk (what's left of it under way) is split only where it comes through the exit.
+  if (onlyThrough && !through) return null;
   // Through it: the walk's own way to it is inside. Past it: straight from the platform to it.
   const indoor = through && nearest > 0 ? [...path.slice(0, nearest), exit] : [path[0]!, exit];
   const outdoor = [exit, ...path.slice(through ? nearest + 1 : Math.max(1, nearest))];
@@ -260,16 +262,16 @@ function splitAtExit(path: readonly LatLng[], exit: LatLng): { indoor: LatLng[];
 }
 
 /** A walk's legs: in a station (from an exit, to an entrance) drawn thin, the street part as usual. */
-function walkLegs(path: LatLng[], exit?: LatLng, enter?: LatLng): TripMapLeg[] {
+function walkLegs(path: LatLng[], exit?: LatLng, enter?: LatLng, onlyThrough = false): TripMapLeg[] {
   let start: LatLng[] = [];
   let street = path;
   let end: LatLng[] = [];
   if (exit) {
-    const split = splitAtExit(street, exit);
+    const split = splitAtExit(street, exit, onlyThrough);
     if (split) ({ indoor: start, outdoor: street } = split);
   }
   if (enter) {
-    const split = splitAtExit([...street].reverse(), enter);
+    const split = splitAtExit([...street].reverse(), enter, onlyThrough);
     if (split) {
       end = split.indoor.reverse();
       street = split.outdoor.reverse();
@@ -280,6 +282,26 @@ function walkLegs(path: LatLng[], exit?: LatLng, enter?: LatLng): TripMapLeg[] {
     { path: street, walk: true },
     ...(end.length >= 2 ? [{ path: end, walk: true, indoor: true }] : []),
   ];
+}
+
+/** The exit a walk leaves a station by, and the entrance it goes in by, where it has them. */
+function walkStationEnds(steps: readonly TripStep[], index: number): { exit?: LatLng; enter?: LatLng } {
+  const exit = steps[index - 1]?.kind === 'transit' ? legEntrances(steps, index - 1).exit : undefined;
+  const enter = steps[index + 1]?.kind === 'transit' ? legEntrances(steps, index + 1).enter : undefined;
+  return { ...(exit ? { exit: { lat: exit.lat, lng: exit.lon } } : {}), ...(enter ? { enter: { lat: enter.lat, lng: enter.lon } } : {}) };
+}
+
+/**
+ * Under way, the walks' parts inside a station (between the platform and the way in or out) drawn
+ * thin, as before the trip started and as Route View draws them.
+ */
+export function withIndoorWalks(segments: readonly TripMapRenderSegment[], steps: readonly TripStep[]): TripMapRenderSegment[] {
+  return segments.flatMap((segment) => {
+    if (!segment.walk || segment.indoor) return [segment];
+    const { exit, enter } = walkStationEnds(steps, segment.stepIndex);
+    if (!exit && !enter) return [segment];
+    return walkLegs(segment.path, exit, enter, true).filter((leg) => leg.path.length >= 2).map((leg) => ({ ...segment, path: leg.path, ...(leg.indoor ? { indoor: true } : {}) }));
+  });
 }
 
 const isCurbStop = (step: TripStep | undefined): step is TransitStep => step?.kind === 'transit' && step.mode !== 'subway' && step.mode !== 'rail';
@@ -300,9 +322,8 @@ export function tripMapPoints(itinerary: Itinerary | null | undefined, origin?: 
       const after = steps[index + 1];
       const path = joinEnds(step.path, isCurbStop(before) ? before.to.location : undefined, isCurbStop(after) ? after.from.location : undefined);
       // Out through the exit Trip Details names, and in through its entrance: inside the station, thin.
-      const exit = before?.kind === 'transit' ? legEntrances(steps, index - 1).exit : undefined;
-      const enter = after?.kind === 'transit' ? legEntrances(steps, index + 1).enter : undefined;
-      legs.push(...walkLegs(path, exit ? { lat: exit.lat, lng: exit.lon } : undefined, enter ? { lat: enter.lat, lng: enter.lon } : undefined));
+      const { exit, enter } = walkStationEnds(steps, index);
+      legs.push(...walkLegs(path, exit, enter));
     } else {
       // A ride's line is snapped to the road; it's run on to its stops' dots so it ends on them.
       legs.push({ path: joinEnds(step.path, step.from.location, step.to.location), walk: false, color: step.line.color });

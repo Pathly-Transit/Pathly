@@ -156,7 +156,7 @@ function isResumeRequest(value: unknown): value is ResumePlanRequest {
     && isRecord(value.time)
     && (value.time.mode === 'depart' || value.time.mode === 'arrive')
     && isIsoTime(value.time.at)
-    && (value.preference === 'fastest' || value.preference === 'transfers' || value.preference === 'cheapest')
+    && (value.preference === 'best' || value.preference === 'fastest' || value.preference === 'transfers' || value.preference === 'cheapest')
     && (value.lessWalking === undefined || value.lessWalking === true)
     && (value.ferry === undefined || value.ferry === false)
     && (value.maxTransfers === undefined || isInteger(value.maxTransfers))

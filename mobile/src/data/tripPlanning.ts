@@ -172,10 +172,10 @@ export type ResumePlanRequest = {
 } & TripFilters;
 
 /** What the planner looks for; less walking is asked for on its own. */
-export type PlannedPreference = 'fastest' | 'transfers' | 'cheapest';
+export type PlannedPreference = 'best' | 'fastest' | 'transfers' | 'cheapest';
 
-// Best asks for the simpler trips beside the fastest (the planner sends both), then weighs them itself.
-const plannedPreference = (preference: RoutePreference): PlannedPreference => (preference === 'best' ? 'transfers' : preference === 'transfers' || preference === 'cheapest' ? preference : 'fastest');
+// Best asks the planner for the fastest, simpler and cheaper trips together (its bestJourneys), then weighs them with the rider's own preferences.
+const plannedPreference = (preference: RoutePreference): PlannedPreference => (preference === 'best' || preference === 'transfers' || preference === 'cheapest' ? preference : 'fastest');
 
 export type ResumePlanResult =
   | { ok: true; itinerary: Itinerary; fetchedAt: number }
@@ -473,7 +473,11 @@ export async function planTrip({ endpoints, location, time, preference, modes, f
   let result: TripPlanResult;
   try {
     await whenWarm('planTrip', PLANNER_WARMUP_WAIT_CAP_MS);
-    const { data } = await planTripCallable(request);
+    const { data } = await planTripCallable(request).catch((error: unknown) => {
+      // A backend from before Best: the simpler and fastest trips, which Best then weighs.
+      if (request.preference === 'best' && String((error as { code?: string } | null)?.code ?? '').endsWith('invalid-argument')) return planTripCallable({ ...request, preference: 'transfers' });
+      throw error;
+    });
     result = { ok: true, itineraries: data.itineraries, fetchedAt: now.getTime(), resumeRequest };
   } catch (error) {
     const reason = (error as { details?: { reason?: string } } | null)?.details?.reason;
@@ -643,28 +647,107 @@ export function resetTripPlanCacheForTests(): void {
 
 const arrival = (itinerary: Itinerary) => Date.parse(itinerary.arrivalTime);
 
-/** What Best counts each transfer as, in minutes of riding: a change is a chance to miss a connection. */
+/*
+ * Best's weights, in minutes, the same as the planner's (firebase/functions/src/tripPlanner.ts
+ * BEST_WEIGHTS): each transfer, more for each past the second; each minute on foot; each dollar.
+ */
 const BEST_TRANSFER_MINUTES = 7;
-/** Each minute on foot counts this much again on top of its time. */
+const BEST_EXTRA_TRANSFER_MINUTES = 8;
 const BEST_WALK_WEIGHT = 0.5;
-/** Minutes a dollar of fare is worth. */
-const BEST_MINUTES_PER_DOLLAR = 2;
+const BEST_MINUTES_PER_DOLLAR = 3;
+/** A connection with less time than this to make it is a gamble: it costs as much as missing it might. */
+const TIGHT_CONNECTION_SECONDS = 2 * 60;
+const TIGHT_CONNECTION_MINUTES = 10;
+/** Buses keep time less well than trains (traffic), and a line with an alert in effect less well still. */
+const BUS_RIDE_MINUTES = 2;
+const ALERT_RIDE_MINUTES = 5;
+/** Riding a preferred mode counts for less of its time, an avoided one for more and a little extra. */
+const PREFERRED_RIDE_WEIGHT = -0.15;
+const AVOIDED_RIDE_WEIGHT = 0.35;
+const AVOIDED_RIDE_MINUTES = 5;
+/** Late at night trains and buses come rarely, so a missed change costs a long wait: transfers count double. */
+const NIGHT_TRANSFER_FACTOR = 2;
+
+/** How the rider feels about a mode (Settings -> Travel preferences): never a mode turned off. */
+export type ModeFeeling = 'prefer' | 'avoid';
+export type BestOptions = {
+  modeFeelings?: Partial<Record<TransitMode, ModeFeeling>>;
+  /** At least this long to make each connection; shorter ones count as tight. */
+  transferBufferMinutes?: number;
+};
+
+const transitStepsOf = (itinerary: Itinerary) => itinerary.steps.filter((step): step is TransitStep => step.kind === 'transit');
+
+/** Each connection's spare time: from arriving (plus the walk between) to the next ride leaving, in seconds. */
+export function connectionSlackSeconds(itinerary: Itinerary): number[] {
+  const slack: number[] = [];
+  let arrived: number | null = null;
+  let walked = 0;
+  for (const step of itinerary.steps) {
+    if (step.kind === 'walk') {
+      walked += step.durationSeconds;
+      continue;
+    }
+    if (arrived !== null) slack.push((Date.parse(step.from.time) - arrived) / 1000 - walked);
+    arrived = Date.parse(step.to.time);
+    walked = 0;
+  }
+  return slack;
+}
+
+const nightClock = new Intl.DateTimeFormat('en-US', { timeZone: TRIP_TIME_ZONE, hour: 'numeric', hourCycle: 'h23' });
+/** From 11 PM to 5 AM in New York. */
+const atNight = (iso: string) => {
+  const hour = Number(nightClock.format(new Date(iso)));
+  return hour >= 23 || hour < 5;
+};
 
 /**
- * How good a trip is for Best, lower being better: its time, plus a cost for each transfer, for
- * walking, and for its fare. A trip a few minutes faster with several more changes loses.
+ * How good a trip is for Best, lower being better, in minutes: its time, plus what its transfers,
+ * walking and fare are worth, connections too tight to count on, rides that keep time less well,
+ * and the rider's own feelings about modes. Late at night, transfers weigh double.
  */
-export function bestScore(itinerary: Itinerary, fareCents: number): number {
+export function bestScore(itinerary: Itinerary, fareCents: number, options: BestOptions = {}): number {
   const minutes = (Date.parse(itinerary.arrivalTime) - Date.parse(itinerary.departureTime)) / 60_000;
-  return minutes + itinerary.transfers * BEST_TRANSFER_MINUTES + (walkingSeconds(itinerary) / 60) * BEST_WALK_WEIGHT + (fareCents / 100) * BEST_MINUTES_PER_DOLLAR;
+  const { transfers } = itinerary;
+  const night = atNight(itinerary.departureTime) ? NIGHT_TRANSFER_FACTOR : 1;
+  const buffer = Math.max(TIGHT_CONNECTION_SECONDS, (options.transferBufferMinutes ?? 0) * 60);
+  const tight = connectionSlackSeconds(itinerary).filter((seconds) => seconds < buffer).length;
+  const rides = transitStepsOf(itinerary).reduce((sum, step) => {
+    const feeling = step.mode === 'other' ? undefined : options.modeFeelings?.[step.mode];
+    const rideMinutes = step.durationSeconds / 60;
+    return sum
+      + (step.mode === 'bus' ? BUS_RIDE_MINUTES : 0)
+      + (step.alerts?.length ? ALERT_RIDE_MINUTES : 0)
+      + (feeling === 'prefer' ? rideMinutes * PREFERRED_RIDE_WEIGHT : feeling === 'avoid' ? rideMinutes * AVOIDED_RIDE_WEIGHT + AVOIDED_RIDE_MINUTES : 0);
+  }, 0);
+  return minutes
+    + (transfers * BEST_TRANSFER_MINUTES + Math.max(0, transfers - 2) * BEST_EXTRA_TRANSFER_MINUTES) * night
+    + (walkingSeconds(itinerary) / 60) * BEST_WALK_WEIGHT
+    + (fareCents / 100) * BEST_MINUTES_PER_DOLLAR
+    + tight * TIGHT_CONNECTION_MINUTES * night
+    + rides;
+}
+
+/**
+ * Trips with a connection shorter than the rider's buffer (Settings -> Travel preferences) are
+ * hidden while others make every connection with time to spare; null when there's no buffer.
+ */
+export function filterItinerariesByBuffer(itineraries: readonly Itinerary[], bufferMinutes: number): Itinerary[] | null {
+  if (bufferMinutes <= 0) return null;
+  const roomy = itineraries.filter((itinerary) => connectionSlackSeconds(itinerary).every((seconds) => seconds >= bufferMinutes * 60));
+  return roomy.length > 0 ? roomy : null;
 }
 
 /** Itineraries in the rider's preferred order. */
-export function orderItineraries(itineraries: readonly Itinerary[], preference: RoutePreference, fareType: FareType = 'full'): Itinerary[] {
+export function orderItineraries(itineraries: readonly Itinerary[], preference: RoutePreference, fareType: FareType = 'full', best: BestOptions = {}): Itinerary[] {
   const cents = (fare: TripFare | undefined) => riderFare(fare, fareType)?.cents ?? fare?.cents ?? 0;
   const byArrival = (a: Itinerary, b: Itinerary) => arrival(a) - arrival(b);
   const sorted = [...itineraries];
-  if (preference === 'best') return sorted.sort((a, b) => bestScore(a, cents(a.fare)) - bestScore(b, cents(b.fare)) || byArrival(a, b));
+  if (preference === 'best') {
+    const score = new Map(sorted.map((itinerary) => [itinerary, bestScore(itinerary, cents(itinerary.fare), best)]));
+    return sorted.sort((a, b) => score.get(a)! - score.get(b)! || byArrival(a, b));
+  }
   if (preference === 'transfers') return sorted.sort((a, b) => a.transfers - b.transfers || byArrival(a, b));
   if (preference === 'walking') return sorted.sort((a, b) => walkingSeconds(a) - walkingSeconds(b) || byArrival(a, b));
   if (preference === 'cheapest') {

@@ -861,7 +861,7 @@ export const describeTransitRoute = onCall<DescribeTransitRouteRequest>(protecte
 });
 
 const TRIP_MODES: readonly TravelModeOption[] = ['subway', 'bus', 'rail'];
-const TRIP_PREFERENCES: readonly TripPreference[] = ['fastest', 'transfers', 'cheapest'];
+const TRIP_PREFERENCES: readonly TripPreference[] = ['best', 'fastest', 'transfers', 'cheapest'];
 // From a week back to 100 days ahead; the published timetables reach a month or more out.
 const TRIP_TIME_PAST_MS = 7 * 24 * 60 * 60 * 1000;
 const TRIP_TIME_FUTURE_MS = 100 * 24 * 60 * 60 * 1000;
@@ -1050,7 +1050,7 @@ export const planTrip = onCall<PlanTripRequest & PlannerWarmupRequest, Promise<{
       checked.sort(trip.preference === 'cheapest' ? (a, b) => (a.fare?.cents ?? Infinity) - (b.fare?.cents ?? Infinity) || byArrival(a, b) : byArrival);
     }
     logger.info('Planned a trip', { event: 'trip_planned', results: checked.length, readyMs: planStartedMs - nowMs, planMs: plannedMs - planStartedMs, liveMs: checkedMs - plannedMs, aroundMs: Date.now() - checkedMs });
-    return { itineraries: orderByDisruption(checked, MAX_TRIP_RESULTS, trip.preference === 'cheapest'), ...(recoveryCoverage ? { recoveryCoverage } : {}) };
+    return { itineraries: orderByDisruption(checked, MAX_TRIP_RESULTS, trip.preference === 'cheapest' || trip.preference === 'best'), ...(recoveryCoverage ? { recoveryCoverage } : {}) };
   },
 );
 

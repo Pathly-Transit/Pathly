@@ -11,7 +11,8 @@ import type { TripRunRef } from './tripLiveTypes';
  */
 
 export type TravelModeOption = 'subway' | 'bus' | 'rail';
-export type TripPreference = 'fastest' | 'transfers' | 'cheapest';
+/** `best`: a balance of time, transfers, walking and fare (bestJourneys in tripPlanner.ts). */
+export type TripPreference = 'best' | 'fastest' | 'transfers' | 'cheapest';
 export type LatLng = { lat: number; lng: number };
 
 /** A place given by coordinates; an older app can send only a Google place id (resolved in index.ts). */

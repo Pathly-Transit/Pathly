@@ -701,7 +701,7 @@ function journeyCents(context: PlanContext, journey: Journey, estimateFare: Fare
  * systems that charge their own fare, with only one of them, and over fewer LIRR zones, though
  * they take longer.
  */
-function cheapestJourneys(context: PlanContext, fastest: readonly Journey[], estimateFare: FareEstimator): Journey[] {
+function cheapestJourneys(context: PlanContext, fastest: readonly Journey[], estimateFare: FareEstimator, alone = false): Journey[] {
   const { network, arriveBy } = context;
   const limit = wideLimit(context, fastest);
   const horizonSeconds = Math.abs(limit - context.time);
@@ -726,10 +726,49 @@ function cheapestJourneys(context: PlanContext, fastest: readonly Journey[], est
   const linesOf = lineKeyOf(network);
   const cheapest = settledJourneys(context, fastest, look, (journeys) => (
     chooseCheapest(journeys, arriveBy, centsOf, (sameFare) => chooseJourneys(sameFare, arriveBy, context.time, linesOf), MAX_ITINERARIES)));
+  if (alone) return cheapest;
   // Room left goes to the rest of the fastest trips, for what the extra fare buys.
   const keys = new Set(cheapest.map(journeyKey));
   return [...cheapest, ...fastest.filter((journey) => !keys.has(journeyKey(journey)))].slice(0, MAX_ITINERARIES);
 }
+
+/*
+ * Best: each trip scored in minutes, its time plus what its transfers, walking and fare are worth.
+ * The app ranks with the same weights (mobile/src/data/tripPlanning.ts bestScore), adding the
+ * rider's own (modes preferred or avoided, tight connections, late at night).
+ */
+export const BEST_WEIGHTS = {
+  /** Each transfer, and more for each past the second: five changes is never the best way. */
+  transferMinutes: 7,
+  extraTransferMinutes: 8,
+  walkWeight: 0.5,
+  /** A dollar saved is worth about three minutes (LIRR to the subway at Jamaica over a pricier ticket into the city). */
+  minutesPerDollar: 3,
+} as const;
+
+export function bestMinutes(minutes: number, transfers: number, walkingMinutes: number, cents: number | null): number {
+  const w = BEST_WEIGHTS;
+  return minutes + transfers * w.transferMinutes + Math.max(0, transfers - 2) * w.extraTransferMinutes + walkingMinutes * w.walkWeight + ((cents ?? 0) / 100) * w.minutesPerDollar;
+}
+
+/** Trips for Best: the fastest, those with fewer transfers and the cheapest, together, best first. */
+function bestJourneys(context: PlanContext, fastest: readonly Journey[], estimateFare: FareEstimator): Journey[] {
+  const pool = new Map<string, Journey>();
+  for (const journey of [...fastest, ...fewestTransferJourneys(context, fastest), ...cheapestJourneys(context, fastest, estimateFare, true)]) pool.set(journeyKey(journey), journey);
+  const score = new Map([...pool.values()].map((journey) => [journey, bestMinutes(
+    Math.abs(journey.arrives - journey.departs) / 60, journey.rides - 1, walkingSecondsOf(journey) / 60, journeyCents(context, journey, estimateFare),
+  )]));
+  const ranked = [...pool.values()].sort((a, b) => score.get(a)! - score.get(b)!);
+  // Not ones far worse than the best: a three-hour bus ride that saves a few dollars only fills the list.
+  const best = score.get(ranked[0]!) ?? 0;
+  return ranked.filter((journey) => score.get(journey)! <= best + BEST_SLACK_MINUTES).slice(0, MAX_BEST_ITINERARIES);
+}
+
+/** How much worse (in Best's minutes) than the best trip one can be and still be offered. */
+const BEST_SLACK_MINUTES = 60;
+
+/** Best keeps a few more, so the app's own weights (modes preferred or avoided) still have a choice. */
+const MAX_BEST_ITINERARIES = 8;
 
 /** The fastest trips, led by ones with fewer transfers than any of them, though they take longer or walk farther. */
 function fewestTransferJourneys(context: PlanContext, fastest: readonly Journey[]): Journey[] {
@@ -1002,6 +1041,58 @@ function rideStep(context: PlanContext, ride: RideLeg, iso: (seconds: number) =>
   return step;
 }
 
+/** Two rides' stops closer than this (or joined by a walk this short) are one station: the rider changes inside (the app's stationEntrances.ts). */
+const SAME_STATION_METERS = 150;
+/** A walk vertex this close to an entrance is where the walk comes through it (the app's tripMap.ts). */
+const THROUGH_ENTRANCE_METERS = 40;
+
+/** The way in or out nearest `toward`, as the app picks it (its stationEntrances.ts nearestEntrance). */
+function nearestEntranceTo(entrances: readonly StationEntrance[] | undefined, toward: LatLng, use: 'enter' | 'exit'): StationEntrance | undefined {
+  let best: StationEntrance | undefined;
+  let bestMeters = Infinity;
+  for (const entrance of entrances ?? []) {
+    if (entrance.access !== 'both' && entrance.access !== (use === 'enter' ? 'entry' : 'exit')) continue;
+    const meters = haversineMeters(entrance.lat, entrance.lon, toward.lat, toward.lng);
+    if (meters < bestMeters) {
+      best = entrance;
+      bestMeters = meters;
+    }
+  }
+  return best;
+}
+
+/**
+ * A walk out of (or into) a station goes through the exit (or entrance) the app shows: one nearest
+ * where the walk goes (or comes from). The street walk is found from the station's middle, which
+ * can lead out another side, so one that misses that way out is walked again from it.
+ */
+function walkThroughEntrances(steps: TripStep[]): void {
+  if (!hasWalkingData()) return;
+  steps.forEach((step, index) => {
+    if (step.kind !== 'walk' || step.distanceMeters <= SAME_STATION_METERS || step.path.length < 2) return;
+    const before = steps[index - 1];
+    const after = steps[index + 1];
+    const passes = (path: readonly LatLng[], entrance: StationEntrance) => path.some((point) => haversineMeters(point.lat, point.lng, entrance.lat, entrance.lon) <= THROUGH_ENTRANCE_METERS);
+    const street = (from: LatLng, to: LatLng) => walkingPath(from.lat, from.lng, to.lat, to.lng, Math.max(1500, haversineMeters(from.lat, from.lng, to.lat, to.lng) * 4))?.path.map((point) => ({ lat: point.lat, lng: point.lon })) ?? null;
+    let path = step.path;
+    if (before?.kind === 'transit') {
+      const exit = nearestEntranceTo(before.alightEntrances, path.at(-1)!, 'exit');
+      if (exit && !passes(path, exit)) {
+        const walk = street({ lat: exit.lat, lng: exit.lon }, path.at(-1)!);
+        if (walk) path = [path[0]!, { lat: exit.lat, lng: exit.lon }, ...walk];
+      }
+    }
+    if (after?.kind === 'transit') {
+      const enter = nearestEntranceTo(after.boardEntrances, path[0]!, 'enter');
+      if (enter && !passes(path, enter)) {
+        const walk = street(path[0]!, { lat: enter.lat, lng: enter.lon });
+        if (walk) path = [...walk, { lat: enter.lat, lng: enter.lon }, path.at(-1)!];
+      }
+    }
+    if (path !== step.path) step.path = simplifiedPath(path);
+  });
+}
+
 function itineraryFor(context: PlanContext, journey: Journey, destinationLabel: string, estimateFare?: FareEstimator): Itinerary {
   const iso = (seconds: number) => new Date(context.baseStartMs + seconds * 1000).toISOString();
   const steps: TripStep[] = [];
@@ -1033,6 +1124,7 @@ function itineraryFor(context: PlanContext, journey: Journey, destinationLabel: 
     }
     if (step) steps.push(step);
   });
+  walkThroughEntrances(steps);
   const transits = steps.filter((step): step is TransitStep => step.kind === 'transit');
   let departureTime = iso(journey.departs);
   let arrivalTime = iso(journey.arrives);
@@ -1222,7 +1314,7 @@ export async function planTransitTrip({ request, origin, destination, nowMs, est
     logger.info('Omitted unresolved transfer candidates after bounded walking validation', { event: 'trip_planner_walk_validation_limited', checkedWalks });
   }
   journeys = chooseJourneys(settled.filter((journey) => context.transfers.isValidated(transferJourney(context, journey))), arriveBy, context.time, lineKeyOf(context.network));
-  if (journeys.length > 0 && !request.recovery && (request.preference === 'transfers' || (request.preference === 'cheapest' && estimateFare))) {
+  if (journeys.length > 0 && !request.recovery && (request.preference === 'transfers' || ((request.preference === 'cheapest' || request.preference === 'best') && estimateFare))) {
     // With the walks the rider would make to save a fare or a transfer.
     const wide = lessWalking ? context : {
       ...context,
@@ -1231,7 +1323,9 @@ export async function planTransitTrip({ request, origin, destination, nowMs, est
       bounds: undefined,
       searches: new Map<string, Journey[]>(),
     };
-    journeys = request.preference === 'cheapest' ? cheapestJourneys(wide, journeys, estimateFare!) : fewestTransferJourneys(wide, journeys);
+    journeys = request.preference === 'cheapest' ? cheapestJourneys(wide, journeys, estimateFare!)
+      : request.preference === 'best' ? bestJourneys(wide, journeys, estimateFare!)
+        : fewestTransferJourneys(wide, journeys);
   }
   const itineraries = journeys.map((journey) => itineraryFor(context, journey, request.destination.label, estimateFare));
   logger.info('Searched for trips', {

@@ -22,9 +22,9 @@ import type { Units } from '../data/units';
 import { searchLineIndex, useLineIndex, type IndexedLine } from '../data/lineIndex';
 import { clearAlertInbox, subscribeToAlertInbox, type AlertInboxEntry } from '../data/alertInbox';
 import { describeRouteAlerts, removeSavedRoute, ROUTE_ALERT_OPTIONS, saveRoute, savedRouteFromLine, setRouteAlerts, setRouteAlertsPaused, subscribeToSavedRoutes, type SavedRoute } from '../data/savedRoutes';
-import type { FareType } from '../data/tripPlanning';
+import type { FareType, ModeFeeling } from '../data/tripPlanning';
 import { clearSearchHistory } from '../data/userData';
-import { ALL_TRANSIT_MODES, TRANSFER_LIMIT_OPTIONS, useUserPreferences, WALK_LIMIT_OPTIONS, WALK_ONLY_OPTIONS } from '../data/userPreferences';
+import { ALL_TRANSIT_MODES, TRANSFER_BUFFER_OPTIONS, TRANSFER_LIMIT_OPTIONS, useUserPreferences, WALK_LIMIT_OPTIONS, WALK_ONLY_OPTIONS } from '../data/userPreferences';
 import { lineInWords } from '../data/subwayExpress';
 import { registerForRouteAlerts } from '../lib/notifications';
 import { AccountWriteCancelled, useAccountWrites } from '../hooks/useAccountWrites';
@@ -620,6 +620,57 @@ export function transferLimitLabel(transfers: number | null) {
   return transfers === null ? 'No limit' : transfers === 0 ? 'Direct only' : `Up to ${transfers}`;
 }
 
+export function transferBufferLabel(minutes: number) {
+  return minutes === 0 ? 'Any' : `At least ${minutes} min`;
+}
+
+const FEELING_CHOICES: readonly { feeling: ModeFeeling | null; label: string }[] = [
+  { feeling: 'prefer', label: 'Prefer' },
+  { feeling: null, label: 'Either' },
+  { feeling: 'avoid', label: 'Avoid' },
+];
+
+/** Per mode, ridden by choice, as it comes, or only when it's clearly better: Best weighs it, never turns it off. */
+function ModeFeelings({ onFeedback }: PageProps) {
+  const { profile } = useStyles();
+  const { preferences, updatePreferences } = useUserPreferences();
+  const feelings = preferences.travel.modeFeelings;
+  const setFeeling = (mode: TransitMode, feeling: ModeFeeling | null) => {
+    const next = { ...feelings };
+    if (feeling) next[mode] = feeling;
+    else delete next[mode];
+    updatePreferences({ travel: { modeFeelings: next } });
+    onFeedback(feeling === 'prefer' ? `${modeLabels[mode]} preferred` : feeling === 'avoid' ? `${modeLabels[mode]} avoided when there's another way` : `No preference for ${modeLabels[mode].toLowerCase()}`);
+  };
+  return (
+    <Card>
+      {ALL_TRANSIT_MODES.map((mode) => (
+        <View key={mode} style={profile.choiceBlock} testID={`mode-feeling-${mode}`}>
+          <Text style={profile.settingText}>{modeLabels[mode]}</Text>
+          <View style={profile.choices}>
+            {FEELING_CHOICES.map(({ feeling, label }) => {
+              const selected = (feelings[mode] ?? null) === feeling;
+              return (
+                <PressableScale
+                  accessibilityLabel={`${modeLabels[mode]}, ${label}`}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  key={label}
+                  onPress={() => setFeeling(mode, feeling)}
+                  style={[profile.choice, selected && profile.choiceSelected]}
+                  testID={`mode-feeling-${mode}-${feeling ?? 'either'}`}
+                >
+                  <Text style={[profile.choiceText, selected && profile.choiceTextSelected]}>{label}</Text>
+                </PressableScale>
+              );
+            })}
+          </View>
+        </View>
+      ))}
+    </Card>
+  );
+}
+
 export function walkOnlyLabel(minutes: number | null) {
   return minutes === null ? 'Off' : `Up to ${minutes} min`;
 }
@@ -665,6 +716,7 @@ export function TravelSettings({ onFeedback }: PageProps) {
   const { travel } = preferences;
   const [pickingLimit, setPickingLimit] = useState(false);
   const [pickingTransfers, setPickingTransfers] = useState(false);
+  const [pickingBuffer, setPickingBuffer] = useState(false);
   const [pickingWalkOnly, setPickingWalkOnly] = useState(false);
   const toggleMode = (mode: TransitMode) => {
     const enabled = travel.modes.includes(mode);
@@ -744,6 +796,31 @@ export function TravelSettings({ onFeedback }: PageProps) {
             })}
           </View>
         ) : null}
+        <SettingRow detail={transferBufferLabel(travel.transferBufferMinutes)} label="Time to transfer" onPress={() => setPickingBuffer((open) => !open)} testID="transfer-buffer" />
+        {pickingBuffer ? (
+          <View style={[profile.choices, page.limitChoices]} testID="transfer-buffer-picker">
+            {TRANSFER_BUFFER_OPTIONS.map((minutes) => {
+              const selected = travel.transferBufferMinutes === minutes;
+              const label = minutes === 0 ? 'Any' : `${minutes} min`;
+              return (
+                <PressableScale
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  key={label}
+                  onPress={() => {
+                    updatePreferences({ travel: { transferBufferMinutes: minutes } });
+                    setPickingBuffer(false);
+                    onFeedback(minutes === 0 ? 'Any connection time allowed' : `Connections get at least ${minutes} minutes`);
+                  }}
+                  style={[profile.choice, selected && profile.choiceSelected]}
+                  testID={`transfer-buffer-${minutes}`}
+                >
+                  <Text style={[profile.choiceText, selected && profile.choiceTextSelected]}>{label}</Text>
+                </PressableScale>
+              );
+            })}
+          </View>
+        ) : null}
         <SettingRow detail={travel.allowWalking ? walkOnlyLabel(travel.walkOnlyMaxMinutes) : 'Off while walking is off'} label="Walk the whole way" onPress={travel.allowWalking ? () => setPickingWalkOnly((open) => !open) : undefined} testID="walk-only-limit" />
         {pickingWalkOnly && travel.allowWalking ? (
           <View style={[profile.choices, page.limitChoices]} testID="walk-only-picker">
@@ -770,7 +847,10 @@ export function TravelSettings({ onFeedback }: PageProps) {
           </View>
         ) : null}
       </Card>
-      <Text style={profile.note}>Trips that walk longer than your limit are hidden when another trip fits.{" Walking the whole way shows with your trips when it's within its own limit."}</Text>
+      <Text style={profile.note}>Trips that walk longer than your limit, or leave less time to transfer than you want, are hidden when another trip fits.{" Walking the whole way shows with your trips when it's within its own limit."}</Text>
+      <Text style={profile.sectionLabel}>How you like to ride</Text>
+      <ModeFeelings onFeedback={onFeedback} />
+      <Text style={profile.note} testID="mode-feelings-note">Best leans toward the modes you prefer and away from the ones you avoid, but still offers them when they&apos;re clearly the better way. To never ride a mode, turn it off in Preferred modes.</Text>
       <NearbyOrder onFeedback={onFeedback} />
       <Text style={profile.sectionLabel}>Units</Text>
       <Card>

@@ -5,7 +5,7 @@ import { themedRouteColor } from '../data/routeColors';
 import { distanceMeters } from '../data/enrouteNavigation';
 import { metersPerPixel, withAlpha } from '../data/routeDirection';
 import { overlappingVehicles } from '../data/vehicleProgress';
-import { tripMapPoints, ENTRANCE_REVEAL_ZOOM, viaRevealZooms, type TripMapProps, type TripMapStop } from '../data/tripMap';
+import { tripMapPoints, withIndoorWalks, ENTRANCE_REVEAL_ZOOM, viaRevealZooms, type TripMapProps, type TripMapStop } from '../data/tripMap';
 import { zoomForRegion } from '../data/stopDeclutter';
 import { MapCanvas, MapCircles, MapMarker, MapPolyline } from '../map/MapCanvas';
 import { useSheetInset } from '../map/mapSheetInset';
@@ -16,6 +16,7 @@ import type { Palette } from '../theme/colors';
 import { fontFamilies } from '../theme/typography';
 import { DestinationPinMarker } from './DestinationPinMarker';
 import { RiderLocationMarker } from './RiderLocationMarker';
+import { EntranceMarker } from './EntranceMarker';
 import { Icon } from './Icon';
 import { PressableScale } from './PressableScale';
 import { RouteBadge } from './RouteBadge';
@@ -27,7 +28,8 @@ const FIT_PADDING = { top: 90, right: 40, bottom: 60, left: 40 };
 const TRANSIT_WIDTH = 6;
 const CURRENT_WIDTH = 8;
 const COMPLETED_WIDTH = 4;
-const COMPLETED_OPACITY = 0.5;
+// Passed parts fade as Route View's line behind the rider's stop does.
+const COMPLETED_OPACITY = 0.35;
 const APPROACH_ALPHA = 0.35;
 /** A line the ride could be taken on instead: behind the one taken. */
 const ALTERNATE_ALPHA = 0.4;
@@ -117,7 +119,8 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
   const [initialCamera] = useState(() => (holdCamera
     ? { center: { latitude: holdCamera.latitude, longitude: holdCamera.longitude }, zoom: holdCamera.zoom ?? (holdCamera.longitudeDelta ? zoomForRegion(holdCamera.longitudeDelta, 390) : FALLBACK_CAMERA.zoom), ...(holdCamera.bearing ? { bearing: holdCamera.bearing } : {}) }
     : openingCamera(trip.bounds)));
-  const legs = navigationProgress?.segments ?? trip.legs;
+  const progressSegments = navigationProgress?.segments;
+  const legs = useMemo(() => (progressSegments ? withIndoorWalks(progressSegments, itinerary?.steps ?? []) : trip.legs), [itinerary, progressSegments, trip.legs]);
   const progressStops = navigationProgress?.stops;
   const stops = useMemo(() => progressStops ? [...progressStops.filter((stop) => stop.visible), ...trip.stops.filter((stop) => stop.kind === 'entrance')] : trip.stops, [progressStops, trip.stops]);
   const destinationStop = stops.find((stop) => stop.kind === 'end');
@@ -361,7 +364,8 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
     for (const vehicle of vehicles) if (vehicle.riders?.avatars?.length) apart.delete(vehicle.tripId);
     return apart;
   }, [center.latitude, vehicles, zoom]);
-  const entrances = stops.flatMap((stop, index) => (stop.kind === 'entrance' && (entrancesShown || index === selected) ? [{ stop, index }] : []));
+  // Every entrance stays mounted so it can fade in and out as the map zooms.
+  const entrances = stops.flatMap((stop, index) => (stop.kind === 'entrance' ? [{ stop, index, shown: entrancesShown || index === selected }] : []));
 
   return (
     <View style={StyleSheet.absoluteFill}>
@@ -420,15 +424,16 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
           const current = progressState === 'current';
           return (
             <MapPolyline
-              color={completed || leg.walk ? colors.mutedInk : themedRouteColor(leg.color ?? colors.primary, isDark)}
+              // Passed: the ride's own color, see-through, like Route View's line behind the rider.
+              color={completed ? withAlpha(leg.walk ? colors.mutedInk : themedRouteColor(leg.color ?? colors.primary, isDark), COMPLETED_OPACITY) : leg.walk ? colors.mutedInk : themedRouteColor(leg.color ?? colors.primary, isDark)}
               coordinates={leg.path.map(toPoint)}
               dotted={leg.walk}
               id={`trip-leg-${index}-${leg.walk ? 'walk' : 'ride'}`}
               // Redrawn when a piece turns from walk to ride (a moved trip re-splits its route).
               key={`leg-${index}-${leg.walk ? 'walk' : 'ride'}`}
-              opacity={completed ? COMPLETED_OPACITY : 1}
               testID={progressState ? `${testID}-progress-${progressState}-${index}` : leg.walk ? `trip-map-walk-${index}` : `trip-map-transit-${index}`}
-              width={completed ? COMPLETED_WIDTH : current ? CURRENT_WIDTH : leg.walk ? ('indoor' in leg && leg.indoor ? INDOOR_WALK_WIDTH : WALK_WIDTH) : TRANSIT_WIDTH}
+              // Inside a station, a walk is thin, as Route View draws it.
+              width={leg.walk && leg.indoor ? INDOOR_WALK_WIDTH : completed && leg.walk ? COMPLETED_WIDTH : current ? CURRENT_WIDTH : leg.walk ? WALK_WIDTH : TRANSIT_WIDTH}
               // Under the map's names where they must stay readable (Route Results).
               zIndex={(current ? 3 : leg.walk ? 1 : 2) - (underNames ? 4 : 0)}
             />
@@ -452,13 +457,8 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
         ) : null))}
         {/* The rider's saved places, under the trip's own markers. */}
         <SavedPlaceMarkers onPress={interactive ? extras?.openSavedPlace : undefined} zIndex={0} zoom={zoom} />
-        {entrances.map(({ stop, index }) => (
-          // A square in the line's color with a white arrow, for a station's way in or out.
-          <MapMarker coordinate={toPoint(stop.point)} key={`entrance-${index}`} onPress={interactive ? () => setSelected(index) : undefined} testID={`trip-map-entrance-${index}`} zIndex={2}>
-            <View style={[styles.entranceDot, { backgroundColor: themedRouteColor(stop.color ?? colors.primary, isDark) }]}>
-              <Icon color="#FFFFFF" name="arrowRight" size={11} />
-            </View>
-          </MapMarker>
+        {entrances.map(({ stop, index, shown }) => (
+          <EntranceMarker color={themedRouteColor(stop.color ?? colors.primary, isDark)} coordinate={toPoint(stop.point)} key={`entrance-${stop.point.lat},${stop.point.lng}`} onPress={interactive ? () => setSelected(index) : undefined} shown={shown} testID={`trip-map-entrance-${index}`} />
         ))}
         {/* The rides' live vehicles, like Route View's, once they're zoomed apart. */}
         {vehicles.map((vehicle, index) => <LiveVehicleMarker key={`${vehicle.mode}-${vehicle.tripId}`} color={themedRouteColor(vehicle.color, isDark)} mode={vehicle.mode} onPress={onVehiclePress} order={index} shown={!overlapping.has(vehicle.tripId)} vehicle={vehicle} zIndex={3} />)}
@@ -488,7 +488,6 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
 }
 
 const createStyles = (colors: Palette) => StyleSheet.create({
-  entranceDot: { width: 18, height: 18, alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: '#FFFFFF', borderRadius: 6 },
   alternateBadge: { opacity: 0.85 },
   label: { maxWidth: 240, paddingVertical: 6, paddingHorizontal: 10, borderRadius: 12, backgroundColor: colors.surface, shadowColor: colors.shadow, shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.2, shadowRadius: 6, elevation: 4 },
   labelText: { color: colors.ink, fontFamily: fontFamilies.bold, fontSize: 13 },

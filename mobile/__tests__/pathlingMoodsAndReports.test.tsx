@@ -30,7 +30,7 @@ describe('mascot moods', () => {
 
   it('changes only the face, keeping the rider\'s color and hair', () => {
     const worried = beanWithMood(rider, 'worried');
-    expect(worried).toMatchObject({ color: 'pink', hair: 'curl', eyes: 'uneven', mouth: 'wobble' });
+    expect(worried).toMatchObject({ color: 'pink', hair: 'curl', eyes: 'upward', mouth: 'wobble' });
   });
 
   it('leaves the rider\'s own face by default', () => {

@@ -45,8 +45,9 @@ describe('active TripMap', () => {
     expect(screen.getByTestId('nav-map-user-location', hidden).props.coordinate).toEqual({ latitude: 40.915, longitude: -73.105 });
     expect(StyleSheet.flatten(screen.getByTestId('nav-map-user-location-visual', hidden).props.style).opacity).toBeLessThan(1);
     const completed = screen.getByTestId('nav-map-progress-completed-0', hidden).props;
-    expect(completed.width).toBe(4);
-    expect(completed.opacity).toBeLessThan(1);
+    // Passed: the ride's own color, see-through, at full width, like Route View's line behind the rider.
+    expect(completed.width).toBe(6);
+    expect(completed.color).toMatch(/^#[0-9A-F]{6}59$/i);
     const current = screen.getByTestId('nav-map-progress-current-1', hidden).props;
     expect(current.width).toBe(8);
     expect(current.dotted).toBe(true);

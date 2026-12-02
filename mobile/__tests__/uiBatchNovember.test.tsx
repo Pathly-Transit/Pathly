@@ -32,11 +32,17 @@ describe('Pathling parts and outfits', () => {
     expect(beanAvatarSvg({ ...DEFAULT_BEAN_AVATAR, pattern: 'polka' })).toBe(beanAvatarSvg(DEFAULT_BEAN_AVATAR));
   });
 
-  it('offers goofy new eyes, mouths, hair and outfits beside the holiday ones', () => {
-    expect(BEAN_EYES.map((part) => part.id)).toEqual(expect.arrayContaining(['googly', 'cyclops', 'dizzy', 'stars', 'smitten', 'spiral', 'specs', 'teary', 'grumpy', 'bug']));
-    expect(BEAN_MOUTHS.map((part) => part.id)).toEqual(expect.arrayContaining(['fangs', 'buck', 'nervous', 'smooch', 'blep', 'scream', 'beard', 'drool']));
-    expect(BEAN_HAIR.map((part) => part.id)).toEqual(expect.arrayContaining(['mohawk', 'sprout', 'bun', 'cloud', 'pigtails', 'noodle', 'flame']));
-    expect(BEAN_OUTFITS.map((part) => part.id)).toEqual(expect.arrayContaining(['turkey', 'harvest', 'santa', 'antlers', 'beanie', 'scarf', 'party', 'party-glasses', 'propeller', 'crown', 'chef', 'cone', 'pirate', 'clown', 'bow', 'headphones', 'bowtie']));
+  it('offers rounded eyes, mouths, hair and holiday outfits', () => {
+    expect(BEAN_EYES.map((part) => part.id)).toEqual(expect.arrayContaining(['dots', 'wide', 'happy', 'content']));
+    expect(BEAN_MOUTHS.map((part) => part.id)).toEqual(expect.arrayContaining(['smile', 'buck', 'blep', 'drool']));
+    expect(BEAN_HAIR.map((part) => part.id)).toEqual(expect.arrayContaining(['curl', 'tufts', 'spikes', 'sprout', 'cloud']));
+    expect(BEAN_OUTFITS.map((part) => part.id)).toEqual(['none', 'turkey', 'santa', 'antlers', 'beanie', 'party', 'party-glasses', 'propeller', 'crown', 'bow', 'blush', 'flower', 'pumpkin', 'shamrock', 'bowtie']);
+    // Retired for not fitting the kit's rounded look: a saved one gets a near match, a retired outfit is dropped.
+    expect(normalizeBeanAvatar({ ...DEFAULT_BEAN_AVATAR, eyes: 'dizzy', hair: 'zigzag' })).toEqual({ ...DEFAULT_BEAN_AVATAR, eyes: 'squint', hair: 'tufts' });
+    expect(normalizeBeanAvatar({ ...DEFAULT_BEAN_AVATAR, eyes: 'spiral' }).eyes).toBe('upward');
+    expect(normalizeBeanAvatar({ ...DEFAULT_BEAN_AVATAR, eyes: 'googly', mouth: 'grin', hair: 'mohawk' })).toEqual({ ...DEFAULT_BEAN_AVATAR, eyes: 'wide', mouth: 'smile', hair: 'spikes' });
+    expect(normalizeBeanAvatar({ ...DEFAULT_BEAN_AVATAR, mouth: 'mustache', hair: 'pigtails' })).toEqual({ ...DEFAULT_BEAN_AVATAR, mouth: 'flat', hair: 'none' });
+    expect(normalizeBeanAvatar({ ...DEFAULT_BEAN_AVATAR, outfit: 'cap' }).outfit).toBeUndefined();
     for (const parts of [BEAN_EYES, BEAN_MOUTHS, BEAN_HAIR, BEAN_OUTFITS] as const) {
       const ids: string[] = parts.map((part) => part.id);
       expect(new Set(ids).size).toBe(ids.length);
@@ -64,7 +70,7 @@ describe('Pathling parts and outfits', () => {
     }
   });
 
-  it('cuts the scarf to the body, so nothing spills past its outline', () => {
+  it('cuts a stripe to the body, so nothing spills past its outline', () => {
     const stripe = bodyRect(0, 60, 128, 66, '#fff');
     const xs = [...stripe.matchAll(/([\d.]+) ([\d.]+)/g)].map((match) => Number(match[1]));
     expect(Math.min(...xs)).toBeGreaterThan(20);
@@ -75,7 +81,7 @@ describe('Pathling parts and outfits', () => {
   it('tucks the hair under a hat, but keeps it with antlers', () => {
     const curl = { ...DEFAULT_BEAN_AVATAR, hair: 'curl' as const };
     const curlPath = beanAvatarSvg(curl).replace(beanAvatarSvg(DEFAULT_BEAN_AVATAR).replace('</svg>', ''), '').replace('</svg>', '');
-    for (const hat of ['santa', 'crown', 'propeller', 'chef', 'cone'] as const) expect(beanAvatarSvg({ ...curl, outfit: hat })).not.toContain(curlPath);
+    for (const hat of ['santa', 'crown', 'propeller', 'pumpkin'] as const) expect(beanAvatarSvg({ ...curl, outfit: hat })).not.toContain(curlPath);
     expect(beanAvatarSvg({ ...curl, outfit: 'antlers' })).toContain(curlPath);
   });
 });

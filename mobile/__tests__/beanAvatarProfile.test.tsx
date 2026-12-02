@@ -42,11 +42,11 @@ describe('custom profile beans', () => {
     const screen = openProfile();
     await edit(screen);
     cycleTo(screen, 'color', 'Pink');
-    cycleTo(screen, 'eyes', 'Processing');
+    cycleTo(screen, 'eyes', 'Seen things');
     cycleTo(screen, 'mouth', 'One tooth');
     cycleTo(screen, 'hair', 'One good curl');
     await act(async () => { fireEvent.press(screen.getByTestId('bean-save')); });
-    const expected = { version: 1, color: 'pink', eyes: 'uneven', mouth: 'tooth', hair: 'curl' };
+    const expected = { version: 1, color: 'pink', eyes: 'wide', mouth: 'tooth', hair: 'curl' };
     await waitFor(() => expect(screen.queryByTestId('bean-editor')).toBeNull());
     expect((await getDoc(doc(db, 'users', 'test-uid'))).data()).toMatchObject({ avatar: expected, email: 'rider@example.com' });
     fireEvent.press(screen.getByTestId('settings-back'));
@@ -63,12 +63,12 @@ describe('custom profile beans', () => {
   it('saves an outfit and a goofy new face, and No outfit takes it off again', async () => {
     const screen = openProfile();
     await edit(screen);
-    cycleTo(screen, 'eyes', 'Googly');
+    cycleTo(screen, 'eyes', 'Daydreaming');
     cycleTo(screen, 'hair', 'Photosynthesizing');
     cycleTo(screen, 'outfit', 'Santa hat');
     await act(async () => { fireEvent.press(screen.getByTestId('bean-save')); });
     await waitFor(() => expect(screen.queryByTestId('bean-editor')).toBeNull());
-    const saved = { ...DEFAULT_BEAN_AVATAR, eyes: 'googly', hair: 'sprout', outfit: 'santa' };
+    const saved = { ...DEFAULT_BEAN_AVATAR, eyes: 'upward', hair: 'sprout', outfit: 'santa' };
     expect((await getDoc(doc(db, 'users', 'test-uid'))).data()?.avatar).toEqual(saved);
     expect(screen.getByTestId('header-bean-avatar').findByType(SvgXml).props.xml).toBe(beanAvatarSvg(saved));
 
@@ -79,7 +79,7 @@ describe('custom profile beans', () => {
     cycleTo(screen, 'outfit', 'No outfit');
     await act(async () => { fireEvent.press(screen.getByTestId('bean-save')); });
     await waitFor(() => expect(screen.queryByTestId('bean-editor')).toBeNull());
-    expect((await getDoc(doc(db, 'users', 'test-uid'))).data()?.avatar).toEqual({ ...DEFAULT_BEAN_AVATAR, eyes: 'googly', hair: 'sprout' });
+    expect((await getDoc(doc(db, 'users', 'test-uid'))).data()?.avatar).toEqual({ ...DEFAULT_BEAN_AVATAR, eyes: 'upward', hair: 'sprout' });
     expect(screen.queryByTestId('bean-tab-pattern')).toBeNull();
   });
 

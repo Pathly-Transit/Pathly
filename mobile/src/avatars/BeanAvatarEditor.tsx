@@ -33,7 +33,10 @@ export function BeanAvatarEditor(props: Props) {
 function BeanAvatarDraft({ onCancel, onSaved }: Props) {
   const { avatar, saveAvatar } = useAuth();
   const styles = useThemedStyles(createStyles);
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
+  // Dark hair, eyes and outfits vanish on a dark surface, so in the dark theme the Pathling stands on a light stage.
+  const stage = isDark ? styles.stage : null;
+  const stageSelected = isDark ? styles.stageSelected : null;
   const [draft, setDraft] = useState<BeanAvatarConfig>(() => ({ ...avatar }));
   const [tab, setTab] = useState<Tab>('Color');
   const [saving, setSaving] = useState(false);
@@ -82,7 +85,7 @@ function BeanAvatarDraft({ onCancel, onSaved }: Props) {
       <PressableScale accessibilityRole="button" accessibilityLabel="Cancel Pathling customization" disabled={saving} onPress={onCancel} style={styles.back} testID="bean-cancel"><Icon name="back" size={24} /></PressableScale>
       <Text style={styles.title}>Customize your Pathling</Text>
     </View>
-      <View style={styles.preview}>
+      <View style={[styles.preview, stage]} testID="bean-stage">
         <BeanAvatar config={draft} size={158} animated={true} accessibilityLabel="Your Pathling preview" testID="bean-preview" />
         <PressableScale accessibilityRole="button" accessibilityLabel="Surprise me" disabled={saving} onPress={() => change(randomBeanAvatar())} style={styles.shuffle} testID="bean-randomize"><Text style={styles.shuffleText}>Surprise me</Text></PressableScale>
       </View>
@@ -93,7 +96,7 @@ function BeanAvatarDraft({ onCancel, onSaved }: Props) {
       <View style={styles.grid}>
         {tab === 'Color' ? BEAN_COLORS.map((color) => <PressableScale key={color.id} accessibilityLabel={`Pathling color: ${color.label}`} accessibilityRole="button" accessibilityState={{ selected: draft.color === color.id }} disabled={saving} onPress={() => change({ ...draft, color: color.id })} style={[styles.option, styles.colorOption, draft.color === color.id && styles.selected]} testID={`bean-color-${color.id}`}>
           <View style={[styles.swatch, { backgroundColor: color.hex }]}>{draft.color === color.id ? <Icon name="check" color="#242728" size={22} /> : null}</View>
-        </PressableScale>) : parts.map((part) => <PressableScale key={part.id} accessibilityLabel={`${tab}: ${part.label}`} accessibilityRole="button" accessibilityState={{ selected: chosen === part.id }} disabled={saving} onPress={() => change(choose(part.id))} style={[styles.option, chosen === part.id && styles.selected]} testID={`bean-${field}-${part.id}`}>
+        </PressableScale>) : parts.map((part) => <PressableScale key={part.id} accessibilityLabel={`${tab}: ${part.label}`} accessibilityRole="button" accessibilityState={{ selected: chosen === part.id }} disabled={saving} onPress={() => change(choose(part.id))} style={[styles.option, stage, chosen === part.id && styles.selected, chosen === part.id && stageSelected]} testID={`bean-${field}-${part.id}`}>
           {/* Under a hat the hair is hidden, so hair thumbnails show it without the outfit. */}
           <BeanAvatar config={field === 'hair' ? { ...choose(part.id), outfit: undefined } : choose(part.id)} size={72} />
         </PressableScale>)}
@@ -129,5 +132,8 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   save: { minHeight: 52, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.primary },
   saveText: { color: colors.onPrimary, ...typography.bodyStrong },
   disabled: { opacity: 0.6 },
+  // A soft light stage, the same in either theme, so every part shows.
+  stage: { backgroundColor: '#E9EEF1', borderColor: '#D2DAE0' },
+  stageSelected: { backgroundColor: '#D9E6FF', borderColor: colors.primary },
   error: { color: colors.red, ...typography.metadata, marginBottom: 10 },
 });
