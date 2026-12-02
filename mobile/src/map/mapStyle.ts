@@ -39,7 +39,9 @@ const TILES_MAX_ZOOM = 14;
 /**
  * Empty layers at the top of the style that Pathly's own lines and dots are slotted beneath
  * (map/MapCanvas: a layer with zIndex z goes just under slot z + 1), so they always draw above the
- * base map and in a fixed order among themselves, whenever each is added.
+ * base map and in a fixed order among themselves, whenever each is added. Slot 0 sits lower, under
+ * the map's names and station icons: zIndex -1 draws there (the lines a rider switches on), so
+ * street and stop names stay readable over it.
  */
 export const OVERLAY_SLOTS = 8;
 export const overlaySlotId = (slot: number) => `pathly-slot-${Math.max(0, Math.min(OVERLAY_SLOTS, slot))}`;
@@ -792,6 +794,13 @@ const styleCache = new Map<string, StyleSpecification>();
  * The base map style for the light or dark version of a map theme, with the transit icons the
  * rider chose (built once each). Hidden icons can't be tapped either.
  */
+/** The base map with slot 0 just under its first names or icons, and the other slots on top. */
+function underLabels(base: LayerSpecification[], [lowest, ...rest]: LayerSpecification[]): LayerSpecification[] {
+  const firstLabel = base.findIndex((layer) => layer.type === 'symbol');
+  const at = firstLabel < 0 ? base.length : firstLabel;
+  return [...base.slice(0, at), ...(lowest ? [lowest] : []), ...base.slice(at), ...rest];
+}
+
 export function pathlyMapStyle(isDark: boolean, theme: MapTheme = 'default', transitIcons: TransitIcons = 'all'): StyleSpecification {
   const cacheKey = `${theme}-${isDark ? 'dark' : 'light'}-${transitIcons}`;
   const hidden = HIDDEN_STOP_LAYERS[transitIcons];
@@ -814,7 +823,7 @@ export function pathlyMapStyle(isDark: boolean, theme: MapTheme = 'default', tra
       [SOURCE]: { type: 'vector', tiles: [MAP_TILES_URL], minzoom: 0, maxzoom: TILES_MAX_ZOOM, bounds: TILE_BOUNDS, attribution: MAP_ATTRIBUTION },
     },
     glyphs: MAP_GLYPHS_URL,
-    layers: [...baseLayers(palette, isDark).map(withZoomFade).map(hide), ...slots],
+    layers: underLabels(baseLayers(palette, isDark).map(withZoomFade).map(hide), slots),
   };
   styleCache.set(cacheKey, style);
   return style;

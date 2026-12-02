@@ -2,7 +2,7 @@ import { createContext, useContext, useMemo, useState, type ReactNode } from 're
 import type { StyleProp, ViewStyle } from 'react-native';
 
 import type { MapLine, MapLineKind } from '../data/lineLayers';
-import { dotsClearOf, lineStopDots } from '../data/lineStops';
+import { dotsClearOf, lineStopDots, STOPS_FROM_ZOOM } from '../data/lineStops';
 import { themedRouteColor } from '../data/routeColors';
 import type { SavedLocation } from '../data/userData';
 import { useFade } from '../hooks/useFade';
@@ -101,12 +101,13 @@ export function MapLineLayers({ center, clearOf, except, faint = false, lines, o
           opacity={faint ? 0.45 : 0.9}
           testID={`map-line-${line.key}`}
           width={3}
-          zIndex={0}
+          // Under the map's own street and stop names, which stay readable over it.
+          zIndex={-1}
         />
       ))}
       {STOP_KINDS.map((kind) => (
-        // A kind at a time: each fades in at the zoom it starts showing at. Under a map's own line.
-        <LineStops circles={circles[kind]} key={kind} kind={kind} onPress={onStopPress ? pressDot : undefined} zIndex={faint ? 0 : 1} />
+        // A kind at a time: each fades in at the zoom it starts showing at. With the lines, under the map's names.
+        <LineStops circles={circles[kind]} key={kind} kind={kind} onPress={onStopPress ? pressDot : undefined} zIndex={-1} />
       ))}
     </>
   );
@@ -122,7 +123,7 @@ function LineStops({ circles, kind, onPress, zIndex }: { circles: readonly MapCi
   const [last, setLast] = useState(circles);
   if (shown && last !== circles) setLast(circles);
   if (!shown && (opacity === 0 || last.length === 0)) return null;
-  return <MapCircles circles={shown ? circles : last} id={`map-line-stops-${kind}`} onPress={shown ? onPress : undefined} opacity={opacity} testID="map-line-stops" zIndex={zIndex} />;
+  return <MapCircles circles={shown ? circles : last} fromZoom={STOPS_FROM_ZOOM[kind]} id={`map-line-stops-${kind}`} onPress={shown ? onPress : undefined} opacity={opacity} testID="map-line-stops" zIndex={zIndex} />;
 }
 
 type MapExtraLayersProps = Omit<MapLineLayersProps, 'lines'> & { stop: MapStop | null };

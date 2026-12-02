@@ -25,6 +25,7 @@ import {
   fromMapLibreZoom,
   mapColor,
   toMapLibreZoom,
+  circleOpacityPaint,
   walkDotRadius,
   walkDotZoom,
   walkingDots,
@@ -351,7 +352,7 @@ function WalkDots({ id, coordinates, color, width, opacity = 1, zIndex = 0, test
 }
 
 /** Round dots (stops), drawn on the map itself so hundreds cost nothing; tappable by key. */
-export function MapCircles({ id, circles, opacity = 1, zIndex = 0, onPress, testID }: MapCirclesProps) {
+export function MapCircles({ id, circles, fromZoom, opacity = 1, zIndex = 0, onPress, testID }: MapCirclesProps) {
   const data = useMemo<GeoJSON.FeatureCollection>(() => ({
     type: 'FeatureCollection',
     features: circles.map((circle) => ({
@@ -391,8 +392,8 @@ export function MapCircles({ id, circles, opacity = 1, zIndex = 0, onPress, test
           'circle-color': ['get', 'color'],
           'circle-stroke-color': ['get', 'strokeColor'],
           'circle-stroke-width': ['get', 'strokeWidth'],
-          'circle-opacity': opacity === 1 ? ['get', 'opacity'] : ['*', ['get', 'opacity'], opacity],
-          'circle-stroke-opacity': opacity === 1 ? ['get', 'opacity'] : ['*', ['get', 'opacity'], opacity],
+          'circle-opacity': circleOpacityPaint(opacity, fromZoom) as never,
+          'circle-stroke-opacity': circleOpacityPaint(opacity, fromZoom) as never,
           'circle-pitch-alignment': 'map',
         }}
         type="circle"

@@ -12,13 +12,14 @@ const lines = [
 ];
 
 test('stops show once zoomed in enough to tell them apart', () => {
-  expect(lineStopDots(lines, center, 12)).toEqual([]);
-  expect(lineStopDots(lines, center, 14).map((dot) => dot.name)).toEqual(['Shared', 'One']);
+  expect(lineStopDots(lines, center, 11)).toEqual([]);
+  // Worked out a level early; the map fades them in from their own zoom.
+  expect(lineStopDots(lines, center, 13.5).map((dot) => dot.name)).toEqual(['Shared', 'One']);
   expect(lineStopDots(lines, center, 15.5).map((dot) => dot.name)).toContain('Corner');
 });
 
 test('lines stopping together share one dot', () => {
-  const dots = lineStopDots(lines, center, 14);
+  const dots = lineStopDots(lines, center, 13.5);
   expect(dots.find((dot) => dot.name === 'Shared')?.color).toBeNull();
   expect(dots.find((dot) => dot.name === 'One')?.color).toBe('#EE352E');
 });

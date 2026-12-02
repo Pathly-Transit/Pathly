@@ -100,7 +100,7 @@ export type MapPolylineProps = {
   opacity?: number;
   /** Round dots along the line (walking) instead of a solid line. */
   dotted?: boolean;
-  /** Higher draws over lower (0 to 7). */
+  /** Higher draws over lower (0 to 7); -1 draws under the map's names and station icons. */
   zIndex?: number;
   testID?: string;
 };
@@ -125,6 +125,8 @@ export type MapCirclesProps = {
   circles: readonly MapCircle[];
   /** The whole set's opacity, over each circle's own. */
   opacity?: number;
+  /** Shown from this zoom in, fading over the quarter level before it: the map does this as it zooms, both ways alike. */
+  fromZoom?: number;
   zIndex?: number;
   /** A circle tapped, by its key. */
   onPress?: (key: string) => void;
@@ -279,4 +281,16 @@ export function fadedOver(color: string, background: string, alpha: number): str
   if (!top || !bottom) return color;
   const mixed = top.map((value, i) => Math.round(value * alpha + bottom[i]! * (1 - alpha)));
   return `#${mixed.map((value) => value.toString(16).padStart(2, '0')).join('')}`;
+}
+
+/** How far below `fromZoom` circles start fading in. */
+const CIRCLE_FADE_ZOOMS = 0.25;
+
+/** A circle layer's opacity paint: each circle's own, times the set's, faded by zoom below `fromZoom`. */
+export function circleOpacityPaint(opacity: number, fromZoom?: number): unknown[] {
+  const own = opacity === 1 ? ['get', 'opacity'] : ['*', ['get', 'opacity'], opacity];
+  if (fromZoom === undefined) return own;
+  // The map's own zoom, which the style reads, is offset from the app's (toMapLibreZoom).
+  const full = toMapLibreZoom(fromZoom);
+  return ['interpolate', ['linear'], ['zoom'], full - CIRCLE_FADE_ZOOMS, 0, full, own];
 }

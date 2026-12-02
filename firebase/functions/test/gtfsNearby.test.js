@@ -2,11 +2,12 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const { AGENCY_CONFIGS } = require('../lib/gtfsAgencies');
-const { agenciesNear, agenciesNearStops, findNearbyTransit, pickNearbyRoutes } = require('../lib/gtfsDiscovery');
+const { agenciesNear, agenciesNearStops, findNearbyTransit, nearnessMeters, pickNearbyRoutes } = require('../lib/gtfsDiscovery');
 
 const route = (routeId, distanceMeters, agencyId = 'suffolk') => ({ agencyId, routeId, distanceMeters });
 const ids = (routes) => routes.map((item) => item.routeId);
-const isSorted = (routes) => routes.every((item, index) => index === 0 || item.distanceMeters >= routes[index - 1].distanceMeters);
+// Closest on foot first (the straight line where there's no walk).
+const isSorted = (routes) => routes.every((item, index) => index === 0 || nearnessMeters(item) >= nearnessMeters(routes[index - 1]));
 
 test('a sparse area adds only the closest extra routes needed to reach six', () => {
   const base = [route('a', 300), route('b', 900)];
@@ -152,4 +153,10 @@ test('a walk drawn from the position Nearby reported matches the one looked up b
     }
   }
   assert.ok(compared > 0);
+});
+
+test('the line nearest on foot leads, even when another is nearer in a straight line', () => {
+  const walk = (routeId, distanceMeters, walkMeters) => ({ ...route(routeId, distanceMeters, 'subway'), direction0: { walkMeters }, direction1: null });
+  const picked = pickNearbyRoutes([walk('across the avenue', 120, 400), walk('around the corner', 150, 180), route('no walk', 160, 'subway')], [], 0, 40);
+  assert.deepEqual(ids(picked), ['no walk', 'around the corner', 'across the avenue']);
 });

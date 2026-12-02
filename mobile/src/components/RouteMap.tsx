@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Animated, Easing, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 
 import { BeanAvatar } from '../avatars/BeanAvatarImage';
 import { formatAge, visibleTrains } from '../data/liveTrains';
@@ -17,7 +17,7 @@ import { MapCanvas, MapCircles, MapMarker, MapPolyline } from '../map/MapCanvas'
 import { mapLandColor } from '../map/mapStyle';
 import { sheetPaddingExtra, useSheetInset } from '../map/mapSheetInset';
 import { fadedOver, type MapCamera, type MapCameraChange, type MapCanvasRef, type MapCircle, type MapPoint } from '../map/mapTypes';
-import { useTheme } from '../theme/AppSettings';
+import { useAppSettings, useTheme } from '../theme/AppSettings';
 import { fontFamilies } from '../theme/typography';
 import { MapExtraLayers, useMapExtras, useTappedStop } from './MapExtras';
 import { DIRECTION_ARROW_BOX, DirectionArrow } from './DirectionArrow';
@@ -37,6 +37,13 @@ const FRAME_VEHICLE_METERS = 4_000;
 const ROUTE_FIT_PADDING = { top: 90, right: 40, bottom: 60, left: 40 };
 /** The closest a framing may zoom (~1.3 km across), so a bus right by the stop isn't framed at street level. */
 const FRAME_MAX_ZOOM = 15.5;
+/** The direction arrow is its own size from this zoom in, and grows by ARROW_SCALE_PER_ZOOM a zoom level out, up to ARROW_MAX_SCALE. */
+const ARROW_FULL_ZOOM = 14;
+const ARROW_SCALE_PER_ZOOM = 0.18;
+const ARROW_MAX_SCALE = 1.7;
+const ARROW_GROW_MS = 250;
+/** From this zoom the rider's station shows its entrances (street corners apart). */
+const NEAREST_ENTRANCES_ZOOM = 15;
 /** A station's entrances are framed no closer than this, so its street corners still show. */
 const ENTRANCE_MAX_ZOOM = 18;
 // The line behind the rider's stop (already travelled in this direction) is drawn faint.
@@ -235,6 +242,7 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
   // Where the walk starts: the purple dot when exploring, else the rider.
   const walkOrigin = exploreFrom ?? userLocation;
   const { colors, isDark, mapTheme } = useTheme();
+  const { reducedMotionActive } = useAppSettings();
   const land = mapLandColor(isDark, mapTheme);
   const riderMovedMap = useRef(false);
   // True from a location-button press until the rider pans (or asks for the whole route): keeps
@@ -298,11 +306,10 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
       },
     };
   }, [camera, fitPadding.bottom, fitPadding.left, fitPadding.right, fitPadding.top, size, window.height, window.width]);
-  // The arrow stays put while it's on screen at about the zoom it was placed for, and moves to the
-  // part of the line in view once it isn't, so it never has to be looked for.
+  // The arrow stays put while it's on screen, at any zoom (zoomed out, it grows instead), and moves
+  // to the part of the line in view only once it's left the screen, so it never has to be looked for.
   const [placedArrow, setPlacedArrow] = useState<{ line: typeof line; spot: DirectionArrowSpot | null; view: MapView } | null>(null);
   const arrowStays = placedArrow !== null && placedArrow.line === line && (placedArrow.view === view || (placedArrow.spot !== null
-    && Math.abs(Math.log2(placedArrow.view.metersPerPx / view.metersPerPx)) <= ARROW_ZOOM_SLACK
     && inMapView({ ...view, metersPerPx: metersPerPixel(camera.zoom, camera.center.latitude) }, placedArrow.spot.point, ARROW_VIEW_INSET_PX)));
   if (!arrowStays) {
     // The line ahead of the rider's stop, or, with only the faint part behind it in view, that. A
@@ -314,6 +321,12 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
     setPlacedArrow({ line, spot, view });
   }
   const arrow = placedArrow?.line === line ? placedArrow.spot : null;
+  // Farther out the arrow is drawn larger, so it still reads beside a thinner-looking line.
+  const arrowScale = Math.min(ARROW_MAX_SCALE, Math.max(1, 1 + (ARROW_FULL_ZOOM - zoom) * ARROW_SCALE_PER_ZOOM));
+  const [arrowGrowth] = useState(() => new Animated.Value(arrowScale));
+  useEffect(() => {
+    Animated.timing(arrowGrowth, { toValue: arrowScale, duration: reducedMotionActive ? 0 : ARROW_GROW_MS, easing: Easing.out(Easing.quad), useNativeDriver: Platform.OS !== 'web' }).start();
+  }, [arrowGrowth, arrowScale, reducedMotionActive]);
 
   const frame = (points: MapPoint[]) => mapRef.current?.fitPoints(points, { padding: fitPadding, durationMs: FOCUS_MS, maxZoom: FRAME_MAX_ZOOM });
 
@@ -392,6 +405,8 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
   // A stop row's entrances: marked on the map, which zooms in to frame them with the station.
   const entranceStop = entranceFocus ? stops.find((stop) => stop.stopId === entranceFocus.stopId) : undefined;
   const entrances = entranceStop?.entrances ?? [];
+  // The rider's own station shows its entrances too, once the map is close enough to tell them apart.
+  const shownEntrances = entrances.length > 0 ? entrances : atStation && focusStop && zoom >= NEAREST_ENTRANCES_ZOOM ? focusStop.entrances ?? [] : [];
   useEffect(() => {
     if (!ready || !entranceStop || entrances.length === 0) return;
     followRider.current = false;
@@ -477,9 +492,9 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
       {arrow ? (
         // Which way the line runs, beside the part of it on screen; it turns with the map.
         <MapMarker coordinate={toPoint(arrow.point)} key="direction-arrow" rotation={arrow.bearing} testID="route-direction-arrow" zIndex={1}>
-          <View pointerEvents="none" style={{ width: DIRECTION_ARROW_BOX, height: DIRECTION_ARROW_BOX }}>
+          <Animated.View pointerEvents="none" style={{ width: DIRECTION_ARROW_BOX, height: DIRECTION_ARROW_BOX, transform: [{ scale: arrowGrowth }] }}>
             <DirectionArrow color={color} side={arrow.side} />
-          </View>
+          </Animated.View>
         </MapMarker>
       ) : null}
       {shownVehicles.map((vehicle, index) => {
@@ -500,7 +515,7 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
           />
         );
       })}
-      {entrances.map((entrance) => (
+      {shownEntrances.map((entrance) => (
         // A station's way in or out: a square in the line's color with a white arrow.
         <MapMarker key={`entrance-${entrance.lat},${entrance.lon}`} accessibilityLabel={entranceLabel(entrance)} coordinate={toPoint(entrance)} testID="route-entrance" zIndex={2}>
           <View pointerEvents="none" style={[styles.entranceDot, { backgroundColor: color }]}><Icon color="#FFFFFF" name="arrowRight" size={11} /></View>

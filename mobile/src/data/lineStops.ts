@@ -6,7 +6,12 @@ import type { MapLine, MapLineKind } from './lineLayers';
  */
 
 /** Zoom from which each kind's stops show: stations are far apart, a bus stops every other block. */
-const STOPS_FROM_ZOOM: Record<MapLineKind, number> = { rail: 11.5, ferry: 12, subway: 13, bus: 15 };
+export const STOPS_FROM_ZOOM: Record<MapLineKind, number> = { rail: 11.5, ferry: 12, subway: 13, bus: 15 };
+/**
+ * Stops are worked out this many zoom levels before they show: the map itself hides and shows them
+ * as it zooms (MapCircles fromZoom), so zooming out hides them at the same zoom zooming in shows them.
+ */
+const READY_ZOOMS = 1;
 /** How far past the middle of the map (px) stops are drawn, so a short pan doesn't run out of them. */
 const REACH_PX = 900;
 /** Stops this near with one name are one place: a station's platforms, or a bus stop's two lines. */
@@ -29,7 +34,7 @@ export function lineStopDots(lines: readonly MapLine[], center: { latitude: numb
   const dots: LineStopDot[] = [];
   for (const line of lines) {
     const kind = line.kind ?? 'bus';
-    if (zoom < STOPS_FROM_ZOOM[kind]) continue;
+    if (zoom < STOPS_FROM_ZOOM[kind] - READY_ZOOMS) continue;
     for (const stop of line.stops ?? []) {
       if (Math.abs(stop.latitude - center.latitude) > reachLat || Math.abs(stop.longitude - center.longitude) > reachLon) continue;
       const named = places.get(stop.name) ?? [];

@@ -796,10 +796,16 @@ function stopsMayBeWithin(agencyId: AgencyId, lat: number, lon: number, radius: 
 // routes, and the widest pass covers several hubs).
 const CANDIDATE_STOPS_PER_AGENCY = 400;
 
+/** How far the rider is from a route: the walk to its nearer stop, or the straight line where there's no walk. */
+export function nearnessMeters(route: Pick<DiscoveredRoute, 'distanceMeters' | 'direction0' | 'direction1'>): number {
+  const walks = [route.direction0, route.direction1].flatMap((direction) => (direction?.walkMeters != null ? [direction.walkMeters] : []));
+  return walks.length > 0 ? Math.min(...walks) : route.distanceMeters;
+}
+
 /**
  * Which routes Nearby lists: every route within the base radius (`base`), and — only when that's
  * fewer than `min` — the closest of the routes found farther out (`wider`), just enough to reach
- * `min`. Ordered by distance, at most `max`.
+ * `min`. Ordered by the walk to them (nearnessMeters), at most `max`.
  */
 export function pickNearbyRoutes(
   base: readonly DiscoveredRoute[],
@@ -807,7 +813,7 @@ export function pickNearbyRoutes(
   min = MIN_NEARBY_ROUTES,
   max = MAX_NEARBY_ROUTES,
 ): DiscoveredRoute[] {
-  const byDistance = (a: DiscoveredRoute, b: DiscoveredRoute) => a.distanceMeters - b.distanceMeters;
+  const byDistance = (a: DiscoveredRoute, b: DiscoveredRoute) => nearnessMeters(a) - nearnessMeters(b);
   const key = (route: DiscoveredRoute) => `${route.agencyId}:${route.routeId}`;
   const baseKeys = new Set(base.map(key));
   const extras = wider.filter((route) => !baseKeys.has(key(route))).sort(byDistance).slice(0, Math.max(0, min - base.length));
@@ -826,7 +832,7 @@ function onePerLine(routes: DiscoveredRoute[]): DiscoveredRoute[] {
 }
 
 /**
- * Real routes, on every configured agency, near a point (see pickNearbyRoutes for which). Starts
+ * Real routes, on every configured agency, near a point (see pickNearbyRoutes for which), closest on foot first. Starts
  * from each agency's base "nearby" radius; when fewer than MIN_NEARBY_ROUTES routes are that
  * close, widens in passes (NEARBY_PASS_MULTIPLIERS, capped per agency) only until enough are
  * found. Each route is resolved (its own nearest stop per direction) at most once across passes.

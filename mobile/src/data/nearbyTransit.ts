@@ -249,27 +249,3 @@ export function fetchRoutesAtStop(at: Coordinates, name: string): Promise<readon
   promise.catch(() => routesAtStopCache.delete(key));
   return promise;
 }
-
-/** The order Nearby last listed lines in, and where the rider was when it was set. */
-export type NearbyOrder = { at: Coordinates; keys: string[] };
-
-/** Within this far of where the order was set, the rider hasn't really moved: a fix wanders about as much between tall buildings. */
-const SAME_PLACE_METERS = 150;
-
-/**
- * `routes` (closest first) in the order they were last listed in, while the rider is still where
- * they were then: two stations about as far away would trade places with every wandering fix.
- * A line not listed before goes in after the one it follows by distance.
- */
-export function steadyNearby(routes: readonly DiscoveredRoute[], at: Coordinates, previous: NearbyOrder | null): { routes: readonly DiscoveredRoute[]; order: NearbyOrder } {
-  const moved = !previous || distanceMeters({ lat: at.latitude, lon: at.longitude }, { lat: previous.at.latitude, lon: previous.at.longitude }) > SAME_PLACE_METERS;
-  if (moved) return { routes, order: { at, keys: routes.map(liveSourceKey) } };
-  const places = new Map(previous.keys.map((key, index) => [key, index]));
-  let after = -1;
-  const placed = routes.map((route) => {
-    after = places.get(liveSourceKey(route)) ?? after;
-    return { route, place: places.get(liveSourceKey(route)) ?? after + 0.5 };
-  });
-  const steady = placed.sort((a, b) => a.place - b.place).map(({ route }) => route);
-  return { routes: steady, order: { at: previous.at, keys: steady.map(liveSourceKey) } };
-}

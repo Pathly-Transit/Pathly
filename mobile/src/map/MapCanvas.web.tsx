@@ -17,6 +17,7 @@ import {
   boundsForMaxZoom,
   boundsOfPoints,
   fromMapLibreZoom,
+  circleOpacityPaint,
   mapColor,
   toMapLibreZoom,
   walkDotRadius,
@@ -437,7 +438,7 @@ function WalkDots({ id, coordinates, color, width, opacity = 1, zIndex = 0 }: Ma
 }
 
 /** Round dots (stops), drawn on the map itself; tappable by key. */
-export function MapCircles({ id, circles, opacity = 1, zIndex = 0, onPress }: MapCirclesProps) {
+export function MapCircles({ id, circles, fromZoom, opacity = 1, zIndex = 0, onPress }: MapCirclesProps) {
   const context = useContext(MapContext);
   const sourceId = `${id}-source`;
   const data = useMemo<GeoJSON.FeatureCollection>(() => ({
@@ -490,10 +491,10 @@ export function MapCircles({ id, circles, opacity = 1, zIndex = 0, onPress }: Ma
 
   useEffect(() => {
     if (!map?.getLayer(id)) return;
-    const value: maplibregl.ExpressionSpecification = opacity === 1 ? ['get', 'opacity'] : ['*', ['get', 'opacity'], opacity];
+    const value = circleOpacityPaint(opacity, fromZoom) as maplibregl.ExpressionSpecification;
     map.setPaintProperty(id, 'circle-opacity', value);
     map.setPaintProperty(id, 'circle-stroke-opacity', value);
-  }, [id, map, opacity, styleKey, zIndex]);
+  }, [fromZoom, id, map, opacity, styleKey, zIndex]);
 
   const tapTargets = context?.tapTargets;
   useEffect(() => {

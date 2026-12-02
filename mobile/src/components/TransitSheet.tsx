@@ -170,8 +170,12 @@ export function TransitSheet({
   // over more map. Rest stays where it always was on screen.
   const restOffset = SHEET_LOWER_DROP;
   const expandedOffset = restOffset + Math.max(0, mapHeight - EXPANDED_TOP);
+  // How far the page can scroll at all. A list too short to reach open ends short of it, and that
+  // end is where it stays: snapping to the nearer of rest and open would pull it back up.
+  const [scrollRoom, setScrollRoom] = useState<number | null>(null);
+  const openOffset = scrollRoom != null && scrollRoom > restOffset ? Math.min(expandedOffset, scrollRoom) : expandedOffset;
   // Where a released sheet settles: lowered, at rest, or open. Past open the list scrolls freely.
-  const snapOffsets = [0, restOffset, expandedOffset];
+  const snapOffsets = [0, restOffset, openOffset];
   // The page scrolled `scroll` px has the sheet over that much of the map's bottom.
   const sheetInset = useScrollSheetInset(scrollY, mapHeight + restOffset, restOffset);
   // The sheet is rebuilt at rest each time Home is shown (e.g. back from a route), but
@@ -243,6 +247,9 @@ export function TransitSheet({
       if (snapTimer.current != null) clearTimeout(snapTimer.current);
       snapTimer.current = setTimeout(() => {
         snapTimer.current = null;
+        // Scrolled to the very end of the list: it stays there.
+        const node = (pageScrollRef.current as unknown as { getScrollableNode?: () => HTMLElement | null } | null)?.getScrollableNode?.();
+        if (node && value >= node.scrollHeight - node.clientHeight - 2) return;
         const target = nearestSnap(value, snapOffsets);
         if (target != null && Math.abs(target - value) > 1) pageScrollRef.current?.scrollTo({ y: target, animated: !reducedMotionActive });
       }, WEB_SNAP_DELAY_MS);
@@ -252,9 +259,8 @@ export function TransitSheet({
       if (snapTimer.current != null) clearTimeout(snapTimer.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the offsets are numbers derived from these
-  }, [scrollY, restOffset, expandedOffset, reducedMotionActive]);
-  // Tabs swipe like pages: the list follows the finger a little, then the next tab comes in. Bubble
-  // phase only, so a two-direction route card (which claims sideways drags first) keeps its swipe.
+  }, [scrollY, restOffset, openOffset, reducedMotionActive]);
+  // A swipe on the tab names turns the page: the list follows the finger a little, then the next tab comes in.
   const [tabSlide] = useState(() => new Animated.Value(0));
   // Rebuilt when the tab changes (as TransitCard rebuilds its swipe per page), so it reads the
   // current tab without a ref.
@@ -355,10 +361,12 @@ export function TransitSheet({
       contentOffset={{ x: 0, y: restOffset }}
       onContentSizeChange={(_width, height) => {
         contentHeight.current = height;
+        if (layout.current.viewport > 0) setScrollRoom(Math.max(0, height - layout.current.viewport));
         placeAtRest();
       }}
       onLayout={(event) => {
         recordLayout('viewport', event);
+        if (contentHeight.current > 0) setScrollRoom(Math.max(0, contentHeight.current - event.nativeEvent.layout.height));
         placeAtRest();
       }}
       onMomentumScrollEnd={onPageScroll}
@@ -409,7 +417,8 @@ export function TransitSheet({
           onPress={toggleExpanded}
           testID="transit-sheet-handle"
         />
-        <View accessibilityRole="tablist" onLayout={(event) => setTabsWidth(event.nativeEvent.layout.width)} style={styles.tabs}>
+        {/* Swiping sideways on the tab names switches Nearby and Favorites (the list itself only scrolls). */}
+        <View {...tabSwipe.panHandlers} accessibilityRole="tablist" onLayout={(event) => setTabsWidth(event.nativeEvent.layout.width)} style={styles.tabs}>
           <Animated.View pointerEvents="none" style={[styles.tabIndicator, { width: tabWidth, transform: [{ translateX: indicatorX }] }]} testID="tab-indicator" />
           {tabs.map((tab) => {
             const selected = tab.id === activeTab;
@@ -433,8 +442,7 @@ export function TransitSheet({
           })}
         </View>
 
-        {/* Swiping sideways switches Nearby and Favorites; a route card with two directions keeps its own swipe. */}
-        <Animated.View {...tabSwipe.panHandlers} style={{ transform: [{ translateX: tabSlide }] }} testID="transit-tab-pages">
+        <Animated.View style={{ transform: [{ translateX: tabSlide }] }} testID="transit-tab-pages">
         {activeTab === 'nearby' ? (
             <View onLayout={(event) => recordLayout('content', event)} style={[styles.tabContent, { minHeight: tabContentMinHeight }]} testID="nearby-route-content">
               {savedRoutes.length > 0 ? (

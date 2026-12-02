@@ -41,6 +41,8 @@ const FOCUS_ZOOM = 15;
 const FOCUS_DURATION_MS = 350;
 /** Easing out or in to a trip whose end just moved. */
 const REFRAME_DURATION_MS = 1_100;
+/** How long after a stop change the trip to the new stop is waited for, to frame it when it comes. */
+const REFRAME_WAIT_MS = 10_000;
 /** Framing a short trip stops here, at a few blocks, rather than at one street corner. */
 const FRAME_MAX_ZOOM = 17;
 /** A part of the trip looked at (a station's entrance with the walk to it) is seen from a little farther. */
@@ -191,16 +193,29 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
   // Keyed by the route's shape: a refreshed or retimed plan of the same route isn't a new one.
   const frameKey = coordinatesKey;
   const framedKey = useRef<string | null>(null);
-  // The rider's stop changed: the map eases to the whole new trip, and stays there.
+  // The rider's stop changed: the map eases to their whole trip (not the other lines beside it),
+  // close enough to read at a glance, and again once the trip to the new stop comes in.
+  const tripPoints = useMemo(() => trip.bounds.map(toPoint), [trip.bounds]);
+  const tripKey = tripPoints.map((point) => `${point.latitude},${point.longitude}`).join(';');
   const handledFrameRequest = useRef(frameRequest);
-  useEffect(() => {
-    if (!mapReady || frameRequest === handledFrameRequest.current || coordinates.length === 0) return;
-    handledFrameRequest.current = frameRequest;
+  const reframeUntil = useRef(0);
+  const reframe = () => {
     userMovedCamera.current = true;
     framedKey.current = frameKey;
-    mapRef.current?.fitPoints(coordinates, { padding, maxZoom: FRAME_MAX_ZOOM, durationMs: REFRAME_DURATION_MS });
+    if (tripPoints.length > 0) mapRef.current?.fitPoints(tripPoints, { padding, maxZoom: FRAME_MAX_ZOOM, durationMs: REFRAME_DURATION_MS });
+  };
+  useEffect(() => {
+    if (!mapReady || frameRequest === handledFrameRequest.current) return;
+    handledFrameRequest.current = frameRequest;
+    reframeUntil.current = Date.now() + REFRAME_WAIT_MS;
+    reframe();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the request; the trip is read then
   }, [frameRequest, mapReady]);
+  useEffect(() => {
+    if (!mapReady || Date.now() > reframeUntil.current) return;
+    reframe();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the trip that came in
+  }, [tripKey]);
   useEffect(() => {
     if (!mapReady || holding) return;
     // Follow mode cannot drive a camera until a trustworthy rider fix exists. Frame the planned
