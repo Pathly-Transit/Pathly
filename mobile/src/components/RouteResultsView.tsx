@@ -403,6 +403,8 @@ export function RouteResultsView({
         interactive={true}
         alternateLines={alternateLines}
         itinerary={visibleItineraries[0] ?? null}
+        // Stop and street names stay readable over the trips.
+        underNames={true}
         onUserCameraChange={(camera) => {
           lastMapCamera.current = { camera, tripKey };
         }}

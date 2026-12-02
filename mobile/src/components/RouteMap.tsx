@@ -470,7 +470,7 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
       testID={testID}
     >
       {/* The lines the rider switched on, under this one. */}
-      <MapExtraLayers center={camera.center} clearOf={circles} except={ownLine} faint={true} onStopPress={onStopPress} stop={tappedStop} zoom={zoom} />
+      <MapExtraLayers except={ownLine} faint={true} stop={tappedStop} />
       {line.behind.length > 1 ? <MapPolyline color={withAlpha(color, BEHIND_LINE_ALPHA)} coordinates={line.behind} id="route-line-behind" testID="route-line-behind" width={LINE_WIDTH} zIndex={0} /> : null}
       <MapPolyline color={color} coordinates={line.ahead} id="route-line" testID="route-line" width={LINE_WIDTH} zIndex={1} />
       {connectors.map((join, index) => (

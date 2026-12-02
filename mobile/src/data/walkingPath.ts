@@ -58,20 +58,22 @@ export function useWalkingPath(
   location: Coordinates | undefined,
   stopPoint?: StopPoint,
 ): readonly WalkPoint[] | null {
-  const [walk, setWalk] = useState<{ stopId: string; path: readonly WalkPoint[] } | null>(null);
+  // Keyed on where the walk ends too: a station's entrance, once known, replaces its middle.
+  const target = `${stopId}@${stopPoint?.lat ?? ''},${stopPoint?.lon ?? ''}`;
+  const [walk, setWalk] = useState<{ target: string; stopId: string; path: readonly WalkPoint[] } | null>(null);
   const latStep = location ? stepped(location.latitude) : null;
   const lonStep = location ? stepped(location.longitude) : null;
   useEffect(() => {
     if (!agencyId || !stopId || !location) return undefined;
     let cancelled = false;
     void fetchWalkingPath(agencyId, stopId, location, stopPoint).then((path) => {
-      if (!cancelled) setWalk(path ? { stopId, path } : null);
+      if (!cancelled) setWalk((current) => (path ? { target, stopId, path } : current?.stopId === stopId ? current : null));
     });
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the ~20 m step, not every GPS fix
-  }, [agencyId, stopId, latStep, lonStep]);
+  }, [agencyId, target, latStep, lonStep]);
   return walk && walk.stopId === stopId && location ? walk.path : null;
 }
 

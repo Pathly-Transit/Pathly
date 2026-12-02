@@ -175,6 +175,8 @@ type RouteDetailScreenProps = {
   onOpenStop: (stop: TappedStop) => void;
   onOpenTransfer: (transfer: LineTransfer, stop: TappedStop) => void;
   onGo?: (request: RideGuideRequest) => void;
+  tripBanner?: ReactNode;
+  activeRide?: { directionIndex: number; onEnd: () => void };
   wholeRoute?: boolean;
   onRefreshLocation: () => void;
   onToggleFavorite: () => void;
@@ -190,12 +192,13 @@ type RouteDetailScreenProps = {
 };
 
 /** Reads live transit data itself — must render under TransitLiveProvider, which HomeScreen itself can't consume. */
-function RouteDetailScreen({ alerts, exploreFrom, initialDirectionIndex, isFavorite, location, locationFix, locationKnown, onBack, onGo, onOpenDepartures, onOpenStop, onOpenTransfer, onRefreshLocation, onToggleFavorite, onTripLine, route, tripRide, wholeRoute }: RouteDetailScreenProps) {
+function RouteDetailScreen({ activeRide, alerts, exploreFrom, initialDirectionIndex, isFavorite, location, locationFix, locationKnown, onBack, onGo, onOpenDepartures, onOpenStop, onOpenTransfer, onRefreshLocation, onToggleFavorite, onTripLine, route, tripBanner, tripRide, wholeRoute }: RouteDetailScreenProps) {
   const live = useTransitLive(route.id);
   // Re-applies live data every 30 s so countdowns age and past departures drop between polls.
   const now = useNow(30_000);
   return (
     <RouteDetailView
+      activeRide={activeRide}
       alerts={alerts}
       exploreFrom={exploreFrom}
       initialDirectionIndex={initialDirectionIndex}
@@ -212,6 +215,7 @@ function RouteDetailScreen({ alerts, exploreFrom, initialDirectionIndex, isFavor
       onToggleFavorite={onToggleFavorite}
       onTripLine={onTripLine}
       route={applyRouteLive(route, live, now)}
+      tripBanner={tripBanner}
       tripRide={tripRide}
       wholeRoute={wholeRoute}
     />
@@ -238,6 +242,8 @@ export function HomeScreen() {
   // Admin tools: one of the popups, shown on Home on demand.
   const [popupPreview, setPopupPreview] = useState<PopupPreview | null>(null);
   // Route View's GO while another trip is under way: asked first, then that ride replaces it without asking again.
+  // Route View's END, waiting for the rider to confirm.
+  const [endingFromRoute, setEndingFromRoute] = useState(false);
   const [goOverTrip, setGoOverTrip] = useState<Extract<ActiveView, { name: 'rideGuide' }> | null>(null);
   const [approvedRide, setApprovedRide] = useState<RideGuideRequest | null>(null);
   // A trip's star saves its destination to the account (Firestore), listed under Favorites -> Places.
@@ -1248,6 +1254,16 @@ export function HomeScreen() {
     return screen(
       <>
       <RouteDetailScreen
+        // A ride started here with GO: END on its direction, ending it once the rider confirms.
+        activeRide={activeRideRequest?.routeId === routeId ? { directionIndex: activeRideRequest.directionIndex, onEnd: () => setEndingFromRoute(true) } : undefined}
+        // The trip under way, as Home shows it.
+        tripBanner={hasResumableTrip ? (
+          <ResumeTripCard
+            destination={trip.active?.destination.label ?? trip.recovery?.destination.label ?? 'destination'}
+            instruction={resumeGuidance?.currentAction ?? (trip.status === 'recovery' ? 'Exact route needs recovery' : undefined)}
+            onResume={() => setActiveView(tripView)}
+          />
+        ) : undefined}
         exploreFrom={searchCenter ?? undefined}
         initialDirectionIndex={activeView.directionIndex}
         isFavorite={savedRouteIds.includes(savedIdFor(route))}
@@ -1288,6 +1304,19 @@ export function HomeScreen() {
         title="Start a new trip?"
         visible={goOverTrip !== null}
       />
+      <ConfirmDialog
+        body={`Your ride to ${trip.active?.destination.label ?? 'your stop'} will end.`}
+        confirmLabel="End trip"
+        destructive={true}
+        onCancel={() => setEndingFromRoute(false)}
+        onConfirm={() => {
+          setEndingFromRoute(false);
+          void endTrip();
+        }}
+        testID="route-end-confirm"
+        title="End this trip?"
+        visible={endingFromRoute}
+      />
       </>
     );
   }
@@ -1305,7 +1334,8 @@ export function HomeScreen() {
           onDismissDisruption={disruptions.dismiss}
           follow={rideTrip ? liveFollow : null}
           live={rideTrip}
-          onBack={closeCurrentView}
+          // A ride under way goes back Home (its page is reopened from there, or from its route); before it starts, back to the route.
+          onBack={rideTrip ? showHome : closeCurrentView}
           onEnd={() => {
             void endTrip().then((ended) => {
               if (ended) closeCurrentView();

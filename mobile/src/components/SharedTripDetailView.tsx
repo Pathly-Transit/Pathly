@@ -60,7 +60,9 @@ export function legKindLabel(agency: string, mode: TransitMode): string {
 }
 
 /** Walking before a leg (or, on the model, after the last one). */
-export type TripDetailWalk = { minutes: number; distance: string; toName: string };
+export type TripDetailWalk = { minutes: number; distance: string; toName: string;
+  /** Where it goes, which the map shows when its card is pressed. */
+  area?: readonly { lat: number; lng: number }[] };
 
 /** A stop the leg passes without the rider getting off. */
 export type TripDetailStop = { name: string; time: string;
@@ -101,6 +103,10 @@ export type TripDetailLeg = {
   quickDepartures?: readonly TripDetailDeparture[];
   /** The line's sign, e.g. "Penn Station" (planned trips). */
   headsign?: string;
+  /** What the platform's signs call this way ("Downtown & Brooklyn"), where the agency names it (directionSigns.ts). */
+  sign?: string;
+  /** The ride's path, which the map shows when its card is pressed. */
+  area?: readonly { lat: number; lng: number }[];
   /** Badge shape when the agency name alone can't tell (planned trips). */
   mode?: TransitMode;
   /** Stops ridden (planned trips). */
@@ -226,13 +232,22 @@ function CurrentBorder({ color }: { color: string }) {
 }
 
 /** Walking gets a card of its own; a transfer between legs adds the wait for the next one. */
-function WalkCard({ current = false, testID, waitMinutes, walk }: { current?: boolean; testID: string; waitMinutes?: number; walk: TripDetailWalk }) {
+function WalkCard({ current = false, onShow, testID, waitMinutes, walk }: { current?: boolean; onShow?: () => void; testID: string; waitMinutes?: number; walk: TripDetailWalk }) {
   const styles = useThemedStyles(createStyles);
   const { colors } = useTheme();
   const duration = formatDurationMinutes(walk.minutes);
   const wait = waitMinutes !== undefined ? formatDurationMinutes(waitMinutes) : null;
   return (
-    <View accessibilityLabel={`${current ? 'You are here. ' : ''}Walk ${duration.accessibility}, ${walk.distance}, to ${walk.toName}${wait ? `, then wait ${wait.accessibility}` : ''}`} accessible={true} style={[styles.walkCard, current && styles.currentWalkCard]} testID={testID}>
+    <PressableScale
+      accessibilityHint={onShow ? 'Shows this walk on the map' : undefined}
+      accessibilityLabel={`${current ? 'You are here. ' : ''}Walk ${duration.accessibility}, ${walk.distance}, to ${walk.toName}${wait ? `, then wait ${wait.accessibility}` : ''}`}
+      accessibilityRole={onShow ? 'button' : undefined}
+      disabled={!onShow}
+      onPress={onShow}
+      pressedScale={0.99}
+      style={[styles.walkCard, current && styles.currentWalkCard]}
+      testID={testID}
+    >
       {current ? <CurrentBorder color={colors.primary} /> : null}
       <View style={styles.walkIcon}><Icon color={colors.ink} name="travel" size={20} /></View>
       <View style={styles.routeCopy}>
@@ -240,7 +255,7 @@ function WalkCard({ current = false, testID, waitMinutes, walk }: { current?: bo
         <Text style={styles.walkMeta}>{walk.distance}{wait ? `, then wait ${wait.visible}` : ''}</Text>
       </View>
       <Text style={styles.segmentDuration}>{duration.visible}</Text>
-    </View>
+    </PressableScale>
   );
 }
 
@@ -500,10 +515,11 @@ function shade(color: string, base: string, amount: number): string {
 /** The border of the card the rider is on. */
 const CURRENT_BORDER_WIDTH = 4;
 
-/** "4 stops"; nothing when unknown. */
+/** "4 stops"; nothing when unknown, or for a ride of one stop. */
 function stopCountLabel({ stopCount }: Pick<TripDetailLeg, 'stopCount'>): string {
-  if (!stopCount) return '';
-  return `${stopCount} ${stopCount === 1 ? 'stop' : 'stops'}`;
+  // A ride of one stop (a ferry across) says nothing: there's nothing in between to count.
+  if (!stopCount || stopCount <= 1) return '';
+  return `${stopCount} stops`;
 }
 
 export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, current = null, endStopPicker, hurry = null, interactiveMap = false, isFavorite, locationSelected, map: tripMap, mapPanel, model, onAction, onBack, onCenterOnLocation, onFocusStop, onRefresh, onSelectDeparture, onToggleFavorite, rootTestID, showFavorite = true, showServiceAlerts = true, testPrefix, tone = 'planned' }: SharedTripDetailViewProps) {
@@ -600,6 +616,11 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
 
   // An entrance shows on the map with its part of the route, so a sheet pulled over the map comes back down.
   const [revealMap, setRevealMap] = useState(0);
+  // A card pressed shows its part of the trip on the map: the ride's path, or the walk.
+  const showArea = (name: string, area: TripDetailWalk['area']) => (onFocusStop && area && area.length > 0 ? () => {
+    setRevealMap((count) => count + 1);
+    onFocusStop({ name, time: '', point: area[0]!, area: area.length > 1 ? area : undefined });
+  } : undefined);
   const showEntrance = onFocusStop ? (stop: TripDetailStop) => {
     setRevealMap((count) => count + 1);
     onFocusStop(stop);
@@ -741,7 +762,7 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
           return (
             <View key={`${leg.shortName}-${index}`} style={styles.stepGroup}>
               {leg.walkBefore ? (
-                <WalkCard current={current?.part === 'walk' && current.legIndex === index} testID={`${testPrefix}-walk-${index}`} waitMinutes={index > 0 ? leg.waitBeforeMinutes : undefined} walk={leg.walkBefore} />
+                <WalkCard current={current?.part === 'walk' && current.legIndex === index} onShow={showArea(leg.walkBefore.toName, leg.walkBefore.area)} testID={`${testPrefix}-walk-${index}`} waitMinutes={index > 0 ? leg.waitBeforeMinutes : undefined} walk={leg.walkBefore} />
               ) : index > 0 && transferWait ? (
                 // A transfer at the same stop: no walk, just the wait.
                 <View accessibilityLabel={`Transfer and wait ${transferWait.accessibility}`} accessible={true} style={styles.transferRow} testID={`${testPrefix}-transfer-${index}`}>
@@ -752,7 +773,16 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
               {leg.enter ? <EntranceCard entrance={leg.enter} onFocusStop={showEntrance} testID={`${testPrefix}-enter-${index}`} use="enter" /> : null}
               <View style={[styles.stepCard, { borderColor: shade(tint(leg.color), colors.surface, 0.3), backgroundColor: shade(tint(leg.color), colors.surface, isDark ? 0.14 : 0.07) }, riding && styles.currentCard]} testID={`${testPrefix}-${tone === 'recent' ? 'leg' : 'step'}-${index}`}>
                 {/* Grouped for screen readers; the departures and stop list below stay separately operable. */}
-                <View accessibilityLabel={`${riding ? 'You are here. ' : ''}${leg.routeName}, ${leg.direction}, ${duration.accessibility}, ${leg.startTime} to ${leg.endTime}`} accessible={true} style={styles.stepHeader}>
+                <PressableScale
+                  accessibilityHint={onFocusStop && leg.area ? 'Shows this ride on the map' : undefined}
+                  accessibilityLabel={`${riding ? 'You are here. ' : ''}${leg.routeName}, ${leg.sign ? `${leg.sign}, ` : ''}${leg.direction}, ${duration.accessibility}, ${leg.startTime} to ${leg.endTime}`}
+                  accessibilityRole={onFocusStop && leg.area ? 'button' : undefined}
+                  disabled={!onFocusStop || !leg.area}
+                  onPress={showArea(leg.startName, leg.area)}
+                  pressedScale={0.99}
+                  style={styles.stepHeader}
+                  testID={`${testPrefix}-show-leg-${index}`}
+                >
                   <RouteBadge agency={leg.agency} alert={!!leg.alerts?.length} color={tint(leg.color)} mode={leg.mode} shortName={leg.shortName} size="large" textColor={leg.textColor} />
                   <View style={styles.routeCopy}>
                     <Text style={styles.stepAction}>{leg.routeName}</Text>
@@ -769,13 +799,19 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                           </View>
                         );
                       })()}
+                      {leg.sign ? (
+                        // The platform's own name for this way, beside where it goes.
+                        <View style={[styles.directionPill, { backgroundColor: tint(leg.color) }]} testID={`${testPrefix}-sign-${index}`}>
+                          <Text adjustsFontSizeToFit={true} minimumFontScale={0.7} numberOfLines={1} style={[styles.directionPillText, { color: leg.textColor ?? '#FFFFFF', fontSize: directionFontSize(leg.sign) }]}>{leg.sign}</Text>
+                        </View>
+                      ) : null}
                     </View>
                   </View>
                   <View style={styles.segmentDurationLive}>
                     <FadeSwap swapKey={duration.visible}><Text style={styles.segmentDuration}>{duration.visible}</Text></FadeSwap>
                     {leg.live ? <LiveSignal color={colors.green} style={styles.segmentDurationSignal} /> : null}
                   </View>
-                </View>
+                </PressableScale>
                 {/* Only a ride that won't come as planned (cancelled, skipping the stop). */}
                 {leg.notes && leg.notes.some((note) => note.tone === 'danger') ? (
                   <View style={styles.legNotes} testID={`${testPrefix}-notes-${index}`}>
@@ -980,7 +1016,7 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
             </View>
           );
         })}
-        {model.walkAfter ? <WalkCard current={current?.part === 'walk' && current.legIndex === model.legs.length} testID={`${testPrefix}-walk-end`} walk={model.walkAfter} /> : null}
+        {model.walkAfter ? <WalkCard current={current?.part === 'walk' && current.legIndex === model.legs.length} onShow={showArea(model.walkAfter.toName, model.walkAfter.area)} testID={`${testPrefix}-walk-end`} walk={model.walkAfter} /> : null}
         <PressableScale
           accessibilityHint={hasDestinationLines ? 'Shows every line at this stop' : undefined}
           accessibilityLabel={`Arrive at ${model.destination}${destinationAddress ? `, ${destinationAddress}` : ''}, ${model.arriveTime}`}

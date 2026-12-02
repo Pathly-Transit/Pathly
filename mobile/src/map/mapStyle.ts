@@ -39,12 +39,15 @@ const TILES_MAX_ZOOM = 14;
 /**
  * Empty layers at the top of the style that Pathly's own lines and dots are slotted beneath
  * (map/MapCanvas: a layer with zIndex z goes just under slot z + 1), so they always draw above the
- * base map and in a fixed order among themselves, whenever each is added. Slot 0 sits lower, under
- * the map's names and station icons: zIndex -1 draws there (the lines a rider switches on), so
- * street and stop names stay readable over it.
+ * base map and in a fixed order among themselves, whenever each is added. Slots 0 and below sit
+ * lower, under the map's names and station icons: zIndex -1 to -5 draw there (the lines a rider
+ * switches on, and a trip's lines where its stop names must stay readable over them).
  */
 export const OVERLAY_SLOTS = 8;
-export const overlaySlotId = (slot: number) => `pathly-slot-${Math.max(0, Math.min(OVERLAY_SLOTS, slot))}`;
+/** How many slots sit under the map's names, the highest of them slot 0. */
+const UNDER_NAME_SLOTS = 5;
+const LOWEST_SLOT = 1 - UNDER_NAME_SLOTS;
+export const overlaySlotId = (slot: number) => `pathly-slot-${Math.max(LOWEST_SLOT, Math.min(OVERLAY_SLOTS, slot))}`;
 
 const SOURCE = 'pathly';
 const REGULAR = ['Nunito-Regular'];
@@ -794,11 +797,12 @@ const styleCache = new Map<string, StyleSpecification>();
  * The base map style for the light or dark version of a map theme, with the transit icons the
  * rider chose (built once each). Hidden icons can't be tapped either.
  */
-/** The base map with slot 0 just under its first names or icons, and the other slots on top. */
-function underLabels(base: LayerSpecification[], [lowest, ...rest]: LayerSpecification[]): LayerSpecification[] {
+/** The base map with slots up to 0 just under its first names or icons, and the other slots on top. */
+function underLabels(base: LayerSpecification[], slots: LayerSpecification[]): LayerSpecification[] {
   const firstLabel = base.findIndex((layer) => layer.type === 'symbol');
   const at = firstLabel < 0 ? base.length : firstLabel;
-  return [...base.slice(0, at), ...(lowest ? [lowest] : []), ...base.slice(at), ...rest];
+  const under = slots.slice(0, UNDER_NAME_SLOTS);
+  return [...base.slice(0, at), ...under, ...base.slice(at), ...slots.slice(UNDER_NAME_SLOTS)];
 }
 
 export function pathlyMapStyle(isDark: boolean, theme: MapTheme = 'default', transitIcons: TransitIcons = 'all'): StyleSpecification {
@@ -809,8 +813,8 @@ export function pathlyMapStyle(isDark: boolean, theme: MapTheme = 'default', tra
   const cached = styleCache.get(cacheKey);
   if (cached) return cached;
   const palette = mapPalette(isDark, theme);
-  const slots: LayerSpecification[] = Array.from({ length: OVERLAY_SLOTS + 1 }, (_, slot) => ({
-    id: overlaySlotId(slot),
+  const slots: LayerSpecification[] = Array.from({ length: OVERLAY_SLOTS + 1 - LOWEST_SLOT }, (_, index) => ({
+    id: overlaySlotId(index + LOWEST_SLOT),
     type: 'background',
     layout: { visibility: 'none' },
     paint: { 'background-color': palette.land },

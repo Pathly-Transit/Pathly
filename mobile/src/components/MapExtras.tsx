@@ -1,14 +1,11 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import type { StyleProp, ViewStyle } from 'react-native';
 
-import type { MapLine, MapLineKind } from '../data/lineLayers';
-import { dotsClearOf, lineStopDots, STOPS_FROM_ZOOM } from '../data/lineStops';
+import type { MapLine } from '../data/lineLayers';
 import { themedRouteColor } from '../data/routeColors';
 import type { SavedLocation } from '../data/userData';
-import { useFade } from '../hooks/useFade';
-import { MapCircles, MapPolyline } from '../map/MapCanvas';
-import { mapLandColor } from '../map/mapStyle';
-import type { MapCircle, MapPoint, MapStop } from '../map/mapTypes';
+import { MapPolyline } from '../map/MapCanvas';
+import type { MapStop } from '../map/mapTypes';
 import { useTheme } from '../theme/AppSettings';
 import { MapControlButton } from './MapControlButton';
 import { StopPill } from './StopPill';
@@ -54,42 +51,20 @@ export function useTappedStop() {
 
 type MapLineLayersProps = {
   lines: readonly MapLine[];
-  center: MapPoint;
-  zoom: number;
-  /** A map with a line of its own draws these fainter, under it. */
+  /** A map with a trip or line of its own draws these faint, so its own stands out. */
   faint?: boolean;
-  /** Lines the map already draws (lineLayerRouteKey). */
+  /** Lines the map already draws (lineLayerRouteKey): its own style wins over theirs. */
   except?: readonly string[];
-  onStopPress?: (stop: MapStop) => void;
-  /** The map's own stop dots: no other line's dot shows around one. */
-  clearOf?: readonly Pick<MapCircle, 'coordinate'>[];
 };
 
-/** The lines a rider switched on, and up close their stops. Rendered before a map's own lines, which draw over them. */
-export function MapLineLayers({ center, clearOf, except, faint = false, lines, onStopPress, zoom }: MapLineLayersProps) {
-  const { colors, isDark, mapTheme } = useTheme();
-  const land = mapLandColor(isDark, mapTheme);
+/** How strongly the switched-on lines draw: on their own, and beside a map's own trip or line. */
+const LINE_OPACITY = 0.9;
+const FAINT_LINE_OPACITY = 0.25;
+
+/** The lines a rider switched on (the map's own station icons and names mark their stops). */
+export function MapLineLayers({ except, faint = false, lines }: MapLineLayersProps) {
+  const { isDark } = useTheme();
   const shown = useMemo(() => (except?.length ? lines.filter((line) => !except.includes(line.key)) : lines), [except, lines]);
-  const dots = useMemo(() => dotsClearOf(lineStopDots(shown, center, zoom), clearOf?.map((dot) => dot.coordinate) ?? [], zoom), [center, clearOf, shown, zoom]);
-  const circles = useMemo(() => {
-    const byKind: Record<MapLineKind, MapCircle[]> = { bus: [], ferry: [], rail: [], subway: [] };
-    for (const dot of dots) byKind[dot.kind].push({
-    key: dot.key,
-    coordinate: dot.point,
-    radius: dot.kind === 'bus' ? 4 : dot.color ? 5 : 6,
-    color: land,
-    // Where lines of different colors stop, the dot belongs to none of them.
-    strokeColor: dot.color ? themedRouteColor(dot.color, isDark) : colors.ink,
-    strokeWidth: 2,
-    sortKey: dot.kind === 'bus' ? 0 : dot.color ? 1 : 2,
-    testID: `map-line-stop-${dot.name}`,
-    });
-    return byKind;
-  }, [colors.ink, dots, isDark, land]);
-  const pressDot = (key: string) => {
-    const dot = dots.find((entry) => entry.key === key);
-    if (dot) onStopPress?.({ name: dot.name, kind: dot.kind, coordinate: dot.point });
-  };
   return (
     <>
       {shown.map((line) => (
@@ -98,32 +73,15 @@ export function MapLineLayers({ center, clearOf, except, faint = false, lines, o
           coordinates={line.path}
           id={`home-line-${line.key}`}
           key={line.key}
-          opacity={faint ? 0.45 : 0.9}
+          opacity={faint ? FAINT_LINE_OPACITY : LINE_OPACITY}
           testID={`map-line-${line.key}`}
           width={3}
           // Under the map's own street and stop names, which stay readable over it.
-          zIndex={-1}
+          zIndex={-5}
         />
-      ))}
-      {STOP_KINDS.map((kind) => (
-        // A kind at a time: each fades in at the zoom it starts showing at. With the lines, under the map's names.
-        <LineStops circles={circles[kind]} key={kind} kind={kind} onPress={onStopPress ? pressDot : undefined} zIndex={-1} />
       ))}
     </>
   );
-}
-
-const STOP_KINDS: readonly MapLineKind[] = ['bus', 'ferry', 'rail', 'subway'];
-
-/** One kind of line's stops, fading in and out as the map zooms past where they show. */
-function LineStops({ circles, kind, onPress, zIndex }: { circles: readonly MapCircle[]; kind: MapLineKind; onPress?: (key: string) => void; zIndex: number }) {
-  const shown = circles.length > 0;
-  const opacity = useFade(shown);
-  // What it last showed stays while it fades away.
-  const [last, setLast] = useState(circles);
-  if (shown && last !== circles) setLast(circles);
-  if (!shown && (opacity === 0 || last.length === 0)) return null;
-  return <MapCircles circles={shown ? circles : last} fromZoom={STOPS_FROM_ZOOM[kind]} id={`map-line-stops-${kind}`} onPress={shown ? onPress : undefined} opacity={opacity} testID="map-line-stops" zIndex={zIndex} />;
 }
 
 type MapExtraLayersProps = Omit<MapLineLayersProps, 'lines'> & { stop: MapStop | null };

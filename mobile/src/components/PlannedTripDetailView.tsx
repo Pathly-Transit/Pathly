@@ -1,3 +1,4 @@
+import { directionSign } from '../data/directionSigns';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -142,7 +143,7 @@ type PlannedTripDetailViewProps = {
 };
 
 function walkRow(step: WalkStep, units: Units): TripDetailWalk {
-  return { minutes: tripMinutes(step.durationSeconds), distance: formatWalkDistance(step.distanceMeters, units), toName: step.toName };
+  return { minutes: tripMinutes(step.durationSeconds), distance: formatWalkDistance(step.distanceMeters, units), toName: step.toName, ...(step.path.length > 0 ? { area: step.path } : {}) };
 }
 
 /** The planner's walking pace and street detour (backend transitNetwork.ts), for the walk inside a station. */
@@ -207,6 +208,15 @@ function departureFields(options: readonly LegDepartureOption[], step: TransitSt
   };
 }
 
+/** What a subway platform's signs call the leg's way ("Uptown & The Bronx"); null elsewhere. */
+function legSign(step: TransitStep): string | null {
+  const live = step.liveRoute;
+  if (!live) return null;
+  // A platform without its N or S (a station's id) takes it from the way the trip runs (0 is north).
+  const platform = /[NS]$/.test(live.boardStopId) || live.directionId === undefined ? live.boardStopId : `${live.boardStopId}${live.directionId === 0 ? 'N' : 'S'}`;
+  return directionSign(live, platform);
+}
+
 /** The leg's stops in between, with the lines that make the ones not all of its lines do. */
 function stopRows(step: TransitStep): TripDetailStop[] {
   const others = step.alternatives ?? [];
@@ -256,6 +266,8 @@ export function toTripDetailModel(itinerary: Itinerary, origin: string, destinat
       mode: badgeMode(step),
       direction: legHeadsign(step) ? `Toward ${legHeadsign(step)}` : lineInWords(step.line.name),
       ...(legHeadsign(step) ? { headsign: legHeadsign(step) } : {}),
+      ...(legSign(step) ? { sign: legSign(step)! } : {}),
+      ...(step.path.length > 0 ? { area: step.path } : {}),
       stopCount: step.stopCount,
       ...(step.stops && step.stops.length > 0 ? { stops: stopRows(step) } : {}),
       durationMinutes: tripMinutes(step.durationSeconds),

@@ -94,7 +94,7 @@ function openingCamera(points: readonly { lat: number; lng: number }[]): { cente
  */
 const NO_LINES: NonNullable<TripMapProps['alternateLines']> = [];
 
-export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, destination, focusStop, followLocation, frameRequest = 0, followUser, holdCamera, interactive = false, itinerary, navigationProgress, onAlternatePress, onFollowModeChange, onUserCameraChange, onUserPan, onVehiclePress, origin, padding = FIT_PADDING, testID = 'trip-map', userLocation, userLocationStale = false, vehicles = [], approachLines = [] }: TripMapProps) {
+export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, destination, focusStop, followLocation, frameRequest = 0, followUser, holdCamera, interactive = false, itinerary, navigationProgress, onAlternatePress, onFollowModeChange, onUserCameraChange, onUserPan, onVehiclePress, origin, underNames = false, padding = FIT_PADDING, testID = 'trip-map', userLocation, userLocationStale = false, vehicles = [], approachLines = [] }: TripMapProps) {
   const mapRef = useRef<MapCanvasRef>(null);
   // A held camera is where the rider had left this map; it opens there instead of on the trip.
   const holding = holdCamera != null;
@@ -108,6 +108,8 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
   const land = mapLandColor(isDark, mapTheme);
   const { destinationPin } = useAppSettings();
   const trip = useMemo(() => tripMapPoints(itinerary, origin, destination), [destination, itinerary, origin]);
+  // The trip's own lines: a switched-on copy of one would draw over the trip's own (and its faded part).
+  const tripLineKeys = useMemo(() => (itinerary?.steps ?? []).flatMap((step) => (step.kind === 'transit' && step.liveRoute ? [`${step.liveRoute.agencyId}:${step.liveRoute.routeId}`] : [])), [itinerary]);
   const [initialCamera] = useState(() => (holdCamera
     ? { center: { latitude: holdCamera.latitude, longitude: holdCamera.longitude }, zoom: holdCamera.zoom ?? (holdCamera.longitudeDelta ? zoomForRegion(holdCamera.longitudeDelta, 390) : FALLBACK_CAMERA.zoom), ...(holdCamera.bearing ? { bearing: holdCamera.bearing } : {}) }
     : openingCamera(trip.bounds)));
@@ -314,7 +316,6 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
     for (const vehicle of vehicles) if (vehicle.riders?.avatars?.length) apart.delete(vehicle.tripId);
     return apart;
   }, [center.latitude, vehicles, zoom]);
-  const stopDots = useMemo(() => [...circles, ...alternateCircles], [alternateCircles, circles]);
   const entrances = stops.flatMap((stop, index) => (stop.kind === 'entrance' && (entrancesShown || index === selected) ? [{ stop, index }] : []));
 
   return (
@@ -344,7 +345,7 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
         testID={testID}
       >
         {/* The lines the rider switched on, under the trip. */}
-        <MapExtraLayers center={center} clearOf={stopDots} faint={true} onStopPress={interactive ? onStopPress : undefined} stop={interactive ? tappedStop : null} zoom={zoom} />
+        <MapExtraLayers except={tripLineKeys} faint={true} stop={interactive ? tappedStop : null} />
         {/* A ride's line before the rider boards is faint, like Route View's line behind the rider's stop. */}
         {approachLines.map((line) => (
           <MapPolyline
@@ -354,7 +355,7 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
             key={`approach-${line.key}`}
             testID={`trip-map-approach-${line.key}`}
             width={TRANSIT_WIDTH}
-            zIndex={0}
+            zIndex={underNames ? -4 : 0}
           />
         ))}
         {alternateLines.map((line) => (
@@ -365,7 +366,7 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
             key={`alternate-${line.key}`}
             testID={`trip-map-alternate-${line.key}`}
             width={TRANSIT_WIDTH}
-            zIndex={0}
+            zIndex={underNames ? -4 : 0}
           />
         ))}
         {legs.map((leg, index) => {
@@ -383,7 +384,8 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
               opacity={completed ? COMPLETED_OPACITY : 1}
               testID={progressState ? `${testID}-progress-${progressState}-${index}` : leg.walk ? `trip-map-walk-${index}` : `trip-map-transit-${index}`}
               width={completed ? COMPLETED_WIDTH : current ? CURRENT_WIDTH : leg.walk ? ('indoor' in leg && leg.indoor ? INDOOR_WALK_WIDTH : WALK_WIDTH) : TRANSIT_WIDTH}
-              zIndex={current ? 3 : leg.walk ? 1 : 2}
+              // Under the map's names where they must stay readable (Route Results).
+              zIndex={(current ? 3 : leg.walk ? 1 : 2) - (underNames ? 4 : 0)}
             />
           );
         })}

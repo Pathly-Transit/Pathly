@@ -100,7 +100,7 @@ export type MapPolylineProps = {
   opacity?: number;
   /** Round dots along the line (walking) instead of a solid line. */
   dotted?: boolean;
-  /** Higher draws over lower (0 to 7); -1 draws under the map's names and station icons. */
+  /** Higher draws over lower (0 to 7); -5 to -1 draw under the map's names and station icons. */
   zIndex?: number;
   testID?: string;
 };

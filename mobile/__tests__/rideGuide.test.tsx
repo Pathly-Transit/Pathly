@@ -160,8 +160,38 @@ describe('RideGuideView', () => {
     expect(screen.queryByTestId('ride-guide-go')).toBeNull();
     expect(screen.getByTestId('ride-guide-end')).toBeTruthy();
     fireEvent.press(screen.getByTestId('ride-guide-stop-picker'));
+    const fit = (jest.requireMock('../src/map/MapCanvas') as { mockFitPoints: jest.Mock }).mockFitPoints;
+    fit.mockClear();
     fireEvent.press(screen.getByTestId('ride-guide-stop-2'));
     expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ arrivalTime: new Date(NOW + 15 * 60_000).toISOString() }), 'Oak Rd');
+    // The map eases out (or in) to the whole trip to the new stop.
+    expect(fit).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ durationMs: 1_100 }));
+  });
+
+  it('frames the whole trip to a newly picked stop while following the rider', () => {
+    const live: RideGuideLiveTrip = {
+      itinerary: retimeItinerary(rideGuideItinerary(request(), 3)!, new Map(), NOW),
+      guidance: { phase: 'riding', currentAction: 'Ride the Q1', nextAction: 'Get off at Harbor', remainingStops: 3 } as RideGuideLiveTrip['guidance'],
+    };
+    const at = live.itinerary.steps.find((step) => step.kind === 'transit')!.from.location;
+    const follow = {
+      progress: { segments: [{ path: [at, { lat: at.lat + 0.01, lng: at.lng }], walk: false, color: '#0062CF', state: 'current', stepIndex: 0 }], stops: [], followTarget: { lat: at.lat + 0.005, lng: at.lng } },
+      followLocation: at, userLocation: at, userLocationStale: false, hurry: null, rideFix: null,
+    } as never;
+    render(
+      <AppSettingsProvider>
+        <UserPreferencesProvider>
+          <RideGuideView follow={follow} live={live} onBack={jest.fn()} onEnd={jest.fn()} onStart={jest.fn()} request={request()} riderLocation={null} timing={null} />
+        </UserPreferencesProvider>
+      </AppSettingsProvider>,
+    );
+    const kit = jest.requireMock('../src/map/MapCanvas') as { mockEaseTo: jest.Mock; mockFitPoints: jest.Mock };
+    fireEvent.press(screen.getByTestId('ride-guide-stop-picker'));
+    kit.mockFitPoints.mockClear();
+    kit.mockEaseTo.mockClear();
+    fireEvent.press(screen.getByTestId('ride-guide-stop-2'));
+    expect(kit.mockFitPoints).toHaveBeenLastCalledWith(expect.any(Array), expect.objectContaining({ durationMs: 1_100 }));
+    expect(kit.mockEaseTo).not.toHaveBeenCalled();
   });
 
   it('reads like Trip Details for the one ride, and starts it to the stop picked', () => {

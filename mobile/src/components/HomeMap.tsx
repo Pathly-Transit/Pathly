@@ -7,7 +7,7 @@ import { metersPerPixelAtZoom, savedPinUnderDot, stackSavedPins } from '../data/
 import { locationPoint, type SavedLocation } from '../data/userData';
 import type { Coordinates } from '../hooks/useCurrentLocation';
 import { MapCanvas } from '../map/MapCanvas';
-import type { MapCameraChange, MapCanvasRef, MapPoint, MapStop } from '../map/mapTypes';
+import type { MapCameraChange, MapCanvasRef, MapStop } from '../map/mapTypes';
 import { CURRENT_LOCATION_SIZE } from './CurrentLocationMarker';
 import { MapLineLayers, useMapExtras } from './MapExtras';
 import { RiderLocationMarker } from './RiderLocationMarker';
@@ -104,7 +104,6 @@ export function HomeMap({
   const [restored] = useState(initialCamera != null);
   // Followed so saved-place pins can stack once zooming out would make them collide.
   const [zoom, setZoom] = useState(openedOn.zoom);
-  const [center, setCenter] = useState<MapPoint>(openedOn.center);
 
   // Re-centers only on a new request (the first GPS fix and the location button), so a rider who
   // has panned away isn't pulled back by routine GPS updates, and a rebuilt map keeps its camera.
@@ -118,7 +117,6 @@ export function HomeMap({
 
   const onCameraIdle = useCallback(({ bearing, center, zoom: restingZoom, userInteraction }: MapCameraChange) => {
     setZoom(restingZoom);
-    setCenter(center);
     onCameraChange?.({ latitude: center.latitude, longitude: center.longitude, zoom: restingZoom, ...(bearing ? { bearing } : {}) });
     // The center is the visible (padded) area's: where Nearby searches around.
     if (userInteraction) onUserMoveEnd?.(center);
@@ -157,7 +155,7 @@ export function HomeMap({
       settling={locating && !restored}
       testID={testID}
     >
-      <MapLineLayers center={center} lines={lines} onStopPress={onStopPress} zoom={zoom} />
+      <MapLineLayers lines={lines} />
       <SavedPlaceMarkers locations={savedLocations} onPress={onSavedLocationPress} zIndex={1} zoom={zoom} />
       {selectedStop ? <StopPill key={`${selectedStop.name}@${selectedStop.coordinate.latitude},${selectedStop.coordinate.longitude}`} onPress={() => onOpenStop?.(selectedStop)} stop={selectedStop} /> : null}
       {showRider ? <RiderLocationMarker coordinate={location} onPress={onRiderPress} testID={simulatedLocation ? 'mock-location-marker' : `${testID}-user-location`} zIndex={5} /> : null}

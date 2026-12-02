@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ScrollView, StyleSheet, Text, View, type GestureResponderEvent, type ScrollViewInstance } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -15,6 +15,7 @@ import { useRideTracking, type RideTracking } from '../data/rideTracking';
 import { useServiceOutlook } from '../data/serviceOutlook';
 import { focusStopIndex, withAlpha } from '../data/routeDirection';
 import { departureRun } from '../data/lineRuns';
+import { nearestEntrance } from '../data/stationEntrances';
 import { useWalkingPath, walkingMinutes } from '../data/walkingPath';
 import { useAccessibleStops } from '../data/accessibleStops';
 import { useUserPreferences } from '../data/userPreferences';
@@ -85,6 +86,10 @@ type RouteDetailViewProps = {
    * already knows they're taking it. Shown once the stops and a departure are known.
    */
   onGo?: (request: RideGuideRequest) => void;
+  /** The rider's trip under way, as Home shows it: a way back to it at the top of the page. */
+  tripBanner?: ReactNode;
+  /** The ride the rider started with GO from this route: its direction shows END instead of GO. */
+  activeRide?: { directionIndex: number; onEnd: () => void };
   route: RouteDetail;
   /**
    * The whole line, not one stop's view of it (opened from search): a general overview that
@@ -405,7 +410,7 @@ function TransfersSheet({ onClose, onOpen, sheet }: {
   );
 }
 
-export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, isFavorite, location, locationFix = null, locationKnown = false, onBack, onGo, onOpenDepartures, onOpenStop, onOpenTransfer, onRefreshLocation, onToggleFavorite, onTripLine = false, route, tripRide, wholeRoute = false }: RouteDetailViewProps) {
+export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirectionIndex, isFavorite, location, locationFix = null, locationKnown = false, onBack, onGo, onOpenDepartures, onOpenStop, onOpenTransfer, onRefreshLocation, onToggleFavorite, onTripLine = false, route, tripBanner, tripRide, wholeRoute = false }: RouteDetailViewProps) {
   const routeColor = useRouteColor()(route.color);
   const styles = useThemedStyles(createStyles);
   const { colors, isDark } = useTheme();
@@ -524,7 +529,6 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
   if (locationKnown && location && !walkFrom) setWalkFrom(location);
   // The whole line has no stop of the rider's, so no walk to one.
   const stopPoint = activeDirection.stopLat !== undefined && activeDirection.stopLon !== undefined ? { lat: activeDirection.stopLat, lon: activeDirection.stopLon } : undefined;
-  const walkPath = useWalkingPath(route.liveSource?.agencyId, activeDirection.stopId, wholeRoute ? undefined : walkFrom ?? undefined, stopPoint);
   // With Step-free routes on (Settings -> Accessibility), each station gets a small wheelchair sign beside its name, slashed in red where it isn't step-free.
   const { preferences } = useUserPreferences();
   const isAccessibleStop = useAccessibleStops(route.liveSource?.agencyId, preferences.stepFree);
@@ -557,6 +561,12 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally keyed on the stable primitive IDs, not the liveSource object (see comment above)
   }, [liveSourceAgencyId, liveSourceRouteId, geometryDirectionId]);
+  // A station is walked to through its way in nearest the rider (the map marks it), not to its middle.
+  const walkEntrance = geometryStatus.status === 'loaded' && walkFrom
+    ? nearestEntrance(geometryStatus.geometry.stops.find((stop) => stop.stopId === activeDirection.stopId)?.entrances, { lat: walkFrom.latitude, lng: walkFrom.longitude }, 'enter')
+    : undefined;
+  const walkTarget = walkEntrance ? { lat: walkEntrance.lat, lon: walkEntrance.lon } : stopPoint;
+  const walkPath = useWalkingPath(route.liveSource?.agencyId, activeDirection.stopId, wholeRoute ? undefined : walkFrom ?? undefined, walkTarget);
 
   // Other lines at each stop, from every agency's data; arrives after the stop list. Null until then.
   const transfersKey = `${liveSourceAgencyId}:${liveSourceRouteId}:${geometryDirectionId}`;
@@ -653,7 +663,21 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
     };
   };
   const canGo = onGo != null && guideRequest(0) != null;
-  const goAction = canGo ? (
+  // This direction's ride is under way: END, so the page remembers it.
+  const ending = activeRide != null && activeRide.directionIndex === activeDirectionIndex;
+  const goAction = ending ? (
+    <PressableScale
+      accessibilityHint="Ends the ride you started here"
+      accessibilityLabel={`End ride on ${lineInWords(badgeLabel(route))}`}
+      accessibilityRole="button"
+      onPress={activeRide.onEnd}
+      style={[styles.goButton, styles.endButton]}
+      testID="route-end"
+    >
+      <Icon color={colors.onPrimary} name="stop" size={20} />
+      <Text style={styles.goButtonText}>END</Text>
+    </PressableScale>
+  ) : canGo ? (
     <PressableScale
       accessibilityHint={`Shows this ${vehicleIcon === 'subway' || vehicleIcon === 'rail' ? 'train' : vehicleIcon}'s stops toward ${activeDestination}, to pick where you get off`}
       accessibilityLabel={`Go: ride ${lineInWords(badgeLabel(route))} toward ${activeDestination}`}
@@ -796,6 +820,7 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
   const controls = (
     <View pointerEvents="box-none" style={styles.topBar}>
       <MapControlButton accessibilityLabel="Back" icon="back" onPress={onBack} testID="route-back" />
+      {tripBanner ? <View pointerEvents="box-none" style={styles.tripBanner}>{tripBanner}</View> : null}
       {/* Save, alerts and layers; Locate sits low on the map, like Home and Route Results. */}
       <View style={styles.topActions}>
         <MapControlButton accessibilityLabel={isFavorite ? 'Remove route from saved' : 'Save route'} icon="favorite" onPress={onToggleFavorite} selected={isFavorite} testID="route-favorite" tint={favoriteTint} variant="save" />
@@ -1131,6 +1156,12 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   topActions: {
     gap: 10,
   },
+  // Between Back and the buttons on the right, like Home's under its search bar.
+  tripBanner: {
+    minWidth: 0,
+    flex: 1,
+    marginHorizontal: 10,
+  },
   content: {
     paddingHorizontal: 18,
     paddingTop: 16,
@@ -1304,6 +1335,10 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     shadowOpacity: 0.28,
     shadowRadius: 10,
     elevation: 9,
+  },
+  endButton: {
+    borderColor: '#992D38',
+    backgroundColor: colors.red,
   },
   goButtonText: {
     color: colors.onPrimary,

@@ -105,6 +105,22 @@ describe('active TripMap', () => {
     );
   });
 
+  it('eases to the whole trip when the rider changes their stop, even while navigating', () => {
+    const props = { destination: DESTINATION, followUser: false, interactive: true, navigationProgress: progress, origin: ORIGIN, testID: 'reframe-map', userLocation: { lat: 40.915, lng: -73.105 } };
+    const screen = render(<TripMap {...props} frameRequest={0} />);
+    kit().mockFitPoints.mockClear();
+    screen.rerender(<TripMap {...props} frameRequest={1} />);
+    expect(kit().mockFitPoints).toHaveBeenLastCalledWith(
+      expect.arrayContaining([{ latitude: ORIGIN.lat, longitude: ORIGIN.lng }, { latitude: DESTINATION.lat, longitude: DESTINATION.lng }]),
+      expect.objectContaining({ durationMs: expect.any(Number) }),
+    );
+    // The trip to the new stop coming in frames it again.
+    kit().mockFitPoints.mockClear();
+    const nearer = { lat: 40.92, lng: -73.1 };
+    screen.rerender(<TripMap {...props} destination={nearer} frameRequest={1} />);
+    expect(kit().mockFitPoints).toHaveBeenLastCalledWith(expect.arrayContaining([{ latitude: nearer.lat, longitude: nearer.lng }]), expect.anything());
+  });
+
   it('reports where the map rests only after the rider moves it', () => {
     const onUserCameraChange = jest.fn();
     const screen = render(<TripMap destination={DESTINATION} interactive={true} onUserCameraChange={onUserCameraChange} origin={ORIGIN} testID="report-map" />);

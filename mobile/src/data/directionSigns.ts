@@ -1,4 +1,3 @@
-import type { LiveSource } from './transit';
 import SIGNS from './subwaySigns.json';
 
 /**
@@ -25,7 +24,7 @@ const LINE_SIGNS: Readonly<Record<string, readonly [string, string]>> = {
 };
 
 /** The platform sign for a subway direction, by the platform it leaves from ("127S"); null when there's none to show. */
-export function directionSign(source: Pick<LiveSource, 'agencyId' | 'routeId'> | undefined, stopId: string | undefined): string | null {
+export function directionSign(source: { agencyId: string; routeId: string } | undefined, stopId: string | undefined): string | null {
   if (source?.agencyId !== 'subway' || !stopId) return null;
   const platform = /^(.+)([NS])$/.exec(stopId);
   if (!platform) return null;

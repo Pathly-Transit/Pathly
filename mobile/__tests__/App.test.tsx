@@ -2149,12 +2149,13 @@ describe('Pathly prototype navigation', () => {
       expect(await screen.findByTestId('route-go')).toBeTruthy();
     });
 
-    it('GO\'s guided ride goes back to the route it came from', async () => {
+    it("GO's ride, once under way, goes back Home", async () => {
       const screen = await openPortJefferson();
       fireEvent.press(screen.getByTestId('route-go'));
       await screen.findByTestId(`ride-guide-${PJ_CARD}`);
+      await screen.findByTestId('ride-guide-end');
       fireEvent.press(screen.getByTestId('ride-guide-back'));
-      expect(await screen.findByTestId('route-go')).toBeTruthy();
+      expect(await screen.findByTestId('resume-active-trip')).toBeTruthy();
       expect(screen.queryByTestId(`ride-guide-${PJ_CARD}`)).toBeNull();
     });
 
