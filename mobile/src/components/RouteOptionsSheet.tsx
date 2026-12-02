@@ -3,10 +3,8 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { RoutePreference } from '../data/transit';
 import type { TripFilters } from '../data/tripPlanning';
-import { WALK_LIMIT_OPTIONS } from '../data/userPreferences';
 import { useTheme, useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
-import { radii } from '../theme/shape';
 import { typography } from '../theme/typography';
 import { SheetModal, SheetPanel } from './SheetPanel';
 import { AnimatedSwitch } from './AnimatedSwitch';
@@ -61,42 +59,6 @@ export function ModesSheet({ enabled, modes, onClose, onToggle }: { enabled: rea
   );
 }
 
-const TRANSFER_CHOICES: readonly { value: number | undefined; label: string }[] = [
-  { value: undefined, label: 'Any' },
-  { value: 0, label: 'Direct' },
-  { value: 1, label: 'Up to 1' },
-  { value: 2, label: 'Up to 2' },
-];
-
-type Chip<Value> = { value: Value; label: string };
-
-function ChipRow<Value extends number | undefined>({ chips, label, onSelect, selected, testPrefix }: { chips: readonly Chip<Value>[]; label: string; onSelect: (value: Value) => void; selected: Value; testPrefix: string }) {
-  const styles = useThemedStyles(createStyles);
-  return (
-    <View style={styles.chipBlock}>
-      <Text style={styles.rowText}>{label}</Text>
-      <View style={styles.chips}>
-        {chips.map((chip) => {
-          const on = chip.value === selected;
-          return (
-            <PressableScale
-              accessibilityLabel={`${label}, ${chip.label}`}
-              accessibilityRole="button"
-              accessibilityState={{ selected: on }}
-              key={chip.label}
-              onPress={() => onSelect(chip.value)}
-              style={[styles.chip, on && styles.chipOn]}
-              testID={`${testPrefix}-${chip.value ?? 'any'}`}
-            >
-              <Text style={[styles.chipText, on && styles.chipTextOn]}>{chip.label}</Text>
-            </PressableScale>
-          );
-        })}
-      </View>
-    </View>
-  );
-}
-
 type FiltersSheetProps = {
   filters: TripFilters;
   onChangeFilters: (filters: TripFilters) => void;
@@ -133,14 +95,6 @@ export function FiltersSheet({ filters, onChangeFilters, onClose, onSelect, opti
           </Pressable>
         );
       })}
-      <ChipRow chips={TRANSFER_CHOICES} label="Transfers" onSelect={(maxTransfers) => onChangeFilters({ ...filters, maxTransfers })} selected={filters.maxTransfers} testPrefix="filter-transfers" />
-      <ChipRow
-        chips={WALK_LIMIT_OPTIONS.map((minutes) => ({ value: minutes ?? undefined, label: minutes === null ? 'Any' : `${minutes} min` }))}
-        label="Walking, at most"
-        onSelect={(maxWalkMinutes) => onChangeFilters({ ...filters, maxWalkMinutes })}
-        selected={filters.maxWalkMinutes}
-        testPrefix="filter-walk"
-      />
       <Pressable
         accessibilityLabel="Step-free"
         accessibilityRole="switch"
@@ -186,12 +140,6 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   rowCopy: { flex: 1, minWidth: 0 },
   rowTextStacked: { flex: 0 },
   rowDetail: { color: colors.mutedInk, ...typography.metadata },
-  filterList: { maxHeight: 520 },
-  chipBlock: { gap: 10, paddingVertical: 14, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 14, borderWidth: 1, borderColor: colors.border, borderRadius: radii.pill, backgroundColor: colors.surface },
-  chipOn: { borderColor: colors.primary, backgroundColor: colors.blueSoft },
-  chipText: { color: colors.ink, ...typography.bodyStrong, fontSize: 13 },
-  chipTextOn: { color: colors.primary },
+  filterList: { maxHeight: 520 },
   note: { marginTop: 10, color: colors.mutedInk, ...typography.metadata },
 });

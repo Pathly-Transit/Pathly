@@ -23,6 +23,8 @@ export type UserPreferences = {
     fewerTransfers: boolean;
     /** Trips walking longer than this in total are hidden when others fit; null is no limit. */
     maxWalkMinutes: number | null;
+    /** Trips changing more often than this are hidden; null is no limit. */
+    maxTransfers: number | null;
     /** Route Results also offers walking the whole way when it takes at most this long; null is off. */
     walkOnlyMaxMinutes: number | null;
     /** Which fare trip cards show. A fare category, never an age, and never sent anywhere. */
@@ -41,24 +43,28 @@ export type UserPreferences = {
    * During a trip (useTripGuidanceAlerts): a notification with the current step, spoken
    * directions, and a vibration at each step (stronger the stop before getting off).
    */
-  tripGuidance: { notification: boolean; voice: boolean; haptics: boolean };
+  tripGuidance: { notification: boolean; voice: boolean; haptics: boolean;
+    /** "Hurry up!" when walking to a stop with too little time to spare; off for riders who'd rather not be rushed. */
+    hurry: boolean };
 };
 
 export const ALL_TRANSIT_MODES: readonly TransitMode[] = ['subway', 'bus', 'rail', 'ferry'];
 export const WALK_LIMIT_OPTIONS: readonly (number | null)[] = [5, 10, 15, 20, 30, null];
 /** Choices for walking the whole way; 90 minutes is the most the backend plans. */
+/** Settings -> Travel preferences -> Maximum transfers. */
+export const TRANSFER_LIMIT_OPTIONS: readonly (number | null)[] = [0, 1, 2, 3, null];
 export const WALK_ONLY_OPTIONS: readonly (number | null)[] = [15, 20, 30, 40, 60, 90, null];
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
   notifications: { enabled: true, serviceAlerts: true, tripReminders: true, disruptions: true },
-  travel: { modes: [...ALL_TRANSIT_MODES], allowWalking: true, fewerTransfers: false, maxWalkMinutes: null, walkOnlyMaxMinutes: 40, fareType: 'full' },
+  travel: { modes: [...ALL_TRANSIT_MODES], allowWalking: true, fewerTransfers: false, maxWalkMinutes: null, maxTransfers: null, walkOnlyMaxMinutes: 40, fareType: 'full' },
   nearby: { ranked: true, agencyOrder: [...DEFAULT_AGENCY_ORDER] },
   units: 'us',
   stepFree: false,
   shareRides: false,
   supportPrompts: true,
   // Spoken directions are opt-in: the phone's built-in voice can sound robotic.
-  tripGuidance: { notification: true, voice: false, haptics: true },
+  tripGuidance: { notification: true, voice: false, haptics: true, hurry: true },
 };
 
 export function preferencesKey(uid: string) {
@@ -87,6 +93,7 @@ export function parsePreferences(text: string | null): UserPreferences {
   if (isBoolean(saved.travel?.allowWalking)) travel.allowWalking = saved.travel.allowWalking;
   if (isBoolean(saved.travel?.fewerTransfers)) travel.fewerTransfers = saved.travel.fewerTransfers;
   if (saved.travel?.maxWalkMinutes === null || WALK_LIMIT_OPTIONS.includes(saved.travel?.maxWalkMinutes)) travel.maxWalkMinutes = saved.travel?.maxWalkMinutes ?? null;
+  if (saved.travel?.maxTransfers === null || TRANSFER_LIMIT_OPTIONS.includes(saved.travel?.maxTransfers)) travel.maxTransfers = saved.travel?.maxTransfers ?? null;
   if (saved.travel?.walkOnlyMaxMinutes === null || WALK_ONLY_OPTIONS.includes(saved.travel?.walkOnlyMaxMinutes)) travel.walkOnlyMaxMinutes = saved.travel?.walkOnlyMaxMinutes ?? null;
   if (['full', 'reduced', 'student', 'college', 'fairFares'].includes(saved.travel?.fareType as string)) travel.fareType = saved.travel!.fareType!;
   const tripGuidance = { ...base.tripGuidance };

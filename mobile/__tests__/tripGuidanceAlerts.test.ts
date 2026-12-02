@@ -75,7 +75,7 @@ describe('useTripGuidanceAlerts', () => {
   const allowNotifications = () => {
     (Notifications.getPermissionsAsync as jest.Mock).mockResolvedValue({ granted: true, canAskAgain: true });
   };
-  type Props = { sessionId: string | null; guidance: NavigationGuidance | null; arrivedDestination: string | null; settings: UserPreferences['tripGuidance'] };
+  type Props = { sessionId: string | null; guidance: NavigationGuidance | null; arrivedDestination: string | null; settings: Omit<UserPreferences['tripGuidance'], 'hurry'> };
   const render = (initial: Props) => renderHook((props: Props) => useTripGuidanceAlerts({ ...props, notificationsEnabled: true }), { initialProps: initial });
   // Every kind of guidance switched on (spoken directions are off by default).
   const on = { ...DEFAULT_PREFERENCES.tripGuidance, voice: true };

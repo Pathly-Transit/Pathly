@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { themedRouteColor } from '../data/routeColors';
 import { distanceMeters } from '../data/enrouteNavigation';
 import { metersPerPixel, withAlpha } from '../data/routeDirection';
 import { overlappingVehicles } from '../data/vehicleProgress';
-import { stopIndexAt, tripMapPoints, ENTRANCE_REVEAL_ZOOM, viaRevealZooms, type TripMapProps, type TripMapStop } from '../data/tripMap';
+import { tripMapPoints, ENTRANCE_REVEAL_ZOOM, viaRevealZooms, type TripMapProps, type TripMapStop } from '../data/tripMap';
 import { zoomForRegion } from '../data/stopDeclutter';
 import { MapCanvas, MapCircles, MapMarker, MapPolyline } from '../map/MapCanvas';
+import { useSheetInset } from '../map/mapSheetInset';
 import { mapLandColor } from '../map/mapStyle';
 import { fadedOver, type MapCameraChange, type MapCanvasRef, type MapCircle, type MapPoint } from '../map/mapTypes';
 import { useAppSettings, useTheme, useThemedStyles } from '../theme/AppSettings';
@@ -41,6 +42,9 @@ const FOCUS_ZOOM = 15;
 const FOCUS_DURATION_MS = 350;
 /** Easing out or in to a trip whose end just moved. */
 const REFRAME_DURATION_MS = 1_100;
+/** Framing waits this long for the sheet to start sliding down, then until it's been still this long. */
+const SHEET_START_MS = 250;
+const SHEET_SETTLE_MS = 120;
 /** How long after a stop change the trip to the new stop is waited for, to frame it when it comes. */
 const REFRAME_WAIT_MS = 10_000;
 /** Framing a short trip stops here, at a few blocks, rather than at one street corner. */
@@ -201,21 +205,59 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
   const tripKey = tripPoints.map((point) => `${point.latitude},${point.longitude}`).join(';');
   const handledFrameRequest = useRef(frameRequest);
   const reframeUntil = useRef(0);
+  // Just the rider (when they're at the trip) and the trip they'll take, clear of the map's buttons.
   const reframe = () => {
     userMovedCamera.current = true;
     framedKey.current = frameKey;
-    if (tripPoints.length > 0) mapRef.current?.fitPoints(tripPoints, { padding, maxZoom: FRAME_MAX_ZOOM, durationMs: REFRAME_DURATION_MS });
+    const rider = riderAtTrip && userLatitude !== undefined && userLongitude !== undefined ? [{ latitude: userLatitude, longitude: userLongitude }] : [];
+    if (tripPoints.length > 0) mapRef.current?.fitPoints([...tripPoints, ...rider], { padding, maxZoom: FRAME_MAX_ZOOM, durationMs: REFRAME_DURATION_MS });
   };
+  const latestReframe = useRef(reframe);
+  useLayoutEffect(() => {
+    latestReframe.current = reframe;
+  });
+  // The stop is picked with the sheet pulled up over the map, which then slides back down: framed
+  // once it has, for the map it leaves showing (framed sooner, the trip would be squeezed into the
+  // sliver of map above the sheet, far zoomed out).
+  const sheetInset = useSheetInset();
+  const settling = useRef<(() => void) | null>(null);
+  const latestFocus = useRef<() => void>(() => undefined);
+  // Runs the camera move once the sheet stops moving (or now, with no sheet), with what's latest then.
+  const onceSettled = (move: typeof latestReframe) => {
+    settling.current?.();
+    if (!sheetInset) {
+      move.current();
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout>;
+    const done = () => {
+      stop();
+      move.current();
+    };
+    const unsubscribe = sheetInset.subscribe(() => {
+      clearTimeout(timer);
+      timer = setTimeout(done, SHEET_SETTLE_MS);
+    });
+    const stop = () => {
+      clearTimeout(timer);
+      unsubscribe();
+      settling.current = null;
+    };
+    settling.current = stop;
+    timer = setTimeout(done, SHEET_START_MS);
+  };
+  const reframeOnceSettled = () => onceSettled(latestReframe);
+  useEffect(() => () => settling.current?.(), []);
   useEffect(() => {
     if (!mapReady || frameRequest === handledFrameRequest.current) return;
     handledFrameRequest.current = frameRequest;
     reframeUntil.current = Date.now() + REFRAME_WAIT_MS;
-    reframe();
+    reframeOnceSettled();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the request; the trip is read then
   }, [frameRequest, mapReady]);
   useEffect(() => {
     if (!mapReady || Date.now() > reframeUntil.current) return;
-    reframe();
+    reframeOnceSettled();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the trip that came in
   }, [tripKey]);
   useEffect(() => {
@@ -244,20 +286,23 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
     followCamera(true);
   }, [followCamera, following, frame, frameKey, hasNavigationProgress, mapReady, riderAtTrip, userLatitude, userLongitude]);
 
-  // A stop picked from the trip's stop list: centered and labeled.
-  const [handledFocusKey, setHandledFocusKey] = useState(focusStop?.key);
-  if (focusStop && focusStop.key !== handledFocusKey) {
-    setHandledFocusKey(focusStop.key);
-    setSelected(stopIndexAt(stops, focusStop.point));
-  }
+  // A card or stop pressed in the trip's details: the map moves to what it's about, without opening
+  // a stop's popup, once the sheet has slid down to show it.
+  useLayoutEffect(() => {
+    latestFocus.current = () => {
+      if (!focusStop) return;
+      // Looked at on purpose: later updates leave the map there.
+      userMovedCamera.current = true;
+      if (focusStop.area && focusStop.area.length > 1) mapRef.current?.fitPoints(focusStop.area.map(toPoint), { padding, maxZoom: AREA_MAX_ZOOM, durationMs: FOCUS_DURATION_MS });
+      else mapRef.current?.easeTo({ center: inView(toPoint(focusStop.point)), zoom: FOCUS_ZOOM, durationMs: FOCUS_DURATION_MS });
+    };
+  });
   useEffect(() => {
     if (!focusStop || !mapReady) return;
-    // Looked at on purpose: later updates leave the map there.
     userMovedCamera.current = true;
-    if (focusStop.area && focusStop.area.length > 1) mapRef.current?.fitPoints(focusStop.area.map(toPoint), { padding, maxZoom: AREA_MAX_ZOOM, durationMs: FOCUS_DURATION_MS });
-    else mapRef.current?.easeTo({ center: inView(toPoint(focusStop.point)), zoom: FOCUS_ZOOM, durationMs: FOCUS_DURATION_MS });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the request; the padding is read then
-  }, [focusStop, inView, mapReady]);
+    onceSettled(latestFocus);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the request; the rest is read then
+  }, [focusStop?.key, mapReady]);
 
   // The location button: centered on the rider, with the re-frame button offered to come back.
   const [handledCenterRequest, setHandledCenterRequest] = useState(centerOnUserRequest);

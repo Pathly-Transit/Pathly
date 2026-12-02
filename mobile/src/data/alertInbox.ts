@@ -1,4 +1,4 @@
-import { collection, limit, onSnapshot, orderBy, query, type Timestamp, type Unsubscribe } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDocs, limit, onSnapshot, orderBy, query, type Timestamp, type Unsubscribe } from 'firebase/firestore';
 
 import { db } from '../lib/firebase';
 
@@ -14,6 +14,13 @@ export type AlertInboxEntry = {
   agencyId?: string;
   routeId?: string;
 };
+
+/** Removes every alert in the rider's inbox (new ones still arrive); resolves to how many there were. */
+export async function clearAlertInbox(uid: string): Promise<number> {
+  const snapshot = await getDocs(collection(db, 'users', uid, 'alertInbox'));
+  await Promise.all(snapshot.docs.map((entry) => deleteDoc(doc(db, 'users', uid, 'alertInbox', entry.id))));
+  return snapshot.docs.length;
+}
 
 /** Newest-first listener; `sentAt` is null briefly while a just-written server timestamp is pending. */
 export function subscribeToAlertInbox(uid: string, onChange: (entries: AlertInboxEntry[]) => void, onError: () => void): Unsubscribe {

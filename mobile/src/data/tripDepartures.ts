@@ -21,6 +21,13 @@ export type LegDepartureOption = TripDeparture & { selected: boolean; reachable:
 /** The leg's line, then the others that go the same way. */
 export const rideLines = (step: TransitStep): AlternativeRide[] => [step, ...(step.alternatives ?? [])];
 
+const lineName = (ride: AlternativeRide) => ride.line.shortName || ride.line.name;
+
+/** Lines shown together in name order (1, 2, 3; N, Q, R, W), not by which leaves first. */
+export function byLineName<Ride extends AlternativeRide>(rides: readonly Ride[]): Ride[] {
+  return [...rides].sort((a, b) => lineName(a).localeCompare(lineName(b), undefined, { numeric: true }));
+}
+
 export const rideLineKey = (step: TransitStep): string => (step.liveRoute ? `${step.liveRoute.agencyId}:${step.liveRoute.routeId}` : `${step.agency.name}:${step.line.shortName ?? step.line.name}`);
 
 /** The leg on another of its lines; the one it was on becomes one of the others. */

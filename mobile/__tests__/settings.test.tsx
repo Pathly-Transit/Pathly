@@ -254,12 +254,16 @@ describe('Settings', () => {
       fireEvent.press(screen.getByTestId('walking-limit-10'));
       expect(screen.queryByTestId('walking-limit-picker')).toBeNull();
       expect(screen.getByTestId('walking-limit')).toHaveTextContent(/10 min/);
+      expect(screen.getByTestId('transfer-limit')).toHaveTextContent(/No limit/);
+      fireEvent.press(screen.getByTestId('transfer-limit'));
+      fireEvent.press(screen.getByTestId('transfer-limit-1'));
+      expect(screen.getByTestId('transfer-limit')).toHaveTextContent(/Up to 1/);
 
       for (const mode of ['subway', 'bus', 'rail']) fireEvent.press(screen.getByTestId(`travel-mode-${mode}`));
       fireEvent.press(screen.getByTestId('travel-mode-ferry'));
       expect(screen.getByText('Keep at least one mode')).toBeTruthy();
       expect(screen.getByTestId('travel-mode-ferry').props.accessibilityState).toEqual({ checked: true });
-      await waitFor(async () => expect(JSON.parse((await AsyncStorage.getItem(preferencesKey(UID)))!).travel).toEqual({ ...DEFAULT_PREFERENCES.travel, modes: ['ferry'], maxWalkMinutes: 10 }));
+      await waitFor(async () => expect(JSON.parse((await AsyncStorage.getItem(preferencesKey(UID)))!).travel).toEqual({ ...DEFAULT_PREFERENCES.travel, modes: ['ferry'], maxWalkMinutes: 10, maxTransfers: 1 }));
     });
 
     it('hides trips over the walking limit unless none fit', () => {

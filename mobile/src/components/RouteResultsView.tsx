@@ -4,7 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { SearchPlace } from '../data/placesSearch';
 import { tripAlternateLines } from '../data/tripAlternates';
-import { rideLineKey, rideLines } from '../data/tripDepartures';
+import { byLineName, rideLineKey, rideLines } from '../data/tripDepartures';
 import { formatTripTimeChoice, type RoutePreference, type TripTimeChoice } from '../data/transit';
 import {
   badgeMode,
@@ -80,10 +80,16 @@ export type ResultsCriteria = {
 export { CURRENT_LOCATION_LABEL };
 
 /** The filters a search starts with, from the rider's settings. */
-const settingsFilters = (travel: UserPreferences['travel'], stepFree: boolean): TripFilters => ({
-  ...(travel.maxWalkMinutes === null ? {} : { maxWalkMinutes: travel.maxWalkMinutes }),
-  ...(stepFree ? { stepFree: true } : {}),
-});
+const settingsFilters = (_travel: UserPreferences['travel'], stepFree: boolean): TripFilters => (stepFree ? { stepFree: true } : {});
+
+/** The search's filters with the transfer and walking limits from Settings -> Travel preferences, which are only set there. */
+function withSettingsLimits({ maxTransfers: _transfers, maxWalkMinutes: _walk, ...filters }: TripFilters, travel: UserPreferences['travel']): TripFilters {
+  return {
+    ...filters,
+    ...(travel.maxTransfers === null ? {} : { maxTransfers: travel.maxTransfers }),
+    ...(travel.maxWalkMinutes === null ? {} : { maxWalkMinutes: travel.maxWalkMinutes }),
+  };
+}
 
 /** A new search's criteria, starting from the rider's travel preferences (Settings -> Travel preferences). */
 export function initialResultsCriteria(destination: string, destinationPlace?: SearchPlace, travel: UserPreferences['travel'] = DEFAULT_PREFERENCES.travel, stepFree = false): ResultsCriteria {
@@ -91,8 +97,8 @@ export function initialResultsCriteria(destination: string, destinationPlace?: S
     origin: CURRENT_LOCATION_LABEL,
     destination,
     destinationPlace,
-    // Travel preferences set what's looked for; Fewer transfers wins.
-    preference: travel.fewerTransfers ? 'transfers' : travel.allowWalking ? 'fastest' : 'walking',
+    // Best unless Travel preferences say otherwise; Fewer transfers wins.
+    preference: travel.fewerTransfers ? 'transfers' : travel.allowWalking ? 'best' : 'walking',
     enabledModes: travel.modes.length > 0 ? [...travel.modes] : ['subway', 'bus', 'rail', 'ferry'],
     filters: settingsFilters(travel, stepFree),
   };
@@ -130,6 +136,7 @@ type RouteResultsViewProps = {
 };
 
 const preferences: { id: RoutePreference; label: string; icon: IconName }[] = [
+  { id: 'best', label: 'Best', icon: 'ok' },
   { id: 'fastest', label: 'Fastest', icon: 'flash' },
   { id: 'cheapest', label: 'Cheapest', icon: 'fare' },
   { id: 'transfers', label: 'Simple', icon: 'transfer' },
@@ -196,8 +203,9 @@ export function RouteResultsView({
   // Fare and minutes keep the first row's right side at any width (the badges wrap instead).
   const stackLargeTextMetrics = fontScale >= 1.5;
   const { easyMode } = useAppSettings();
-  const { destination, enabledModes, filters = NO_FILTERS, origin, preference } = criteria;
+  const { destination, enabledModes, filters: searchFilters = NO_FILTERS, origin, preference } = criteria;
   const { stepFree, travel: travelPreferences } = useUserPreferences().preferences;
+  const filters = useMemo(() => withSettingsLimits(searchFilters, travelPreferences), [searchFilters, travelPreferences]);
   const setPreference = (next: RoutePreference) => onChangeCriteria({ ...criteria, preference: next });
   const setEnabledModes = (update: readonly TransitMode[] | ((current: readonly TransitMode[]) => readonly TransitMode[])) => (
     onChangeCriteria({ ...criteria, enabledModes: typeof update === 'function' ? update(enabledModes) : update })
@@ -266,9 +274,9 @@ export function RouteResultsView({
   // Trips a wheelchair can't finish go last; the order is otherwise kept.
   const listedItineraries = notStepFree.size === 0 ? visibleItineraries : [...visibleItineraries].sort((a, b) => Number(notStepFree.has(a.id)) - Number(notStepFree.has(b.id)));
   const modesFiltered = enabledModes.length < ALL_MODES.length;
-  // The walking limit from the rider's settings is theirs, not something set here.
-  const filtersSet = [filters.maxTransfers !== undefined, maxWalkMinutes !== travelPreferences.maxWalkMinutes, filters.expressBus === false, (filters.stepFree ?? false) !== stepFree].filter(Boolean).length;
-  const filtered = filtersSet > 0 || preference !== 'fastest';
+  // The transfer and walking limits are the rider's settings, not something set here.
+  const filtersSet = [filters.expressBus === false, (filters.stepFree ?? false) !== stepFree].filter(Boolean).length;
+  const filtered = filtersSet > 0 || preference !== 'best';
   const clearFilters = () => {
     ease();
     onChangeCriteria({ ...criteria, enabledModes: ALL_MODES, filters: settingsFilters(travelPreferences, stepFree) });
@@ -470,7 +478,7 @@ export function RouteResultsView({
             testID="filter-control"
           >
             <Icon color={filtered ? colors.primary : colors.ink} name="filter" size={15} />
-            <Text numberOfLines={1} style={[styles.toolbarPillText, filtered && styles.activePillText]}>{filtersSet > 0 ? `Filters (${filtersSet})` : preference === 'fastest' ? 'Filters' : preferences.find((option) => option.id === preference)!.label}</Text>
+            <Text numberOfLines={1} style={[styles.toolbarPillText, filtered && styles.activePillText]}>{filtersSet > 0 ? `Filters (${filtersSet})` : preference === 'best' ? 'Filters' : preferences.find((option) => option.id === preference)!.label}</Text>
           </PressableScale> : null}
           <PressableScale
             accessibilityLabel="Change leave time"
@@ -576,7 +584,7 @@ export function RouteResultsView({
                             ) : (
                               // Lines that go the same way are one ride, their badges side by side.
                               <View style={styles.rideLines}>
-                                {rideLines(step).map((line) => (
+                                {byLineName(rideLines(step)).map((line) => (
                                   <RouteBadge
                                     key={rideLineKey(line)}
                                     agency={line.agency.name}

@@ -1,3 +1,4 @@
+import { departureDisplay } from '../data/transit';
 import { directionSign } from '../data/directionSigns';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -7,7 +8,7 @@ import { tripAlternateLines } from '../data/tripAlternates';
 import { legNotes } from '../data/tripLive';
 import { formatWalkDistance, type Units } from '../data/units';
 import { entranceName, legEntrances, type StationEntrance } from '../data/stationEntrances';
-import { departureChoiceKey, legDepartureOptions, firstToArrive, quickDepartureOptions, retimeItinerary, rideLineKey, rideLines, stopsApart, type DepartureChoices, type DeparturesUnderWay, type LegDepartureOption } from '../data/tripDepartures';
+import { byLineName, departureChoiceKey, legDepartureOptions, firstToArrive, quickDepartureOptions, retimeItinerary, rideLineKey, rideLines, stopsApart, type DepartureChoices, type DeparturesUnderWay, type LegDepartureOption } from '../data/tripDepartures';
 
 import {
   badgeMode,
@@ -185,13 +186,15 @@ function lineOf(step: TransitStep, primary: string): TripDetailLine {
  * A leg's departures. With several lines going its way they're all in one list, each with its line
  * and when it arrives, since the next to leave (a local) isn't always the first there.
  */
-function departureFields(options: readonly LegDepartureOption[], step: TransitStep | undefined, primary: string): Pick<TripDetailLeg, 'departures' | 'quickDepartures' | 'lines'> {
+function departureFields(options: readonly LegDepartureOption[], step: TransitStep | undefined, primary: string, now?: number): Pick<TripDetailLeg, 'departures' | 'quickDepartures' | 'lines'> {
   const lines = step && step.alternatives?.length
     ? rideLines(step).map((line) => lineOf(line, primary)).sort((a, b) => a.shortName.localeCompare(b.shortName, undefined, { numeric: true }))
     : [];
   const firstThere = lines.length > 1 ? firstToArrive(options) : undefined;
   const row = (option: LegDepartureOption): TripDetailDeparture => {
     const line = lines.length > 1 ? lines.find(({ key }) => key === option.lineKey) : undefined;
+    // Several lines' times side by side read best as how soon each leaves, like Home's cards.
+    const wait = line && now !== undefined ? departureDisplay((Date.parse(option.departs) - now) / 60_000, new Date(now)) : null;
     return {
       key: departureChoiceKey(option),
       time: formatTripClock(option.departs),
@@ -200,6 +203,7 @@ function departureFields(options: readonly LegDepartureOption[], step: TransitSt
       reachable: option.reachable,
       ...(line ? { line } : {}),
       ...(option === firstThere ? { firstThere: true } : {}),
+      ...(wait ? { countdown: { text: wait.unit.startsWith('minute') ? `${wait.value} min` : `${wait.value} ${wait.unit}`, accessibility: wait.accessibility } } : {}),
     };
   };
   return {
@@ -223,7 +227,7 @@ function stopRows(step: TransitStep): TripDetailStop[] {
   const apart = new Map(stopsApart(step, others).map((stop) => [stop.index, stop]));
   return (step.stops ?? []).map((stop, index) => {
     const own = apart.get(index);
-    const makers = own ? [step, ...others.filter((other) => !stopsApart(step, [other]).some((each) => each.index === index))] : [];
+    const makers = own ? byLineName([step, ...others.filter((other) => !stopsApart(step, [other]).some((each) => each.index === index))]) : [];
     return { name: stop.name, time: formatTripClock(stop.time), point: stop.location,
       ...(own ? { lines: own.only ? `${lineBadge(step)} only` : makers.map(lineBadge).join(' and ') } : {}) };
   });
@@ -445,7 +449,7 @@ export function PlannedTripDetailView({ destination, destinationAddress, destina
       model={{ ...model, legs: model.legs.map((leg, index) => ({
         ...leg,
         // Boarded (or done), there's nothing left to choose.
-        ...(underWay && index < underWay.lockedLegs ? { lines: undefined } : departureFields(departures[index] ?? [], projectedRides[index], colors.primary)),
+        ...(underWay && index < underWay.lockedLegs ? { lines: undefined } : departureFields(departures[index] ?? [], projectedRides[index], colors.primary, now)),
       })) }}
       onAction={isActive ? onEnd : () => onStart(itinerary)}
       onBack={onBack}

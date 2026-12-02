@@ -578,7 +578,8 @@ export const allNearbyRoutes = [
   routeById.n4,
 ] as const;
 
-export type RoutePreference = 'fastest' | 'transfers' | 'walking' | 'cheapest';
+/** What Route Results looks for: Best weighs time, transfers, walking and fare together (bestScore). */
+export type RoutePreference = 'best' | 'fastest' | 'transfers' | 'walking' | 'cheapest';
 export type TripTimeChoice =
   | { mode: 'now' }
   /** `date`: the New York day ("2026-10-29") it's for; without one, the clock time's next occurrence. */

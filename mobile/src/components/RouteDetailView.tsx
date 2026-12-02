@@ -133,6 +133,18 @@ type LiveStopsResult =
   | { status: 'error' };
 
 /**
+ * The rider's station's entrances, found as the map finds the station: by its stop or platform id,
+ * else its name, on the line or any of its branches.
+ */
+function stationEntrances(geometry: RouteGeometry, stopId: string | undefined, stopName: string | undefined) {
+  for (const stops of [geometry.stops, ...(geometry.branches ?? []).map((branch) => branch.stops)]) {
+    const entrances = stops[focusStopIndex(stops, stopId, stopName)]?.entrances;
+    if (entrances?.length) return entrances;
+  }
+  return undefined;
+}
+
+/**
  * The timed "Route stops" list for whichever direction is active. Routes with a `liveSource`
  * use the real, backend-derived geometry (gtfsDiscovery.ts's getRouteGeometry — the same data
  * already fetched for the map) rather than a second, hand-authored stop list that can drift
@@ -563,7 +575,7 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
   }, [liveSourceAgencyId, liveSourceRouteId, geometryDirectionId]);
   // A station is walked to through its way in nearest the rider (the map marks it), not to its middle.
   const walkEntrance = geometryStatus.status === 'loaded' && walkFrom
-    ? nearestEntrance(geometryStatus.geometry.stops.find((stop) => stop.stopId === activeDirection.stopId)?.entrances, { lat: walkFrom.latitude, lng: walkFrom.longitude }, 'enter')
+    ? nearestEntrance(stationEntrances(geometryStatus.geometry, activeDirection.stopId, activeDirection.stopName), { lat: walkFrom.latitude, lng: walkFrom.longitude }, 'enter')
     : undefined;
   const walkTarget = walkEntrance ? { lat: walkEntrance.lat, lon: walkEntrance.lon } : stopPoint;
   const walkPath = useWalkingPath(route.liveSource?.agencyId, activeDirection.stopId, wholeRoute ? undefined : walkFrom ?? undefined, walkTarget);

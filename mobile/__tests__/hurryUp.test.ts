@@ -24,7 +24,7 @@ describe('hurryUpFor', () => {
     const hurry = hurryUpFor(plan(8), walking, WALKING_FROM, NOW);
     expect(hurry).toMatchObject({ key: 'trip:board-1', stopName: '34 St-Penn Station', minutesToDeparture: 8 });
     expect(hurry!.walkMinutes).toBeGreaterThanOrEqual(7);
-    expect(hurryUpMessage(hurry!).body).toBe(`Your ride at 34 St-Penn Station leaves in 8 min, about a ${hurry!.walkMinutes} min walk away.`);
+    expect(hurryUpMessage(hurry!)).toEqual({ title: 'Hurry up!', body: 'Leaves 34 St-Penn Station in 8 min' });
   });
 
   it('stays quiet once it has left, at the stop, or while riding', () => {

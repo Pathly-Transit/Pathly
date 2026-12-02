@@ -1059,7 +1059,8 @@ export function HomeScreen() {
 
   // How the trip page follows the trip under way, whichever page (Trip Details or Route View's ride) shows it.
   const hurrySession = useMemo(() => trip.active && activeViewPlan ? { ...trip.active, plan: activeViewPlan } : null, [trip.active, activeViewPlan]);
-  const hurryUp = useHurryUp(hurrySession, navigationFix, enrouteLocationState === 'located');
+  // Off in Settings for riders who'd rather not be rushed.
+  const hurryUp = useHurryUp(userPreferences.tripGuidance.hurry ? hurrySession : null, navigationFix, enrouteLocationState === 'located');
   const activeTrip = trip.status === 'active' ? trip.active : null;
   const followPoint = activeTrip && followEvidence?.sessionId === activeTrip.sessionId ? followEvidence.fix.point : null;
   const followProgress = useMemo(

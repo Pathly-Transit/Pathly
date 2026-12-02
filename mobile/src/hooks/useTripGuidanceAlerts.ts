@@ -58,7 +58,7 @@ type Options = {
   guidance: NavigationGuidance | null;
   /** Set when a trip just completed: the trip itself ends at once, so arrival is announced from here. */
   arrivedDestination: string | null;
-  settings: UserPreferences['tripGuidance'];
+  settings: Omit<UserPreferences['tripGuidance'], 'hurry'>;
   /** The rider's master switch for notifications (Settings -> Notifications). */
   notificationsEnabled: boolean;
 };

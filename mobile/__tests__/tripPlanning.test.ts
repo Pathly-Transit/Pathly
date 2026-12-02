@@ -342,6 +342,16 @@ describe('ordering and filtering', () => {
     expect(orderItineraries([strolling, lirr], 'walking').map((i) => i.id)).toEqual([lirr.id, 'strolling']);
   });
 
+  it('orders Best by time with each transfer costing minutes, so a fast trip with many changes drops', () => {
+    const at = (id: string, minutes: number, transfers: number): Itinerary => ({ ...lirr, id, transfers, fare: undefined, departureTime: '2026-10-14T15:00:00.000Z', arrivalTime: new Date(Date.parse('2026-10-14T15:00:00.000Z') + minutes * 60_000).toISOString() });
+    const hopping = at('hopping', 30, 5);
+    const steady = at('steady', 40, 0);
+    expect(orderItineraries([hopping, steady], 'fastest').map((i) => i.id)).toEqual(['hopping', 'steady']);
+    expect(orderItineraries([hopping, steady], 'best').map((i) => i.id)).toEqual(['steady', 'hopping']);
+    // One change for a much faster trip is still worth it.
+    expect(orderItineraries([steady, at('quick', 25, 1)], 'best').map((i) => i.id)).toEqual(['quick', 'steady']);
+  });
+
   it('keeps one trip per line sequence, the first in order', () => {
     const later = { ...lirr, id: 'later', departureTime: '2030-01-01T00:00:00Z' };
     expect(distinctRouteItineraries([lirr, busLirr, later]).map((i) => i.id)).toEqual([lirr.id, busLirr.id]);

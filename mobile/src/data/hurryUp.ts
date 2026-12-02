@@ -51,9 +51,9 @@ export function hurryUpFor(plan: NormalizedNavigationPlan, cursor: NavigationCur
 
 /** What the nudge says, in the notification and the banner alike. */
 export function hurryUpMessage(hurry: HurryUp): { title: string; body: string } {
-  const leaves = hurry.minutesToDeparture === 0 ? 'leaves in under a minute' : `leaves in ${hurry.minutesToDeparture} min`;
+  const leaves = hurry.minutesToDeparture === 0 ? 'under 1 min' : `${hurry.minutesToDeparture} min`;
   return {
-    title: 'Pick up the pace',
-    body: `Your ride at ${hurry.stopName} ${leaves}, about a ${hurry.walkMinutes} min walk away.`,
+    title: 'Hurry up!',
+    body: `Leaves ${hurry.stopName} in ${leaves}`,
   };
 }

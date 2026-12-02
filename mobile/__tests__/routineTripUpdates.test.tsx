@@ -13,7 +13,7 @@ it('keeps a routine boarding-time warning in the trip screen without notifying',
   const runtime = createActiveTripRuntime({ itinerary: nativeJourney(), origin: { kind: 'coordinate', label: 'Start', point: { lat: 40.799, lng: -73.1 }, savedAt: now },
     destination: { kind: 'coordinate', label: 'Meeting', point: { lat: 40.823, lng: -73.1 }, savedAt: now } }, 'alice', now);
   const hook = renderHook(() => useHurryUp(runtime, { point: { lat: 40.795, lng: -73.1 }, capturedAt: now, source: 'real', accuracyMeters: 5 }, true));
-  expect(hook.result.current?.title).toBe('Pick up the pace');
+  expect(hook.result.current?.title).toBe('Hurry up!');
   expect(notifyNow).not.toHaveBeenCalled();
   hook.unmount(); jest.useRealTimers();
 });

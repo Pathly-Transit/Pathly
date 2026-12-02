@@ -702,34 +702,34 @@ describe('Pathly prototype navigation', () => {
     expect(screen.queryByTestId(`itinerary-${BUS_TRIP.id}`)).toBeNull();
     fireEvent.press(resultsOption(screen, 'mode-bus'));
 
-    // Fewer transfers asks Google for them and orders by transfer count.
-    const direct = { ...BUS_TRIP, id: 'directdirect', transfers: 0, arrivalTime: '2026-10-14T16:00:00.000Z' };
-    planTripMock().mockResolvedValueOnce({ data: { itineraries: [LIRR_TRIP, direct] } });
+    // Best (the default) and Fewer transfers both ask for trips with fewer transfers; Fastest doesn't.
+    expect(planTripMock()).toHaveBeenLastCalledWith(expect.objectContaining({ preference: 'transfers' }));
+    fireEvent.press(resultsOption(screen, 'preference-fastest'));
+    await waitFor(() => expect(planTripMock()).toHaveBeenLastCalledWith(expect.objectContaining({ preference: 'fastest' })));
+    // Fewer transfers orders the same trips by transfer count (tripPlanning.test.ts).
     fireEvent.press(resultsOption(screen, 'preference-transfers'));
-    await waitFor(() => expect(planTripMock()).toHaveBeenLastCalledWith(expect.objectContaining({ preference: 'transfers' })));
-    await waitFor(() => expect(screen.getAllByTestId(/^itinerary-/).map((card) => card.props.testID)).toEqual(['itinerary-directdirect', `itinerary-${LIRR_TRIP.id}`]));
+    expect(resultsOption(screen, 'preference-transfers').props.accessibilityState).toEqual({ selected: true });
 
     // Fastest orders by arrival; lowest fare by fare, unknown fares last.
     fireEvent.press(resultsOption(screen, 'preference-fastest'));
     await waitFor(() => expect(screen.getAllByTestId(/^itinerary-/)[0]!.props.testID).toBe(`itinerary-${LIRR_TRIP.id}`));
   });
 
-  it('limits trips by transfers, walking, express buses and step-free stations, and clears the limits', async () => {
+  it('limits trips by express buses and step-free stations, and clears the limits', async () => {
     const screen = await openResults();
     expect(screen.queryByText(/^Filters [(]/)).toBeNull();
-    fireEvent.press(resultsOption(screen, 'filter-transfers-0'));
-    await waitFor(() => expect(planTripMock()).toHaveBeenLastCalledWith(expect.objectContaining({ maxTransfers: 0 })));
-    // The sheet stays open, so several can be set.
-    fireEvent.press(screen.getByTestId('filter-step-free'));
-    fireEvent.press(screen.getByTestId('filter-express-bus'));
-    fireEvent.press(screen.getByTestId('filter-walk-10'));
-    await waitFor(() => expect(planTripMock()).toHaveBeenLastCalledWith(expect.objectContaining({ maxTransfers: 0, maxWalkMinutes: 10, expressBus: false, stepFree: true })));
-    expect(screen.getByText('Filters (4)')).toBeTruthy();
-    // A trip outside the limits isn't shown even if it comes back.
-    planTripMock().mockResolvedValue({ data: { itineraries: realItineraries.map((itinerary) => ({ ...itinerary, transfers: 1 })) } });
+    // Transfers and walking are limited in Settings only.
+    fireEvent.press(resultsOption(screen, 'filter-step-free'));
+    expect(screen.queryByTestId('filter-transfers-0')).toBeNull();
+    expect(screen.queryByTestId('filter-walk-10')).toBeNull();
+    // The sheet stays open, so several can be set. Nothing matching, the filters can be cleared.
+    planTripMock().mockResolvedValue({ data: { itineraries: [] } });
     try {
-      fireEvent.press(screen.getByTestId('filter-walk-15'));
-      fireEvent.press(await screen.findByTestId('results-reset-modes'));
+      fireEvent.press(screen.getByTestId('filter-express-bus'));
+      await waitFor(() => expect(planTripMock()).toHaveBeenLastCalledWith(expect.objectContaining({ expressBus: false, stepFree: true })));
+      expect(screen.getByText('Filters (2)')).toBeTruthy();
+      planTripMock().mockImplementation(() => Promise.resolve({ data: { itineraries: realItineraries.map((itinerary) => ({ ...itinerary })) } }));
+      fireEvent.press(await screen.findByTestId('results-clear-filters'));
       await waitFor(() => expect(screen.queryByText(/^Filters [(]/)).toBeNull());
       expect(await screen.findByTestId(`itinerary-${LIRR_TRIP.id}`)).toBeTruthy();
     } finally {
@@ -1190,7 +1190,7 @@ describe('Pathly prototype navigation', () => {
     expect(screen.queryByTestId('search-trip-stops-0')).toBeNull();
   });
 
-  it('marks every stop in between on the interactive trip map, and labels a tapped or listed stop', async () => {
+  it('marks every stop in between on the interactive trip map, and labels a tapped stop and centers on a listed one', async () => {
     const hidden = { includeHiddenElements: true };
     const kit = jest.requireMock('../src/map/MapCanvas') as { mockEaseTo: jest.Mock };
     const screen = await openResults();
@@ -1217,13 +1217,13 @@ describe('Pathly prototype navigation', () => {
     fireEvent(map, 'press', { latitude: 40.8, longitude: -73.4 });
     expect(screen.queryByTestId('trip-map-stop-label', hidden)).toBeNull();
 
-    // A stop pressed in the list centers the map on it and labels it.
+    // A stop pressed in the list centers the map on it (once the sheet is down), with no popup.
     kit.mockEaseTo.mockClear();
     fireEvent.press(screen.getByTestId('search-trip-stops-toggle-0'));
     fireEvent.press(screen.getByTestId('search-trip-stop-0-1'));
     const second = legs[0]!.stops![1]!;
-    expect(kit.mockEaseTo).toHaveBeenCalledWith(expect.objectContaining({ center: { latitude: expect.closeTo(second.location.lat, 2), longitude: second.location.lng } }));
-    expect(within(screen.getByTestId('trip-map-stop-label', hidden)).getByText(`${second.name}, ${formatTripClock(second.time)}`, hidden)).toBeTruthy();
+    await waitFor(() => expect(kit.mockEaseTo).toHaveBeenCalledWith(expect.objectContaining({ center: { latitude: expect.closeTo(second.location.lat, 2), longitude: second.location.lng } })));
+    expect(screen.queryByTestId('trip-map-stop-label', hidden)).toBeNull();
     // No Fit button: the map has only Save and Locate.
     expect(screen.queryByLabelText('Show the whole trip')).toBeNull();
   });

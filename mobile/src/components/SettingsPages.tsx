@@ -20,11 +20,11 @@ import {
 import { DEFAULT_AGENCY_ORDER } from '../data/agencyOrder';
 import type { Units } from '../data/units';
 import { searchLineIndex, useLineIndex, type IndexedLine } from '../data/lineIndex';
-import { subscribeToAlertInbox, type AlertInboxEntry } from '../data/alertInbox';
+import { clearAlertInbox, subscribeToAlertInbox, type AlertInboxEntry } from '../data/alertInbox';
 import { describeRouteAlerts, removeSavedRoute, ROUTE_ALERT_OPTIONS, saveRoute, savedRouteFromLine, setRouteAlerts, setRouteAlertsPaused, subscribeToSavedRoutes, type SavedRoute } from '../data/savedRoutes';
 import type { FareType } from '../data/tripPlanning';
 import { clearSearchHistory } from '../data/userData';
-import { ALL_TRANSIT_MODES, useUserPreferences, WALK_LIMIT_OPTIONS, WALK_ONLY_OPTIONS } from '../data/userPreferences';
+import { ALL_TRANSIT_MODES, TRANSFER_LIMIT_OPTIONS, useUserPreferences, WALK_LIMIT_OPTIONS, WALK_ONLY_OPTIONS } from '../data/userPreferences';
 import { lineInWords } from '../data/subwayExpress';
 import { registerForRouteAlerts } from '../lib/notifications';
 import { AccountWriteCancelled, useAccountWrites } from '../hooks/useAccountWrites';
@@ -180,7 +180,7 @@ export function inboxLineBadge(entry: AlertInboxEntry, savedRoutes: readonly Sav
 }
 
 /** The history of alerts on the rider's saved lines, newest first, each badged with its line. */
-export function InboxSettings() {
+export function InboxSettings({ onFeedback }: Partial<PageProps> = {}) {
   const { page, profile } = useStyles();
   const { colors } = useTheme();
   const { user } = useAuth();
@@ -188,6 +188,17 @@ export function InboxSettings() {
   const [entries, setEntries] = useState<readonly AlertInboxEntry[] | null>(null);
   const [savedRoutes, setSavedRoutes] = useState<readonly SavedRoute[]>([]);
   const [failed, setFailed] = useState(false);
+  const [confirmingClear, setConfirmingClear] = useState(false);
+  const clear = async () => {
+    setConfirmingClear(false);
+    if (!uid) return;
+    try {
+      await clearAlertInbox(uid);
+      onFeedback?.('Inbox cleared');
+    } catch {
+      onFeedback?.('Your inbox could not be cleared. Try again.');
+    }
+  };
   // Colors the badges of lines the rider has since unsaved.
   const lineIndex = useLineIndex(entries != null && entries.length > 0);
   useEffect(() => {
@@ -202,6 +213,7 @@ export function InboxSettings() {
   if (!entries) return null;
   if (entries.length === 0) return <Text style={page.lineSubtitle} testID="inbox-empty">No updates yet. Service alerts on your Favorite Lines will show up here, and stay for 30 days.</Text>;
   return (
+    <>
     <Card>
       {entries.map((entry) => {
         const line = inboxLineBadge(entry, savedRoutes, colors.mutedInk, lineIndex);
@@ -216,6 +228,20 @@ export function InboxSettings() {
         );
       })}
     </Card>
+    <Card>
+      <SettingRow detail="Removes every alert here. New ones still arrive." label="Clear inbox" onPress={() => setConfirmingClear(true)} testID="inbox-clear" />
+    </Card>
+    <ConfirmDialog
+      body="Every alert in your inbox will be removed. Alerts on your Favorite Lines will keep coming."
+      confirmLabel="Clear"
+      destructive={true}
+      onCancel={() => setConfirmingClear(false)}
+      onConfirm={() => void clear()}
+      testID="inbox-clear-dialog"
+      title="Clear inbox?"
+      visible={confirmingClear}
+    />
+    </>
   );
 }
 
@@ -343,6 +369,7 @@ export function NotificationSettings({ onFeedback }: PageProps) {
         ) : null}
         <ToggleRow label="Spoken directions" onChange={(value) => { updatePreferences({ tripGuidance: { voice: value } }); onFeedback(value ? 'Spoken directions on' : 'Spoken directions off'); }} testID="toggle-trip-voice" value={preferences.tripGuidance.voice} />
         <ToggleRow label="Vibrate at each step" onChange={(value) => { updatePreferences({ tripGuidance: { haptics: value } }); onFeedback(value ? 'Trip vibrations on' : 'Trip vibrations off'); }} testID="toggle-trip-haptics" value={preferences.tripGuidance.haptics} />
+        <ToggleRow label="Hurry up reminders" onChange={(value) => { updatePreferences({ tripGuidance: { hurry: value } }); onFeedback(value ? 'Hurry up reminders on' : 'No more hurry up reminders'); }} testID="toggle-trip-hurry" value={preferences.tripGuidance.hurry} />
       </Card>
       <Text style={profile.sectionLabel}>Favorite lines</Text>
       <Card>
@@ -589,6 +616,10 @@ export function walkLimitLabel(minutes: number | null) {
   return minutes === null ? 'No limit' : `${minutes} min`;
 }
 
+export function transferLimitLabel(transfers: number | null) {
+  return transfers === null ? 'No limit' : transfers === 0 ? 'Direct only' : `Up to ${transfers}`;
+}
+
 export function walkOnlyLabel(minutes: number | null) {
   return minutes === null ? 'Off' : `Up to ${minutes} min`;
 }
@@ -633,6 +664,7 @@ export function TravelSettings({ onFeedback }: PageProps) {
   const { preferences, updatePreferences } = useUserPreferences();
   const { travel } = preferences;
   const [pickingLimit, setPickingLimit] = useState(false);
+  const [pickingTransfers, setPickingTransfers] = useState(false);
   const [pickingWalkOnly, setPickingWalkOnly] = useState(false);
   const toggleMode = (mode: TransitMode) => {
     const enabled = travel.modes.includes(mode);
@@ -680,6 +712,31 @@ export function TravelSettings({ onFeedback }: PageProps) {
                   }}
                   style={[profile.choice, selected && profile.choiceSelected]}
                   testID={`walking-limit-${minutes ?? 'none'}`}
+                >
+                  <Text style={[profile.choiceText, selected && profile.choiceTextSelected]}>{label}</Text>
+                </PressableScale>
+              );
+            })}
+          </View>
+        ) : null}
+        <SettingRow detail={transferLimitLabel(travel.maxTransfers)} label="Maximum transfers" onPress={() => setPickingTransfers((open) => !open)} testID="transfer-limit" />
+        {pickingTransfers ? (
+          <View style={[profile.choices, page.limitChoices]} testID="transfer-limit-picker">
+            {TRANSFER_LIMIT_OPTIONS.map((transfers) => {
+              const selected = travel.maxTransfers === transfers;
+              const label = transferLimitLabel(transfers);
+              return (
+                <PressableScale
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  key={label}
+                  onPress={() => {
+                    updatePreferences({ travel: { maxTransfers: transfers } });
+                    setPickingTransfers(false);
+                    onFeedback(`Maximum transfers set to ${label.toLowerCase()}`);
+                  }}
+                  style={[profile.choice, selected && profile.choiceSelected]}
+                  testID={`transfer-limit-${transfers ?? 'none'}`}
                 >
                   <Text style={[profile.choiceText, selected && profile.choiceTextSelected]}>{label}</Text>
                 </PressableScale>

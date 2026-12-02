@@ -1,5 +1,5 @@
-import { render, screen } from '@testing-library/react-native';
-import { onSnapshot } from 'firebase/firestore';
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { deleteDoc, getDocs, onSnapshot } from 'firebase/firestore';
 
 import { AuthProvider } from '../src/auth/AuthContext';
 import { inboxLineBadge, InboxSettings } from '../src/components/SettingsPages';
@@ -36,6 +36,21 @@ describe('inbox', () => {
     snapshotOf([{ id: 'a', data: { title: 'S93 service alert', body: 'Detour on Main St', agencyId: 'si', routeId: 'S93', sentAt: null } }]);
     render(<Providers><InboxSettings /></Providers>);
     expect(screen.getByTestId('inbox-a-badge')).toHaveTextContent(/S93/);
+  });
+
+  it('clears the inbox once confirmed', async () => {
+    snapshotOf([{ id: 'a', data: { title: 'S93 service alert', body: 'Detour on Main St', sentAt: null } }]);
+    jest.mocked(getDocs).mockResolvedValueOnce({ docs: [{ id: 'a' }, { id: 'b' }] } as never);
+    const onFeedback = jest.fn();
+    render(<Providers><InboxSettings onFeedback={onFeedback} /></Providers>);
+    fireEvent.press(screen.getByTestId('inbox-clear'));
+    fireEvent.press(screen.getByTestId('inbox-clear-dialog-cancel'));
+    fireEvent.press(screen.getByTestId('inbox-clear'));
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('inbox-clear-dialog-confirm'));
+    });
+    expect(jest.mocked(deleteDoc).mock.calls.map(([ref]) => (ref as unknown as { path: string }).path)).toEqual(expect.arrayContaining([expect.stringMatching(/alertInbox\/a$/), expect.stringMatching(/alertInbox\/b$/)]));
+    expect(onFeedback).toHaveBeenCalledWith('Inbox cleared');
   });
 
   it('says when there is nothing yet', () => {

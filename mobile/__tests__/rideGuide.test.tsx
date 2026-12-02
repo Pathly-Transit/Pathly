@@ -165,6 +165,7 @@ describe('RideGuideView', () => {
     fireEvent.press(screen.getByTestId('ride-guide-stop-2'));
     expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ arrivalTime: new Date(NOW + 15 * 60_000).toISOString() }), 'Oak Rd');
     // The map eases out (or in) to the whole trip to the new stop.
+    act(() => { jest.advanceTimersByTime(2_000); });
     expect(fit).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ durationMs: 1_100 }));
   });
 
@@ -190,6 +191,7 @@ describe('RideGuideView', () => {
     kit.mockFitPoints.mockClear();
     kit.mockEaseTo.mockClear();
     fireEvent.press(screen.getByTestId('ride-guide-stop-2'));
+    act(() => { jest.advanceTimersByTime(2_000); });
     expect(kit.mockFitPoints).toHaveBeenLastCalledWith(expect.any(Array), expect.objectContaining({ durationMs: 1_100 }));
     expect(kit.mockEaseTo).not.toHaveBeenCalled();
   });

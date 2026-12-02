@@ -174,7 +174,8 @@ export type ResumePlanRequest = {
 /** What the planner looks for; less walking is asked for on its own. */
 export type PlannedPreference = 'fastest' | 'transfers' | 'cheapest';
 
-const plannedPreference = (preference: RoutePreference): PlannedPreference => (preference === 'transfers' || preference === 'cheapest' ? preference : 'fastest');
+// Best asks for the simpler trips beside the fastest (the planner sends both), then weighs them itself.
+const plannedPreference = (preference: RoutePreference): PlannedPreference => (preference === 'best' ? 'transfers' : preference === 'transfers' || preference === 'cheapest' ? preference : 'fastest');
 
 export type ResumePlanResult =
   | { ok: true; itinerary: Itinerary; fetchedAt: number }
@@ -642,11 +643,28 @@ export function resetTripPlanCacheForTests(): void {
 
 const arrival = (itinerary: Itinerary) => Date.parse(itinerary.arrivalTime);
 
+/** What Best counts each transfer as, in minutes of riding: a change is a chance to miss a connection. */
+const BEST_TRANSFER_MINUTES = 7;
+/** Each minute on foot counts this much again on top of its time. */
+const BEST_WALK_WEIGHT = 0.5;
+/** Minutes a dollar of fare is worth. */
+const BEST_MINUTES_PER_DOLLAR = 2;
+
+/**
+ * How good a trip is for Best, lower being better: its time, plus a cost for each transfer, for
+ * walking, and for its fare. A trip a few minutes faster with several more changes loses.
+ */
+export function bestScore(itinerary: Itinerary, fareCents: number): number {
+  const minutes = (Date.parse(itinerary.arrivalTime) - Date.parse(itinerary.departureTime)) / 60_000;
+  return minutes + itinerary.transfers * BEST_TRANSFER_MINUTES + (walkingSeconds(itinerary) / 60) * BEST_WALK_WEIGHT + (fareCents / 100) * BEST_MINUTES_PER_DOLLAR;
+}
+
 /** Itineraries in the rider's preferred order. */
 export function orderItineraries(itineraries: readonly Itinerary[], preference: RoutePreference, fareType: FareType = 'full'): Itinerary[] {
   const cents = (fare: TripFare | undefined) => riderFare(fare, fareType)?.cents ?? fare?.cents ?? 0;
   const byArrival = (a: Itinerary, b: Itinerary) => arrival(a) - arrival(b);
   const sorted = [...itineraries];
+  if (preference === 'best') return sorted.sort((a, b) => bestScore(a, cents(a.fare)) - bestScore(b, cents(b.fare)) || byArrival(a, b));
   if (preference === 'transfers') return sorted.sort((a, b) => a.transfers - b.transfers || byArrival(a, b));
   if (preference === 'walking') return sorted.sort((a, b) => walkingSeconds(a) - walkingSeconds(b) || byArrival(a, b));
   if (preference === 'cheapest') {
