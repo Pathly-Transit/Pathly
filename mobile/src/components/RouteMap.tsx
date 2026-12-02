@@ -7,7 +7,9 @@ import { approachingVehicle, ARROW_VIEW_INSET_PX, ARROW_ZOOM_SLACK, distanceMete
 import { entranceLabel, type StationEntrance } from '../data/stationEntrances';
 import { stopRevealZoom, zoomForRegion } from '../data/stopDeclutter';
 import type { RouteLiveVehicle } from '../data/transitLive';
+import { inLineOrder } from '../data/vehicleProgress';
 import type { Coordinates } from '../hooks/useCurrentLocation';
+import { useFade } from '../hooks/useFade';
 import { useGlide } from '../hooks/useGlide';
 import { useNow } from '../hooks/useNow';
 import { SELECTED_SCALE, useSelectionScale } from '../hooks/useSelectionScale';
@@ -133,7 +135,7 @@ export function zoomToFrame(points: readonly { lat: number; lon: number }[]): nu
  * A live vehicle (Route View and the trip map): a white circle with the line's mode glyph and its
  * position's age (or the riders aboard), gliding to each refreshed spot rather than jumping there.
  */
-export function LiveVehicleMarker({ color, mode, onPosition, onPress, project, projectionRevision, selected = false, vehicle, zIndex }: {
+export function LiveVehicleMarker({ color, mode, onPosition, onPress, order, project, projectionRevision, selected = false, shown = true, vehicle, zIndex }: {
   color: string;
   mode: TransitMode;
   /** Told where the vehicle is on the screen as it moves (the selected one only), and null once it's gone. */
@@ -144,7 +146,11 @@ export function LiveVehicleMarker({ color, mode, onPosition, onPress, project, p
   /** Changed when the map moves, so the screen position is found again. */
   projectionRevision?: number;
   selected?: boolean;
+  /** Fades in as this turns true, and out as it turns false. */
+  shown?: boolean;
   vehicle: RouteLiveVehicle;
+  /** Among the map's vehicles, higher draws over lower. */
+  order?: number;
   zIndex: number;
 }) {
   const { lat, lon } = useGlide(vehicle);
@@ -172,6 +178,7 @@ export function LiveVehicleMarker({ color, mode, onPosition, onPress, project, p
   // 0 plain, 1 while its popup is open, easing between (useSelectionScale).
   const selection = useSelectionScale(selected);
   const scale = 1 + (SELECTED_SCALE - 1) * selection;
+  const opacity = useFade(shown);
   const avatars = vehicle.riders?.avatars ?? [];
   // The position's age ("12s") ticks each second.
   const now = useNow(1000);
@@ -184,18 +191,20 @@ export function LiveVehicleMarker({ color, mode, onPosition, onPress, project, p
   // Grows about the circle's center, not the box's.
   const shiftX = circleX - boxWidth / 2;
   const shiftY = circleY - VEHICLE_BOX_HEIGHT / 2;
+  if (!shown && opacity === 0) return null;
   return (
     <MapMarker
       accessibilityLabel={mode === 'bus' ? 'Bus' : 'Train'}
       coordinate={{ latitude: lat, longitude: lon }}
       offset={offset}
-      onPress={onPress ? () => onPress(tripId) : undefined}
+      onPress={onPress && shown ? () => onPress(tripId) : undefined}
+      order={order}
       testID={`route-vehicle-${tripId}`}
       zIndex={selected || selection > 0 ? SELECTED_Z_INDEX : zIndex}
     >
         <View
           pointerEvents={onPress ? 'auto' : 'none'}
-          style={[styles.vehicleBox, { width: boxWidth }, selection !== 0 && { transform: [{ translateX: shiftX }, { translateY: shiftY }, { scale }, { translateX: -shiftX }, { translateY: -shiftY }] }]}
+          style={[styles.vehicleBox, { width: boxWidth }, opacity < 1 && { opacity }, selection !== 0 && { transform: [{ translateX: shiftX }, { translateY: shiftY }, { scale }, { translateX: -shiftX }, { translateY: -shiftY }] }]}
           testID={`route-vehicle-drawing-${tripId}`}
         >
           <View style={styles.vehicleBadge} testID={`route-vehicle-badge-${vehicle.tripId}`}>
@@ -247,7 +256,9 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
   const revealZoom = useMemo(() => stopRevealZoom(stops.map((stop) => ({ lat: stop.lat, lng: stop.lon }))), [stops]);
   // Only for dropping vehicles not heard from in 5 minutes; each marker ticks its own age.
   const now = useNow(30_000);
-  const shownVehicles = visibleTrains(vehicles, directionId, now);
+  // The ones farther along last, so they're drawn over the ones behind.
+  const running = visibleTrains(vehicles, directionId, now);
+  const shownVehicles = inLineOrder(path ?? stops, running);
   // Dots sit on the drawn line, not at the stop's own (platform) coordinates beside it.
   const dotSpots = useMemo(() => snapStopsToPath(path, stops), [path, stops]);
   const focusDot = focusStop ? dotSpots[stops.indexOf(focusStop)] : undefined;
@@ -444,7 +455,7 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
       testID={testID}
     >
       {/* The lines the rider switched on, under this one. */}
-      <MapExtraLayers center={camera.center} except={ownLine} faint={true} onStopPress={onStopPress} stop={tappedStop} zoom={zoom} />
+      <MapExtraLayers center={camera.center} clearOf={circles} except={ownLine} faint={true} onStopPress={onStopPress} stop={tappedStop} zoom={zoom} />
       {line.behind.length > 1 ? <MapPolyline color={withAlpha(color, BEHIND_LINE_ALPHA)} coordinates={line.behind} id="route-line-behind" testID="route-line-behind" width={LINE_WIDTH} zIndex={0} /> : null}
       <MapPolyline color={color} coordinates={line.ahead} id="route-line" testID="route-line" width={LINE_WIDTH} zIndex={1} />
       {connectors.map((join, index) => (
@@ -471,7 +482,7 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
           </View>
         </MapMarker>
       ) : null}
-      {shownVehicles.map((vehicle) => {
+      {shownVehicles.map((vehicle, index) => {
         const selected = vehicle.tripId === selectedVehicleId;
         return (
           <LiveVehicleMarker
@@ -480,6 +491,7 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
             mode={mode}
             onPosition={selected ? onSelectedVehiclePosition : undefined}
             onPress={onVehiclePress}
+            order={index}
             project={projectVehicle}
             projectionRevision={selected ? projectionRevision : undefined}
             selected={selected}

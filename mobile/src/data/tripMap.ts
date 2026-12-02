@@ -25,6 +25,8 @@ export type TripMapProps = {
   interactive?: boolean;
   /** Centers the map on a stop and shows its label; a new `key` repeats it for the same stop. */
   focusStop?: TripMapFocus | null;
+  /** Incremented when the rider changes their stop: each change eases the map to the whole trip. */
+  frameRequest?: number;
   /** The rider's real position: drawn on the map, and what the location button centers on. */
   userLocation?: LatLng | null;
   /** Last on-route, usable evidence allowed to drive automatic follow-camera movement. */

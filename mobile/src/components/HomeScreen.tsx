@@ -4,10 +4,10 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { useAuth } from '../auth/AuthContext';
 import { applyRouteLive } from '../data/applyRouteLive';
-import { NEARBY_CACHE_KEY, RIDE_GUIDE_CACHE_KEY, readCache, writeCache } from '../data/deviceCache';
+import { NEARBY_CACHE_KEY, NEARBY_ORDER_CACHE_KEY, RIDE_GUIDE_CACHE_KEY, readCache, writeCache } from '../data/deviceCache';
 import { guidanceForNavigation, type TripEndpointReference } from '../data/enrouteNavigation';
 import { isRideGuideTrip, type RideGuideRequest } from '../data/rideGuide';
-import { describeTransitLine, discoveredRouteToRouteDetail, fetchNearbyTransit, fetchRouteAtStop, filterOutPinnedDuplicates, routeDetailAt, type DiscoveredRoute } from '../data/nearbyTransit';
+import { describeTransitLine, discoveredRouteToRouteDetail, fetchNearbyTransit, fetchRouteAtStop, filterOutPinnedDuplicates, routeDetailAt, steadyNearby, type DiscoveredRoute, type NearbyOrder } from '../data/nearbyTransit';
 import type { IndexedLine } from '../data/lineIndex';
 import { distanceMeters } from '../data/routeDirection';
 import { SERVICE_AREA_FALLBACK } from '../data/serviceArea';
@@ -124,6 +124,8 @@ const RIDE_GUIDE_CACHE_MS = 24 * 60 * 60 * 1000;
 const PREVIEW_NOTICE = { id: 'preview', text: 'Thanksgiving Thursday: holiday schedules on most lines', accessibilityLabel: 'Thanksgiving Thursday. Most lines run a holiday or Sunday schedule, with fewer trips.' };
 // A cached nearby list older than a day is more misleading than helpful.
 const NEARBY_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+/** A saved Nearby order older than this is let go: the rider has likely been elsewhere since. */
+const NEARBY_ORDER_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Choosing a place to save: straight away under `label` when set, else named in SavePlaceSheet. */
 // `replacing`: a saved place's edit sheet, waiting on the new address the search picks for it.
@@ -448,6 +450,8 @@ export function HomeScreen() {
   if (viewingRoute && !routeAnchor) setRouteAnchor(nearbyPoint);
   if (!viewingRoute && routeAnchor) setRouteAnchor(null);
   const livePoint = viewingRoute && routeAnchor ? routeAnchor : nearbyPoint;
+  // The order lines were last listed in where the rider is.
+  const nearbyOrderRef = useRef<NearbyOrder | null>(null);
   // On launch, the last nearby list shows at once (marked as updating) while the fresh search,
   // possibly against a cold backend, runs.
   useEffect(() => {
@@ -460,8 +464,17 @@ export function HomeScreen() {
     let cancelled = false;
     const load = async () => {
       try {
-        const discovered = await fetchNearbyTransit(nearbySearchPoint);
+        const found = await fetchNearbyTransit(nearbySearchPoint);
         if (cancelled) return;
+        let discovered: readonly DiscoveredRoute[] = found;
+        if (!exploring) {
+          nearbyOrderRef.current ??= await readCache<NearbyOrder>(NEARBY_ORDER_CACHE_KEY, NEARBY_ORDER_MAX_AGE_MS);
+          if (cancelled) return;
+          const steady = steadyNearby(found, nearbySearchPoint, nearbyOrderRef.current);
+          nearbyOrderRef.current = steady.order;
+          discovered = steady.routes;
+          void writeCache(NEARBY_ORDER_CACHE_KEY, steady.order);
+        }
         setNearbyStatus({ status: 'loaded', routes: discovered.map(discoveredRouteToRouteDetail), explored: exploring });
         // The rider's own surroundings (not an area explored with the map) open instantly next time.
         if (!exploring) void writeCache(NEARBY_CACHE_KEY, discovered);

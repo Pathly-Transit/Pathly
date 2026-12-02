@@ -80,6 +80,8 @@ const ioniconGlyphs = {
 const materialGlyphs = {
   bus: ['bus', 'bus'],
   calendar: ['calendar-month', 'calendar-month'],
+  // A row's handle: three lines, held to drag it to another place.
+  drag: ['menu', 'menu'],
   // A station's way in and out (Trip Details' Best Entrance and Best Exit).
   entrance: ['location-enter', 'location-enter'],
   exit: ['location-exit', 'location-exit'],

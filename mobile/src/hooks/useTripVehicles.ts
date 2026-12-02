@@ -6,6 +6,7 @@ import { distanceMeters, onPath, splitPathAtStop, type LatLon } from '../data/ro
 import { fetchRouteGeometry, type RouteGeometry } from '../data/routeGeometry';
 import type { LiveSource } from '../data/transit';
 import { fetchRouteLiveData, type RouteLiveVehicle } from '../data/transitLive';
+import { inLineOrder } from '../data/vehicleProgress';
 import { badgeMode, type Itinerary, type LatLng, type TransitStep } from '../data/tripPlanning';
 import type { TripApproachLine, TripVehicle } from '../data/tripMap';
 import type { TransitMode } from '../components/RouteBadge';
@@ -132,8 +133,9 @@ export function useTripVehicles(itinerary: Itinerary | null | undefined, fallbac
   const vehicles = useMemo(
     () => lines.flatMap((line) => {
       const reach = reaches.get(line.key);
-      return visibleTrains(byLine.get(line.key) ?? [], line.directionId, now)
-        .filter((vehicle) => !reach || onPath(reach.upToAlighting, vehicle))
+      const running = visibleTrains(byLine.get(line.key) ?? [], line.directionId, now).filter((vehicle) => !reach || onPath(reach.upToAlighting, vehicle));
+      // The ones farther along last, so they're drawn over the ones behind.
+      return (reach ? inLineOrder(reach.upToAlighting, running) : running)
         .map((vehicle) => ({ ...vehicle, color: line.color, mode: line.mode, lineKey: line.key }));
     }),
     [byLine, lines, now, reaches],

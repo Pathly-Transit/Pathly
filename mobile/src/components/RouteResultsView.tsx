@@ -51,6 +51,7 @@ import { stopLineBadges } from './SearchView';
 import { PlannedTripDetailView } from './PlannedTripDetailView';
 import { Mascot } from './Mascot';
 import { MAP_CONTROL_SIZE, MapControlButton } from './MapControlButton';
+import { MapLayersButton } from './MapExtras';
 import { mapPageMapHeight } from './mapSheetLayout';
 import { PressableScale } from './PressableScale';
 import { RouteBadge, type TransitMode } from './RouteBadge';
@@ -128,11 +129,11 @@ type RouteResultsViewProps = {
   tripTime: TripTimeChoice;
 };
 
-const preferences: { id: RoutePreference; label: string; icon: IconName; detail: string }[] = [
-  { id: 'fastest', label: 'Fastest', icon: 'flash', detail: 'Gets there soonest' },
-  { id: 'cheapest', label: 'Cheapest', icon: 'fare', detail: 'Finds lower fares, even if they take longer' },
-  { id: 'transfers', label: 'Simple', icon: 'transfer', detail: 'Fewest transfers, even if it takes longer' },
-  { id: 'walking', label: 'Less walking', icon: 'travel', detail: 'Starts and ends closer to you' },
+const preferences: { id: RoutePreference; label: string; icon: IconName }[] = [
+  { id: 'fastest', label: 'Fastest', icon: 'flash' },
+  { id: 'cheapest', label: 'Cheapest', icon: 'fare' },
+  { id: 'transfers', label: 'Simple', icon: 'transfer' },
+  { id: 'walking', label: 'Less walking', icon: 'travel' },
 ];
 const NO_FILTERS: TripFilters = {};
 
@@ -435,6 +436,7 @@ export function RouteResultsView({
         mapOverlay={
           <View pointerEvents="box-none" style={[styles.refreshButton, thumb.anchor(16), { top: tripCardBottom + 12 }]}>
             <MapControlButton accessibilityLabel="Refresh route results" busy={refreshing} icon="refresh" onPress={refresh} testID="refresh-results" />
+            <MapLayersButton />
           </View>
         }
         mapHeight={mapHeight}
@@ -665,7 +667,7 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   tripRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, paddingTop: 8, paddingLeft: 19, paddingRight: 12 },
   // Centered where Search keeps its back arrow, so the two sit under the same thumb.
   backButton: { marginTop: 4 },
-  refreshButton: { position: 'absolute' },
+  refreshButton: { position: 'absolute', gap: 10 },
   controls: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingTop: 2, paddingHorizontal: 14 },
   // Modes, Filters, and the leave time share the row equally; a long leave time is cut short.
   toolbarPill: { height: 36, minWidth: 0, flex: 1, flexDirection: 'row', gap: 5, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8, borderWidth: 1, borderColor: colors.border, borderRadius: 18, backgroundColor: colors.surface },

@@ -123,6 +123,8 @@ export type MapCircle = {
 export type MapCirclesProps = {
   id: string;
   circles: readonly MapCircle[];
+  /** The whole set's opacity, over each circle's own. */
+  opacity?: number;
   zIndex?: number;
   /** A circle tapped, by its key. */
   onPress?: (key: string) => void;
@@ -142,6 +144,8 @@ export type MapMarkerProps = {
   onPress?: () => void;
   /** Within the map's markers, higher draws over lower. */
   zIndex?: number;
+  /** Among markers of one `zIndex`, higher draws over lower (the web; the phone goes by render order). */
+  order?: number;
   testID?: string;
   accessibilityLabel?: string;
   children: ReactElement;

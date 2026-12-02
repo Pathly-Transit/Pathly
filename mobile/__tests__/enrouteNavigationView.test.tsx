@@ -158,12 +158,12 @@ describe('the live trip on Trip Details', () => {
 
 describe('ActiveTripNotices', () => {
   it('shows nothing when there is nothing to say', () => {
-    const screen = render(<TestProviders><ActiveTripNotices hurry={null} reportTripId={null} rideFix={null} /></TestProviders>);
+    const screen = render(<TestProviders><ActiveTripNotices reportTripId={null} rideFix={null} /></TestProviders>);
     expect(screen.queryByTestId('active-trip-notices')).toBeNull();
   });
 
   it('never claims a shared ride the rider is not sharing', () => {
-    const screen = render(<TestProviders><ActiveTripNotices hurry={null} reportTripId={null} ride={{ ...sharing(), ridingTripId: null }} rideFix={null} /></TestProviders>);
+    const screen = render(<TestProviders><ActiveTripNotices reportTripId={null} ride={{ ...sharing(), ridingTripId: null }} rideFix={null} /></TestProviders>);
     expect(screen.queryByTestId('active-trip-ride-sharing')).toBeNull();
   });
 });

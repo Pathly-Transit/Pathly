@@ -393,10 +393,11 @@ export function PlannedTripDetailView({ destination, destinationAddress, destina
   return (
     <>
     <SharedTripDetailView
+      hurry={live?.hurry ?? null}
       interactiveMap={true}
       actionLabel={isActive ? 'End current trip' : `Start trip to ${destination}`}
       backLabel={isActive ? 'Back to Home; the trip will stay active' : 'Back to route results'}
-      beforeSteps={<>{isActive && disruption && onDismissDisruption ? <TripDisruptionNotice notice={disruption} onDismiss={onDismissDisruption} /> : null}{live ? <><ActiveTripNotices hurry={live.hurry} reportRoute={live.currentRoute} reportTripId={reportTripId} ride={live.ride} rideFix={live.rideFix} startedAutomatically={live.startedAutomatically} /></> : null}</>}
+      beforeSteps={<>{isActive && disruption && onDismissDisruption ? <TripDisruptionNotice notice={disruption} onDismiss={onDismissDisruption} /> : null}{live ? <><ActiveTripNotices reportRoute={live.currentRoute} reportTripId={reportTripId} ride={live.ride} rideFix={live.rideFix} startedAutomatically={live.startedAutomatically} /></> : null}</>}
       current={cursor ? currentCard(planned, cursor) : null}
       isFavorite={isFavorite}
       mapPanel={live?.adminPanel}

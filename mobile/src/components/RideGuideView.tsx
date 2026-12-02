@@ -82,6 +82,8 @@ export function RideGuideView({ follow: followTrip = null, live = null, timing =
   const [focusStop, setFocusStop] = useState<TripMapFocus | null>(null);
   const [centerRequest, setCenterRequest] = useState(0);
   const [centered, setCentered] = useState(false);
+  // Bumped when the rider changes their stop: the map eases out or in to the whole new trip.
+  const [frameRequest, setFrameRequest] = useState(0);
   // A vehicle tapped on the map, shown in the same sheet as Route View's.
   const [vehicleId, setVehicleId] = useState<string | null>(null);
   const clock = useClock(30_000);
@@ -165,10 +167,15 @@ export function RideGuideView({ follow: followTrip = null, live = null, timing =
           const sameRun = previousSeed ? nextRide?.departures?.find((option) => option.runSeed?.tripId === previousSeed.tripId && option.runSeed.serviceDate === previousSeed.serviceDate && option.runSeed.startTime === previousSeed.startTime) : undefined;
           if (sameRun) setChoices(new Map([[0, departureChoiceKey(sameRun)]]));
           setAlightIndex(index);
+          // Followed again from the location button.
+          follow.setFollowing(false);
+          setCentered(false);
+          setFrameRequest((count) => count + 1);
         },
       }}
-      beforeSteps={<>{live && disruption && onDismissDisruption ? <TripDisruptionNotice notice={disruption} onDismiss={onDismissDisruption} /> : null}{following ? <><ActiveTripNotices hurry={following.hurry} reportRoute={following.currentRoute} reportTripId={reportTripId} ride={following.ride} rideFix={following.rideFix} /></> : null}</>}
+      beforeSteps={<>{live && disruption && onDismissDisruption ? <TripDisruptionNotice notice={disruption} onDismiss={onDismissDisruption} /> : null}{following ? <><ActiveTripNotices reportRoute={following.currentRoute} reportTripId={reportTripId} ride={following.ride} rideFix={following.rideFix} /></> : null}</>}
       current={live && following?.cursor && followingSelection ? currentCard(live.itinerary, following.cursor) : null}
+      hurry={following?.hurry ?? null}
       interactiveMap={true}
       isFavorite={false}
       onRefresh={() => Promise.all([following?.refreshTimes?.(), refreshVehicles()])}
@@ -179,6 +186,7 @@ export function RideGuideView({ follow: followTrip = null, live = null, timing =
           approachLines={approachLines}
           centerOnUserRequest={following ? follow.centerRequest : centerRequest}
           focusStop={focusStop}
+          frameRequest={frameRequest}
           {...(following ? {
             followLocation: following.followLocation,
             followUser: follow.following,

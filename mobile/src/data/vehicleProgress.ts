@@ -43,6 +43,31 @@ function alongPath(path: readonly LatLon[], point: LatLon): { along: number; off
   return best;
 }
 
+/** Vehicles in the order they run along `path`, the one farthest along last (drawn over the ones behind it). */
+export function inLineOrder<T extends LatLon>(path: readonly LatLon[], vehicles: readonly T[]): T[] {
+  if (path.length < 2) return [...vehicles];
+  return vehicles
+    .map((vehicle) => ({ vehicle, along: alongPath(path, vehicle).along }))
+    .sort((a, b) => a.along - b.along)
+    .map(({ vehicle }) => vehicle);
+}
+
+/** Vehicles closer together on screen than this (px) sit on top of each other. */
+const OVERLAP_PX = 32;
+
+/** The vehicles another one is on top of (or under) on a map `metersPerPx` across, by trip id. */
+export function overlappingVehicles(vehicles: readonly (LatLon & { tripId: string })[], metersPerPx: number): ReadonlySet<string> {
+  const overlapping = new Set<string>();
+  vehicles.forEach((vehicle, index) => {
+    for (const other of vehicles.slice(index + 1)) {
+      if (distanceMeters(vehicle, other) >= OVERLAP_PX * metersPerPx) continue;
+      overlapping.add(vehicle.tripId);
+      overlapping.add(other.tripId);
+    }
+  });
+  return overlapping;
+}
+
 /**
  * Where `vehicle` is on its line: the stop it's at or the next one ahead, how many stops it is
  * from the rider's stop (`focusIndex` in `stops`, which run in the vehicle's direction), and the

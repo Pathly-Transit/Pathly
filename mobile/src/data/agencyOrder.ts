@@ -39,17 +39,6 @@ export function normalizeAgencyOrder(saved: unknown): RankedAgency[] {
   return order;
 }
 
-/** The order with one agency moved up (-1) or down (1); unchanged at either end. */
-export function moveAgency(order: readonly RankedAgency[], agency: RankedAgency, step: -1 | 1): RankedAgency[] {
-  const next = [...order];
-  const from = next.indexOf(agency);
-  const to = from + step;
-  if (from < 0 || to < 0 || to >= next.length) return next;
-  next.splice(from, 1);
-  next.splice(to, 0, agency);
-  return next;
-}
-
 function closestMeters(route: RouteDetail): number {
   return Math.min(...(route.directions ?? []).map((direction) => direction.distanceMeters ?? Infinity));
 }

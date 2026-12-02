@@ -12,7 +12,6 @@ import { MapSheetInsetContext, useScrollSheetInset } from '../map/mapSheetInset'
 import { MapBearingContext, useMapBearingStore } from '../map/mapBearing';
 import { MapCompassButton } from './MapCompassButton';
 import { MAP_CONTROL_SIZE } from './MapControlButton';
-import { MapLayersButton } from './MapExtras';
 import { mapPageMapHeight } from './mapSheetLayout';
 import { SHEET_AT_REST_TOLERANCE, SheetHandle } from './SheetHandle';
 
@@ -215,22 +214,15 @@ export function DetailMapPage({
                   pointerEvents="box-none"
                   style={[
                     styles.mapButtons,
-                    // The compass comes and goes on the far side of the others, so they never move.
+                    // The compass comes and goes on the far side of the others, so they never move: beside
+                    // a column under the top controls (GO is below it), above a lone button by the sheet.
                     mapButtonsTop != null
-                      ? { right: TOP_BUTTONS_INSET, top: insets.top + mapButtonsTop, alignItems: 'flex-end' }
+                      ? { right: TOP_BUTTONS_INSET, top: insets.top + mapButtonsTop, alignItems: 'flex-start', flexDirection: 'row-reverse' }
                       : { ...thumb.anchor(16), bottom: (action ? ACTION_HEIGHT + ACTION_GAP + 10 : 14) + thumb.mapBottomClearance, alignItems: thumb.leftHanded ? 'flex-start' : 'flex-end', flexDirection: 'column-reverse' },
                   ]}
                   testID={`${scrollTestID}-map-buttons`}
                 >
-                  {/* Under the top controls there's no room for a longer column, so the layers sit beside the first. */}
-                  {mapButtonsTop != null ? (
-                    <View pointerEvents="box-none" style={[styles.mapButtonRow, styles.mapButtonRowTop]}>{mapButtons}{interactiveMap ? <MapLayersButton /> : null}</View>
-                  ) : (
-                    <>
-                      <View pointerEvents="box-none" style={[styles.mapButtonRow, { flexDirection: thumb.row }]}>{mapButtons}</View>
-                      {interactiveMap ? <MapLayersButton /> : null}
-                    </>
-                  )}
+                  <View pointerEvents="box-none" style={[styles.mapButtonRow, mapButtonsTop == null && { flexDirection: thumb.row }]}>{mapButtons}</View>
                   <MapCompassButton />
                 </View>
               ) : null}
@@ -277,7 +269,6 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   sheetOverStickyMap: { zIndex: 12 },
   mapButtons: { position: 'absolute', gap: 10 },
   mapButtonRow: { alignItems: 'center', gap: 10 },
-  mapButtonRowTop: { flexDirection: 'row-reverse', alignItems: 'flex-start' },
   scroll: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 3, backgroundColor: 'transparent' },
   sheet: {
     backgroundColor: colors.surface,

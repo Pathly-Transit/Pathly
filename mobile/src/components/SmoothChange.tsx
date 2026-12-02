@@ -17,7 +17,14 @@ function useMoves(): boolean {
 }
 
 /** Content that slides open downward and closed again, moving what's below it along. Its children show only while open. */
-export function Collapsible({ children, open }: { children: ReactNode; open: boolean }) {
+export function Collapsible({ children, durationMs, fadeAfter = 0, open }: {
+  children: ReactNode;
+  /** How long opening and closing take, when not the usual. */
+  durationMs?: number;
+  /** The share of the opening that passes before the content starts to fade in. */
+  fadeAfter?: number;
+  open: boolean;
+}) {
   const moves = useMoves();
   const [progress] = useState(() => new Animated.Value(open ? 1 : 0));
   const [mounted, setMounted] = useState(open);
@@ -38,7 +45,7 @@ export function Collapsible({ children, open }: { children: ReactNode; open: boo
       return undefined;
     }
     if (!mounted || height === null) return undefined;
-    const animation = Animated.timing(progress, { toValue: open ? 1 : 0, duration: open ? OPEN_MS : CLOSE_MS, easing: Easing.inOut(Easing.cubic), useNativeDriver: false });
+    const animation = Animated.timing(progress, { toValue: open ? 1 : 0, duration: durationMs ?? (open ? OPEN_MS : CLOSE_MS), easing: Easing.inOut(Easing.cubic), useNativeDriver: false });
     animation.start(({ finished }) => {
       if (!finished) return;
       if (open) setSettled(true);
@@ -50,11 +57,11 @@ export function Collapsible({ children, open }: { children: ReactNode; open: boo
     return () => animation.stop();
     // The content's height is read as it opens or closes; changing it alone starts nothing.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [height === null, mounted, moves, open, progress]);
+  }, [durationMs, height === null, mounted, moves, open, progress]);
 
   if (!mounted) return null;
   return (
-    <Animated.View style={settled ? undefined : { overflow: 'hidden', height: progress.interpolate({ inputRange: [0, 1], outputRange: [0, height ?? 0] }), opacity: progress }}>
+    <Animated.View style={settled ? undefined : { overflow: 'hidden', height: progress.interpolate({ inputRange: [0, 1], outputRange: [0, height ?? 0] }), opacity: fadeAfter > 0 ? progress.interpolate({ inputRange: [fadeAfter, 1], outputRange: [0, 1], extrapolate: 'clamp' }) : progress }}>
       <View onLayout={({ nativeEvent }) => setHeight(nativeEvent.layout.height)} style={settled ? undefined : { flexShrink: 0 }}>{children}</View>
     </Animated.View>
   );

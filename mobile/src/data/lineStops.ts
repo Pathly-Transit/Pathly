@@ -48,3 +48,16 @@ export function lineStopDots(lines: readonly MapLine[], center: { latitude: numb
   }
   return dots;
 }
+
+/** A dot nearer than this (px) to one of the map's own shows around it like a dark ring. */
+const CLEAR_PX = 16;
+
+/** `dots` without the ones that would sit behind the map's own stop dots. */
+export function dotsClearOf(dots: readonly LineStopDot[], own: readonly { latitude: number; longitude: number }[], zoom: number): readonly LineStopDot[] {
+  if (own.length === 0) return dots;
+  const reach = (CLEAR_PX * 360) / (256 * 2 ** zoom);
+  return dots.filter(({ point }) => !own.some((other) => {
+    const squash = Math.cos((point.latitude * Math.PI) / 180);
+    return Math.hypot(other.longitude - point.longitude, (other.latitude - point.latitude) / squash) < reach;
+  }));
+}

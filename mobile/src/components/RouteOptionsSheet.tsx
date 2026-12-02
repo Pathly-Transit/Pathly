@@ -102,7 +102,7 @@ type FiltersSheetProps = {
   onChangeFilters: (filters: TripFilters) => void;
   onClose: () => void;
   onSelect: (preference: RoutePreference) => void;
-  options: readonly (Option<RoutePreference> & { detail: string })[];
+  options: readonly Option<RoutePreference>[];
   selected: RoutePreference;
 };
 
@@ -128,10 +128,7 @@ export function FiltersSheet({ filters, onChangeFilters, onClose, onSelect, opti
             testID={`preference-${option.id}`}
           >
             <View style={[styles.iconCircle, on && styles.iconCircleOn]}><Icon color={on ? colors.onPrimary : colors.primary} name={option.icon} size={18} /></View>
-            <View style={styles.rowCopy}>
-              <Text style={[styles.rowText, styles.rowTextStacked, on && styles.rowTextOn]}>{option.label}</Text>
-              <Text style={styles.rowDetail}>{option.detail}</Text>
-            </View>
+            <Text style={[styles.rowText, on && styles.rowTextOn]}>{option.label}</Text>
             {on ? <Icon color={colors.primary} name="check" size={20} /> : null}
           </Pressable>
         );

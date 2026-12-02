@@ -3,7 +3,8 @@ import { StyleSheet, Text, View } from 'react-native';
 
 import { themedRouteColor } from '../data/routeColors';
 import { distanceMeters } from '../data/enrouteNavigation';
-import { withAlpha } from '../data/routeDirection';
+import { metersPerPixel, withAlpha } from '../data/routeDirection';
+import { overlappingVehicles } from '../data/vehicleProgress';
 import { stopIndexAt, tripMapPoints, ENTRANCE_REVEAL_ZOOM, viaRevealZooms, type TripMapProps, type TripMapStop } from '../data/tripMap';
 import { zoomForRegion } from '../data/stopDeclutter';
 import { MapCanvas, MapCircles, MapMarker, MapPolyline } from '../map/MapCanvas';
@@ -38,6 +39,8 @@ const ENDPOINT_FILL = '#D5D9DE';
 const ENDPOINT_RING = '#80868B';
 const FOCUS_ZOOM = 15;
 const FOCUS_DURATION_MS = 350;
+/** Easing out or in to a trip whose end just moved. */
+const REFRAME_DURATION_MS = 1_100;
 /** Framing a short trip stops here, at a few blocks, rather than at one street corner. */
 const FRAME_MAX_ZOOM = 17;
 /** A part of the trip looked at (a station's entrance with the walk to it) is seen from a little farther. */
@@ -89,7 +92,7 @@ function openingCamera(points: readonly { lat: number; lng: number }[]): { cente
  */
 const NO_LINES: NonNullable<TripMapProps['alternateLines']> = [];
 
-export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, destination, focusStop, followLocation, followUser, holdCamera, interactive = false, itinerary, navigationProgress, onAlternatePress, onFollowModeChange, onUserCameraChange, onUserPan, onVehiclePress, origin, padding = FIT_PADDING, testID = 'trip-map', userLocation, userLocationStale = false, vehicles = [], approachLines = [] }: TripMapProps) {
+export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, destination, focusStop, followLocation, frameRequest = 0, followUser, holdCamera, interactive = false, itinerary, navigationProgress, onAlternatePress, onFollowModeChange, onUserCameraChange, onUserPan, onVehiclePress, origin, padding = FIT_PADDING, testID = 'trip-map', userLocation, userLocationStale = false, vehicles = [], approachLines = [] }: TripMapProps) {
   const mapRef = useRef<MapCanvasRef>(null);
   // A held camera is where the rider had left this map; it opens there instead of on the trip.
   const holding = holdCamera != null;
@@ -188,6 +191,16 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
   // Keyed by the route's shape: a refreshed or retimed plan of the same route isn't a new one.
   const frameKey = coordinatesKey;
   const framedKey = useRef<string | null>(null);
+  // The rider's stop changed: the map eases to the whole new trip, and stays there.
+  const handledFrameRequest = useRef(frameRequest);
+  useEffect(() => {
+    if (!mapReady || frameRequest === handledFrameRequest.current || coordinates.length === 0) return;
+    handledFrameRequest.current = frameRequest;
+    userMovedCamera.current = true;
+    framedKey.current = frameKey;
+    mapRef.current?.fitPoints(coordinates, { padding, maxZoom: FRAME_MAX_ZOOM, durationMs: REFRAME_DURATION_MS });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the request; the trip is read then
+  }, [frameRequest, mapReady]);
   useEffect(() => {
     if (!mapReady || holding) return;
     // Follow mode cannot drive a camera until a trustworthy rider fix exists. Frame the planned
@@ -280,6 +293,13 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
     const color = fadedOver(themedRouteColor(line.color ?? colors.primary, isDark), land, ALTERNATE_ALPHA);
     return line.stops.map((stop, index) => ({ key: `${line.key}-${index}`, coordinate: toPoint(stop.point), radius: 4.5, color: land, strokeColor: color, strokeWidth: 2, sortKey: 1, testID: `trip-map-alternate-stop-${line.key}-${index}` }));
   }), [alternateLines, colors.primary, isDark, land, revealZooms, zoom]);
+  // Vehicles piled up from far out wait for the rider to zoom in; the one they're on always shows.
+  const overlapping = useMemo(() => {
+    const apart = new Set(overlappingVehicles(vehicles, metersPerPixel(zoom, center.latitude)));
+    for (const vehicle of vehicles) if (vehicle.riders?.avatars?.length) apart.delete(vehicle.tripId);
+    return apart;
+  }, [center.latitude, vehicles, zoom]);
+  const stopDots = useMemo(() => [...circles, ...alternateCircles], [alternateCircles, circles]);
   const entrances = stops.flatMap((stop, index) => (stop.kind === 'entrance' && (entrancesShown || index === selected) ? [{ stop, index }] : []));
 
   return (
@@ -309,7 +329,7 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
         testID={testID}
       >
         {/* The lines the rider switched on, under the trip. */}
-        <MapExtraLayers center={center} faint={true} onStopPress={interactive ? onStopPress : undefined} stop={interactive ? tappedStop : null} zoom={zoom} />
+        <MapExtraLayers center={center} clearOf={stopDots} faint={true} onStopPress={interactive ? onStopPress : undefined} stop={interactive ? tappedStop : null} zoom={zoom} />
         {/* A ride's line before the rider boards is faint, like Route View's line behind the rider's stop. */}
         {approachLines.map((line) => (
           <MapPolyline
@@ -378,8 +398,8 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
             </View>
           </MapMarker>
         ))}
-        {/* The rides' live vehicles, like Route View's. */}
-        {vehicles.map((vehicle) => <LiveVehicleMarker key={`${vehicle.mode}-${vehicle.tripId}`} color={themedRouteColor(vehicle.color, isDark)} mode={vehicle.mode} onPress={onVehiclePress} vehicle={vehicle} zIndex={3} />)}
+        {/* The rides' live vehicles, like Route View's, once they're zoomed apart. */}
+        {vehicles.map((vehicle, index) => <LiveVehicleMarker key={`${vehicle.mode}-${vehicle.tripId}`} color={themedRouteColor(vehicle.color, isDark)} mode={vehicle.mode} onPress={onVehiclePress} order={index} shown={!overlapping.has(vehicle.tripId)} vehicle={vehicle} zIndex={3} />)}
         {selectedStop?.label ? (
           // A themed label above the stop.
           <MapMarker anchor="bottom" coordinate={toPoint(selectedStop.point)} offset={[0, -14]} testID="trip-map-stop-label" zIndex={4}>

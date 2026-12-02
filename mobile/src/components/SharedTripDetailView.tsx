@@ -29,6 +29,7 @@ import { MapBackdrop } from './MapBackdrop';
 import { RouteBadge, transitModeForAgency, type TransitMode } from './RouteBadge';
 import { DestinationPin, orientLegs, routeFocus, RouteLines, type MapLeg } from './RouteMapOverlay';
 import { MAP_CONTROL_SIZE, MapControlButton } from './MapControlButton';
+import { MapLayersButton } from './MapExtras';
 import { mapPageMapHeight } from './mapSheetLayout';
 import { PressableScale } from './PressableScale';
 import { TripNotePill } from './TripNotePill';
@@ -198,6 +199,8 @@ type SharedTripDetailViewProps = {
   tone?: 'planned' | 'recent';
   /** Shown between the times and the legs (Route View's GO: the stop to get off at). */
   beforeSteps?: ReactNode;
+  /** A gentle reminder that slides in above the leave and arrive times (walking with too little time to spare). */
+  hurry?: { title: string; body: string } | null;
   /** The star saves the destination; a page with nothing to save hides it. */
   showFavorite?: boolean;
   /**
@@ -370,7 +373,7 @@ const ACTION_PRESS_RETENTION = { top: 40, right: 40, bottom: 40, left: 40 };
  * edge at the bottom. `topInset` is the status bar's height.
  */
 export function tripDetailMapPadding(topInset: number, showFavorite = true): { top: number; right: number; bottom: number; left: number } {
-  // Refresh and Locate sit under the save button, or (with no save button) in the top row's corner; the sides clear the lower one.
+  // Refresh, layers and Locate sit under the save button, or (with no save button) in the top row's corner; the sides clear the lower one.
   return { top: topInset + TOP_ROW_BOTTOM + (showFavorite ? MAP_CONTROL_SIZE + 12 : 12), right: 64, bottom: 60 + 16 + 20, left: 64 };
 }
 
@@ -396,6 +399,33 @@ function LeaveWithinCard({ leavesAt, model, testID }: { leavesAt: string; model:
         {firstLeg?.live ? <LiveSignal color={colors.green} style={styles.leaveSignal} /> : null}
       </View>
     </View>
+  );
+}
+
+/** Slow enough to read as a reminder rather than an alarm. */
+const HURRY_MS = 900;
+
+/** "Hurry up", fading in as it eases the leave and arrive times down to make room, and away again once there's no need. */
+function HurryReminder({ hurry }: { hurry: { title: string; body: string } | null }) {
+  const styles = useThemedStyles(createStyles);
+  const { colors } = useTheme();
+  // What it last said stays while it fades away.
+  const [said, setSaid] = useState(hurry);
+  if (hurry && (hurry.title !== said?.title || hurry.body !== said.body)) setSaid(hurry);
+  return (
+    <Collapsible durationMs={HURRY_MS} fadeAfter={0.35} open={hurry != null}>
+      {said ? (
+        <View style={styles.hurryRoom}>
+          <View accessibilityLiveRegion="polite" style={styles.hurryCard} testID="active-trip-hurry-up">
+            <Icon color={colors.highlightInk} name="travel" size={20} />
+            <View style={styles.hurryCopy}>
+              <Text style={styles.leaveTitle}>{said.title}</Text>
+              <Text style={styles.hurryBody}>{said.body}</Text>
+            </View>
+          </View>
+        </View>
+      ) : null}
+    </Collapsible>
   );
 }
 
@@ -476,7 +506,7 @@ function stopCountLabel({ stopCount }: Pick<TripDetailLeg, 'stopCount'>): string
   return `${stopCount} ${stopCount === 1 ? 'stop' : 'stops'}`;
 }
 
-export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, current = null, endStopPicker, interactiveMap = false, isFavorite, locationSelected, map: tripMap, mapPanel, model, onAction, onBack, onCenterOnLocation, onFocusStop, onRefresh, onSelectDeparture, onToggleFavorite, rootTestID, showFavorite = true, showServiceAlerts = true, testPrefix, tone = 'planned' }: SharedTripDetailViewProps) {
+export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, current = null, endStopPicker, hurry = null, interactiveMap = false, isFavorite, locationSelected, map: tripMap, mapPanel, model, onAction, onBack, onCenterOnLocation, onFocusStop, onRefresh, onSelectDeparture, onToggleFavorite, rootTestID, showFavorite = true, showServiceAlerts = true, testPrefix, tone = 'planned' }: SharedTripDetailViewProps) {
   const insets = useSafeAreaInsets();
   const tint = useRouteColor();
   const styles = useThemedStyles(createStyles);
@@ -612,12 +642,13 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
       fitContent={true}
       handle={{ accessibilityHint: 'Expands or collapses the trip details.', accessibilityLabel: 'Trip details handle', testID: `${testPrefix}-sheet-handle` }}
       map={map}
-      mapButtons={onRefresh ? (
+      mapButtons={(
         <View pointerEvents="box-none" style={styles.mapButtonColumn}>
-          <MapControlButton accessibilityLabel="Refresh trip times" busy={refreshing} icon="refresh" onPress={refresh} testID={`${testPrefix}-refresh`} />
+          {onRefresh ? <MapControlButton accessibilityLabel="Refresh trip times" busy={refreshing} icon="refresh" onPress={refresh} testID={`${testPrefix}-refresh`} /> : null}
+          {interactiveMap ? <MapLayersButton /> : null}
           {locateButton}
         </View>
-      ) : locateButton}
+      )}
       mapOverlay={mapPanel ? <View pointerEvents="box-none" style={[styles.mapPanel, { top: insets.top + 8 }]}>{mapPanel}</View> : undefined}
       // GO (or END) rides the sheet's edge, so Locate moves up under the top row, clear of it.
       // With no save button (a guided ride), Locate takes the top-right corner itself.
@@ -680,6 +711,7 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
       </View>
 
       {model.leavesAt ? <LeaveWithinCard leavesAt={model.leavesAt} model={model} testID={`${testPrefix}-leave-within`} /> : null}
+      <HurryReminder hurry={hurry} />
       <View style={styles.timeCard}>
         <View><Text style={styles.timeLabel}>Leave</Text><FadeSwap swapKey={model.leaveTime}><Text style={styles.timeValue} testID={`${testPrefix}-leave-time`}>{model.leaveTime}</Text></FadeSwap></View>
         <Icon color={colors.border} name="forward" size={22} />
@@ -1038,6 +1070,10 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   linesSheetHeading: { color: colors.mutedInk, ...typography.label },
   linesSheetBadges: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
   leaveCard: { flexDirection: 'row', alignItems: 'center', gap: 9, marginTop: 16, paddingHorizontal: 12, paddingVertical: 9, borderWidth: 1, borderColor: colors.border, borderRadius: 16, backgroundColor: colors.surface },
+  hurryRoom: { paddingTop: 12 },
+  hurryCard: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 16, backgroundColor: colors.highlightSoft },
+  hurryCopy: { minWidth: 0, flex: 1, gap: 2 },
+  hurryBody: { color: colors.ink, ...typography.metadata },
   leaveCardUrgent: { borderColor: colors.alertYellow, backgroundColor: colors.highlightSoft },
   leaveIcon: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: colors.blueSoft },
   leaveIconUrgent: { backgroundColor: colors.alertYellow },

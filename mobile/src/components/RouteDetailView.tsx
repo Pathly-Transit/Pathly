@@ -6,6 +6,7 @@ import { useDebug } from '../debug/DebugContext';
 import { useTransitLive } from '../data/TransitLiveContext';
 import { fetchRouteGeometry, fetchRouteTransfers, type LineTransfer, type RouteGeometry } from '../data/routeGeometry';
 import { STATION_TRANSFERS, type StationTransfer, type TransferMode } from '../data/stationTransfers';
+import { directionSign } from '../data/directionSigns';
 import { departureDisplay, differentEndStop, directionDestination, preferredDirectionIndex, formatClockTime, rideMinutes, scheduleStopsFromNow, stopsForDirection, type RouteDetail, type RoutePrediction } from '../data/transit';
 import { formatPostedAt, groupNotices, routeNotices, type RouteNotice } from '../data/routeNotices';
 import type { RideGuideRequest } from '../data/rideGuide';
@@ -33,6 +34,7 @@ import { FitText } from './FitText';
 import { Icon } from './Icon';
 import { LIVE_SIGNAL_WIDTH, LiveSignal } from './LiveSignal';
 import { MapBackdrop } from './MapBackdrop';
+import { MapLayersButton } from './MapExtras';
 import { MapLabelGlow } from './MapLabelGlow';
 import { Mascot } from './Mascot';
 import { VehicleSheet } from './VehicleSheet';
@@ -794,10 +796,11 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
   const controls = (
     <View pointerEvents="box-none" style={styles.topBar}>
       <MapControlButton accessibilityLabel="Back" icon="back" onPress={onBack} testID="route-back" />
-      {/* Save and alerts; Locate sits low on the map, like Home and Route Results. */}
+      {/* Save, alerts and layers; Locate sits low on the map, like Home and Route Results. */}
       <View style={styles.topActions}>
         <MapControlButton accessibilityLabel={isFavorite ? 'Remove route from saved' : 'Save route'} icon="favorite" onPress={onToggleFavorite} selected={isFavorite} testID="route-favorite" tint={favoriteTint} variant="save" />
         {alerts ? <MapControlButton accessibilityLabel={alerts.on ? 'Service alerts on' : 'Service alerts off'} icon="bell" onPress={alerts.onOpen} selected={alerts.on} testID="route-alerts" /> : null}
+        {liveMap ? <MapLayersButton /> : null}
       </View>
     </View>
   );
@@ -817,8 +820,8 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
       map={map}
       mapButtons={liveMap ? locateButton : undefined}
       revealMapRequest={0}
-      // With GO riding the sheet's edge, Locate moves up under the save and alerts buttons, clear of it.
-      mapButtonsTop={goAction ? 8 + MAP_CONTROL_SIZE + 10 + (alerts ? MAP_CONTROL_SIZE + 10 : 0) + 2 : undefined}
+      // With GO riding the sheet's edge, Locate moves up under the save, alerts and layers buttons, clear of it.
+      mapButtonsTop={goAction ? 8 + (MAP_CONTROL_SIZE + 10) * (2 + (alerts ? 1 : 0)) + 2 : undefined}
       // Ignores touches, so the badge never blocks panning the live map under it.
       mapOverlay={!route.liveSource || liveMap ? <View pointerEvents="none" style={StyleSheet.absoluteFill}>{mapBadge}</View> : undefined}
       mapHeight={mapHeight}
@@ -837,6 +840,8 @@ export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, is
             color={routeColor}
             labels={[directionDestination(route.directions[0]!.direction), directionDestination(route.directions[1]!.direction)]}
             onChange={setActiveDirectionIndex}
+            // The signs at the rider's station; the whole line isn't at one.
+            signs={wholeRoute ? undefined : [directionSign(route.liveSource, route.directions[0]!.stopId), directionSign(route.liveSource, route.directions[1]!.stopId)]}
             textColor={favoriteTint.onColor}
           />
         ) : (

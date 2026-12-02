@@ -437,7 +437,7 @@ function WalkDots({ id, coordinates, color, width, opacity = 1, zIndex = 0 }: Ma
 }
 
 /** Round dots (stops), drawn on the map itself; tappable by key. */
-export function MapCircles({ id, circles, zIndex = 0, onPress }: MapCirclesProps) {
+export function MapCircles({ id, circles, opacity = 1, zIndex = 0, onPress }: MapCirclesProps) {
   const context = useContext(MapContext);
   const sourceId = `${id}-source`;
   const data = useMemo<GeoJSON.FeatureCollection>(() => ({
@@ -488,6 +488,13 @@ export function MapCircles({ id, circles, zIndex = 0, onPress }: MapCirclesProps
     (map?.getSource(sourceId) as maplibregl.GeoJSONSource | undefined)?.setData(data);
   }, [data, map, sourceId, styleKey]);
 
+  useEffect(() => {
+    if (!map?.getLayer(id)) return;
+    const value: maplibregl.ExpressionSpecification = opacity === 1 ? ['get', 'opacity'] : ['*', ['get', 'opacity'], opacity];
+    map.setPaintProperty(id, 'circle-opacity', value);
+    map.setPaintProperty(id, 'circle-stroke-opacity', value);
+  }, [id, map, opacity, styleKey, zIndex]);
+
   const tapTargets = context?.tapTargets;
   useEffect(() => {
     if (!tapTargets || !onPress) return undefined;
@@ -499,9 +506,12 @@ export function MapCircles({ id, circles, zIndex = 0, onPress }: MapCirclesProps
   return null;
 }
 
+/** Room for markers of one zIndex to be ordered among themselves. */
+const MARKER_ORDERS = 1000;
+
 /** A marker element's order, test id, label, and pointer, kept in step with its props. */
-function describeMarker(element: HTMLDivElement, { accessibilityLabel, pressable, testID, zIndex }: { accessibilityLabel?: string; pressable: boolean; testID?: string; zIndex: number }) {
-  element.style.zIndex = String(zIndex);
+function describeMarker(element: HTMLDivElement, { accessibilityLabel, order, pressable, testID, zIndex }: { accessibilityLabel?: string; order: number; pressable: boolean; testID?: string; zIndex: number }) {
+  element.style.zIndex = String(zIndex * MARKER_ORDERS + order);
   if (testID) element.dataset.testid = testID;
   if (accessibilityLabel) element.setAttribute('aria-label', accessibilityLabel);
   element.style.cursor = pressable ? 'pointer' : '';
@@ -510,7 +520,7 @@ function describeMarker(element: HTMLDivElement, { accessibilityLabel, pressable
 }
 
 /** A view standing on the map at a point, drawn over the map's lines and dots. */
-export function MapMarker({ accessibilityLabel, anchor = 'center', children, coordinate, offset, onPress, rotation, testID, zIndex = 0 }: MapMarkerProps) {
+export function MapMarker({ accessibilityLabel, anchor = 'center', children, coordinate, offset, onPress, order = 0, rotation, testID, zIndex = 0 }: MapMarkerProps) {
   const context = useContext(MapContext);
   const [element] = useState(() => document.createElement('div'));
   const markerRef = useRef<maplibregl.Marker | null>(null);
@@ -550,8 +560,8 @@ export function MapMarker({ accessibilityLabel, anchor = 'center', children, coo
   }, [offset?.[0], offset?.[1]]); // eslint-disable-line react-hooks/exhaustive-deps -- keyed by value
 
   useEffect(() => {
-    describeMarker(element, { accessibilityLabel, pressable: onPress !== undefined, testID, zIndex });
-  }, [accessibilityLabel, element, onPress, testID, zIndex]);
+    describeMarker(element, { accessibilityLabel, order, pressable: onPress !== undefined, testID, zIndex });
+  }, [accessibilityLabel, element, onPress, order, testID, zIndex]);
 
   useEffect(() => {
     // A tap on the marker is the marker's, not the map's underneath it.

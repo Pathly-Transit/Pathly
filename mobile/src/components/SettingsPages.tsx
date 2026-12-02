@@ -17,7 +17,7 @@ import {
   shareUserData,
   updateDisplayName,
 } from '../data/accountData';
-import { DEFAULT_AGENCY_ORDER, moveAgency, type RankedAgency } from '../data/agencyOrder';
+import { DEFAULT_AGENCY_ORDER } from '../data/agencyOrder';
 import type { Units } from '../data/units';
 import { searchLineIndex, useLineIndex, type IndexedLine } from '../data/lineIndex';
 import { subscribeToAlertInbox, type AlertInboxEntry } from '../data/alertInbox';
@@ -37,6 +37,7 @@ import { RouteAlertsPrompt, type RouteAlertsRequest } from './RouteAlertsPrompt'
 import { Card, ChoiceRow, createStyles as createProfileStyles, SettingRow, ToggleRow } from './SettingsKit';
 import { Icon } from './Icon';
 import { PressableScale } from './PressableScale';
+import { ReorderList } from './ReorderList';
 import { badgeLabel, RouteBadge, transitModeForAgency, type TransitMode } from './RouteBadge';
 import { radii } from '../theme/shape';
 
@@ -596,43 +597,32 @@ const UNIT_LABELS: Record<Units, string> = { us: 'Miles and feet', metric: 'Kilo
 
 /** Which agencies' lines lead Nearby: a switch between the rider's ranking and closest first, and the ranking itself. */
 function NearbyOrder({ onFeedback }: PageProps) {
-  const { page, profile } = useStyles();
+  const { profile } = useStyles();
   const { colors } = useTheme();
   const { preferences, updatePreferences } = useUserPreferences();
   const { units } = preferences;
   const { agencyOrder, ranked } = preferences.nearby;
-  const move = (agency: RankedAgency, step: -1 | 1) => {
-    const next = moveAgency(agencyOrder, agency, step);
-    updatePreferences({ nearby: { agencyOrder: next } });
-    onFeedback(`${agency} is now number ${next.indexOf(agency) + 1}`);
-  };
   const changed = agencyOrder.some((agency, index) => agency !== DEFAULT_AGENCY_ORDER[index]);
   return (
     <>
       <Text style={profile.sectionLabel}>Nearby order</Text>
       <Card>
         <ToggleRow label="Rank agencies" onChange={(value) => { updatePreferences({ nearby: { ranked: value } }); onFeedback(value ? 'Nearby follows your ranking' : 'Nearby shows the closest lines first'); }} testID="toggle-rank-agencies" value={ranked} />
-        {ranked ? agencyOrder.map((agency, index) => {
-          const first = index === 0;
-          const last = index === agencyOrder.length - 1;
-          return (
-            <View key={agency} style={page.rankRow} testID={`agency-rank-${index + 1}`}>
-              <Text style={page.rankNumber}>{index + 1}</Text>
-              <Icon color={colors.mutedInk} name={transitModeForAgency(agency)} size={20} />
-              <Text numberOfLines={1} style={page.rankName}>{agency}</Text>
-              <PressableScale accessibilityLabel={`Move ${agency} up`} accessibilityRole="button" accessibilityState={{ disabled: first }} disabled={first} onPress={() => move(agency, -1)} style={[page.rankButton, first && page.rankButtonOff]} testID={`agency-up-${agency}`}>
-                <Icon name="collapse" size={18} />
-              </PressableScale>
-              <PressableScale accessibilityLabel={`Move ${agency} down`} accessibilityRole="button" accessibilityState={{ disabled: last }} disabled={last} onPress={() => move(agency, 1)} style={[page.rankButton, last && page.rankButtonOff]} testID={`agency-down-${agency}`}>
-                <Icon name="expand" size={18} />
-              </PressableScale>
-            </View>
-          );
-        }) : null}
+        {ranked ? (
+          <ReorderList
+            icon={(agency) => <Icon color={colors.mutedInk} name={transitModeForAgency(agency)} size={20} />}
+            items={agencyOrder}
+            onReorder={(next, moved) => {
+              updatePreferences({ nearby: { agencyOrder: next } });
+              onFeedback(`${moved} is now number ${next.indexOf(moved) + 1}`);
+            }}
+            testPrefix="agency"
+          />
+        ) : null}
         {ranked && changed ? <SettingRow label="Reset order" onPress={() => { updatePreferences({ nearby: { agencyOrder: [...DEFAULT_AGENCY_ORDER] } }); onFeedback('Agency order reset'); }} testID="agency-order-reset" /> : null}
       </Card>
       <Text style={profile.note} testID="agency-order-note">{ranked
-        ? `Lines within about a 10-minute walk, or ${units === 'metric' ? '3 km' : '2 miles'} for commuter rail, show in this order. Farther lines follow, closest first. Your Favorite Lines always lead.`
+        ? `Lines within about a 10-minute walk, or ${units === 'metric' ? '3 km' : '2 miles'} for commuter rail, show in this order. Hold the lines on the right to drag an agency. Farther lines follow, closest first. Your Favorite Lines always lead.`
         : 'The closest lines show first. Your Favorite Lines always lead.'}</Text>
     </>
   );
@@ -1057,11 +1047,6 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   primaryButtonText: { color: colors.onPrimary, fontFamily: fontFamilies.extraBold, fontSize: 14 },
   secondaryButton: { backgroundColor: colors.background },
   secondaryButtonText: { color: colors.ink, fontFamily: fontFamilies.bold, fontSize: 14 },
-  rankRow: { minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 10, paddingLeft: 15, paddingRight: 8, borderBottomWidth: 1, borderBottomColor: colors.border },
-  rankNumber: { minWidth: 18, color: colors.mutedInk, textAlign: 'center', ...typography.metadata },
-  rankName: { minWidth: 0, flex: 1, color: colors.ink, ...typography.bodyStrong, fontSize: 15 },
-  rankButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 22 },
-  rankButtonOff: { opacity: 0.25 },
   limitChoices: { marginTop: 0, padding: 15, borderBottomWidth: 1, borderBottomColor: colors.border },
   dangerCard: { gap: 10, marginTop: 16, padding: 15, borderWidth: 1, borderColor: colors.red, borderRadius: radii.card, backgroundColor: colors.surface },
   dangerTitle: { color: colors.red, ...typography.bodyStrong, fontSize: 15 },
