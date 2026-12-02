@@ -12,9 +12,11 @@ import { collection, deleteDoc, doc, getDoc, getDocs, setDoc } from 'firebase/fi
 import { Platform, Share } from 'react-native';
 
 import { auth, db } from '../lib/firebase';
+import { unregisterRouteAlerts } from '../lib/routeAlertRegistration';
 import { navigationStorageKey } from './navigationStorage';
 import { endRideSession } from './rideTracking';
 import { preferencesKey } from './userPreferences';
+import { TRIP_DISRUPTION_STORAGE_PREFIX } from './tripDisruptionStorage';
 
 /**
  * Account actions behind Settings -> Account details and Privacy: renaming, password reset,
@@ -22,7 +24,7 @@ import { preferencesKey } from './userPreferences';
  */
 
 /** The per-user collections under users/{uid} (see userData.ts). */
-const USER_COLLECTIONS = ['searches', 'prevDests', 'savedLocations'] as const;
+const USER_COLLECTIONS = ['searches', 'prevDests', 'savedLocations', 'savedRoutes', 'alertInbox'] as const;
 
 export const MAX_DISPLAY_NAME = 60;
 
@@ -48,12 +50,16 @@ function plain(value: unknown): unknown {
 }
 
 export type UserDataExport = {
+  schemaVersion: 2;
+  scope: { cloudCollections: readonly string[]; deviceOnlyData: 'not-included' };
   exportedAt: string;
   account: { uid: string; email: string | null; displayName: string | null };
   profile: unknown;
   searches: unknown[];
   prevDests: unknown[];
   savedLocations: unknown[];
+  savedRoutes: unknown[];
+  alertInbox: unknown[];
 };
 
 export async function exportUserData(user: User, now = new Date()): Promise<UserDataExport> {
@@ -61,14 +67,20 @@ export async function exportUserData(user: User, now = new Date()): Promise<User
     getDoc(doc(db, 'users', user.uid)),
     ...USER_COLLECTIONS.map((name) => getDocs(collection(db, 'users', user.uid, name))),
   ]);
-  const [searches, prevDests, savedLocations] = lists.map((snapshot) => snapshot.docs.map((entry) => ({ id: entry.id, ...(plain(entry.data()) as object) })));
+  const [searches, prevDests, savedLocations, savedRoutes, alertInbox] = lists.map((snapshot) => snapshot.docs.map((entry) => ({ id: entry.id, ...(plain(entry.data()) as object) })));
+  // Push routing addresses and installation credentials are infrastructure, not rider content.
+  const { pushTokens: _pushTokens, ...profileData } = profile.data() ?? {};
   return {
+    schemaVersion: 2,
+    scope: { cloudCollections: USER_COLLECTIONS, deviceOnlyData: 'not-included' },
     exportedAt: now.toISOString(),
     account: { uid: user.uid, email: user.email ?? null, displayName: user.displayName ?? null },
-    profile: profile.exists() ? plain(profile.data()) : null,
+    profile: profile.exists() ? plain(profileData) : null,
     searches: searches ?? [],
     prevDests: prevDests ?? [],
     savedLocations: savedLocations ?? [],
+    savedRoutes: savedRoutes ?? [],
+    alertInbox: alertInbox ?? [],
   };
 }
 
@@ -92,12 +104,15 @@ export async function shareUserData(data: UserDataExport): Promise<'downloaded' 
   return 'shared';
 }
 
-export type DeleteAccountProblem = 'wrong-password' | 'too-many-attempts' | 'failed';
+export type DeleteAccountProblem = 'wrong-password' | 'wrong-account' | 'cancelled' | 'too-many-attempts' | 'failed';
 
 export function deleteAccountProblem(error: unknown): DeleteAccountProblem {
   const code = (error as { code?: string } | null)?.code ?? '';
   if (code === 'auth/wrong-password' || code === 'auth/invalid-credential' || code === 'auth/invalid-login-credentials') return 'wrong-password';
   if (code === 'auth/too-many-requests') return 'too-many-attempts';
+  // Re-confirming with Google: another Google account was picked, or the rider backed out.
+  if (code === 'auth/user-mismatch') return 'wrong-account';
+  if (code === 'auth/user-cancelled' || code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') return 'cancelled';
   return 'failed';
 }
 
@@ -112,14 +127,30 @@ export async function deleteAccount(user: User, password: string): Promise<void>
   await eraseAccount(user);
 }
 
+/** Whether the rider can confirm with a password; one who joined only with Apple or Google has none. */
+export function hasPassword(user: User): boolean {
+  return Boolean(user.providerData?.some((provider) => provider.providerId === 'password'));
+}
+
+/**
+ * Deletes the account after `reauthenticate` confirms a recent sign-in some other way: Apple and
+ * Google riders confirm with that provider (appleAuth.ts, googleReauth.ts), since Google Play requires every rider who can
+ * make an account to be able to delete it.
+ */
+export async function deleteAccountAfter(user: User, reauthenticate: (user: User) => Promise<void>): Promise<void> {
+  await reauthenticate(user);
+  await eraseAccount(user);
+}
+
 async function eraseAccount(user: User): Promise<void> {
-  for (const name of [...USER_COLLECTIONS, 'savedRoutes', 'alertInbox']) {
+  await unregisterRouteAlerts();
+  for (const name of USER_COLLECTIONS) {
     const snapshot = await getDocs(collection(db, 'users', user.uid, name));
     await Promise.all(snapshot.docs.map((entry) => deleteDoc(doc(db, 'users', user.uid, name, entry.id))));
   }
   await deleteDoc(doc(db, 'users', user.uid));
   await endRideSession();
-  await AsyncStorage.multiRemove([preferencesKey(user.uid), navigationStorageKey(user.uid)]).catch(() => undefined);
+  await AsyncStorage.multiRemove([preferencesKey(user.uid), navigationStorageKey(user.uid), `${TRIP_DISRUPTION_STORAGE_PREFIX}${user.uid}`]).catch(() => undefined);
   await deleteUser(user);
 }
 

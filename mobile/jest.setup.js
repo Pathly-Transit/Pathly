@@ -2,6 +2,10 @@ jest.mock('@react-native-async-storage/async-storage', () =>
   require('@react-native-async-storage/async-storage/jest/async-storage-mock'),
 );
 
+
+// Sheets close at once: tests wait on no animation.
+jest.mock('./src/theme/sheetMotion', () => ({ SHEET_OPEN_MS: 0, SHEET_CLOSE_MS: 0 }));
+
 // transit.ts has no React Native/Firebase dependencies of its own, so it's safe to pull in here
 // and reuse its real station list/offsets for the Port Jefferson Branch geometry mock below —
 // keeping the mock's data consistent with the app's own data instead of a hand-duplicated copy.
@@ -9,7 +13,7 @@ const { routeById: mockRouteById, routes: mockRoutes, stopsForDirection: mockSto
 
 // Firebase needs real project config (unavailable in Jest) and hits the network on init;
 // stub it so existing screens still render as if a user is already signed in.
-const mockUser = { uid: 'test-uid', email: 'rider@example.com', displayName: 'Pathly Rider' };
+const mockUser = { uid: 'test-uid', email: 'rider@example.com', emailVerified: true, displayName: 'Pathly Rider', providerData: [{ providerId: 'password' }] };
 // Tests sign in as the admin by changing this email (jest.setupAfterEnv.js resets it).
 globalThis.__mockAuthUser = mockUser;
 
@@ -27,7 +31,10 @@ jest.mock('firebase/auth', () => ({
   createUserWithEmailAndPassword: jest.fn(),
   deleteUser: jest.fn(() => Promise.resolve()),
   EmailAuthProvider: { credential: jest.fn((email, password) => ({ providerId: 'password', email, password })) },
+  GoogleAuthProvider: Object.assign(jest.fn(), { credential: jest.fn((idToken) => ({ providerId: 'google.com', idToken })) }),
+  OAuthProvider: jest.fn((providerId) => ({ credential: ({ idToken, rawNonce }) => ({ providerId, idToken, rawNonce }) })),
   reauthenticateWithCredential: jest.fn(() => Promise.resolve()),
+  revokeAccessToken: jest.fn(() => Promise.resolve()),
   sendPasswordResetEmail: jest.fn(() => Promise.resolve()),
   sendEmailVerification: jest.fn(() => Promise.resolve()),
   signInAnonymously: jest.fn(() => Promise.resolve({})),
@@ -35,6 +42,7 @@ jest.mock('firebase/auth', () => ({
     callback(mockUser);
     return () => undefined;
   }),
+  signInWithCredential: jest.fn(() => Promise.resolve({ user: { uid: 'apple-uid', displayName: null } })),
   signInWithEmailAndPassword: jest.fn(),
   signOut: jest.fn(),
   // Like Firebase, renames the User object in place.
@@ -49,13 +57,26 @@ jest.mock('firebase/auth', () => ({
 // jest.setupAfterEnv.js empties it before each test.
 // Native notifications: permission is never granted in tests, so nothing is shown or registered.
 jest.mock('expo-notifications', () => ({
-  AndroidImportance: { HIGH: 4 },
+  AndroidImportance: { LOW: 2, HIGH: 4 },
+  AndroidNotificationVisibility: { PUBLIC: 1 },
+  dismissNotificationAsync: jest.fn(() => Promise.resolve()),
   getExpoPushTokenAsync: jest.fn(() => Promise.resolve({ data: 'ExponentPushToken[test]' })),
+  addPushTokenListener: jest.fn(() => ({ remove: jest.fn() })),
+  unregisterForNotificationsAsync: jest.fn(() => Promise.resolve()),
   getPermissionsAsync: jest.fn(() => Promise.resolve({ granted: false, canAskAgain: false })),
   requestPermissionsAsync: jest.fn(() => Promise.resolve({ granted: false, canAskAgain: false })),
   scheduleNotificationAsync: jest.fn(() => Promise.resolve('notification')),
   setNotificationChannelAsync: jest.fn(() => Promise.resolve(null)),
   setNotificationHandler: jest.fn(),
+}));
+
+// Trip guidance speaks and vibrates (useTripGuidanceAlerts); neither has a native module under Jest.
+jest.mock('expo-speech', () => ({ speak: jest.fn(), stop: jest.fn(() => Promise.resolve()) }));
+jest.mock('expo-haptics', () => ({
+  ImpactFeedbackStyle: { Light: 'light', Medium: 'medium', Heavy: 'heavy' },
+  NotificationFeedbackType: { Success: 'success', Warning: 'warning', Error: 'error' },
+  impactAsync: jest.fn(() => Promise.resolve()),
+  notificationAsync: jest.fn(() => Promise.resolve()),
 }));
 
 jest.mock('firebase/firestore', () => {
@@ -313,43 +334,75 @@ jest.mock('expo-location', () => ({
   requestForegroundPermissionsAsync: jest.fn(() => Promise.resolve({ status: 'denied' })),
   getForegroundPermissionsAsync: jest.fn(() => Promise.resolve({ status: 'denied', canAskAgain: false })),
   getCurrentPositionAsync: jest.fn(),
+  getLastKnownPositionAsync: jest.fn(() => Promise.resolve(null)),
   watchPositionAsync: jest.fn(() => Promise.resolve({ remove: jest.fn() })),
-  Accuracy: { Balanced: 3 },
+  Accuracy: { Balanced: 3, High: 4, BestForNavigation: 6 },
 }));
 
-// react-native-maps needs a real native module (TurboModule) that doesn't exist under Jest.
-jest.mock('react-native-maps', () => {
-  const { forwardRef, useImperativeHandle } = require('react');
+// The map kit (src/map) draws with MapLibre, which needs a real native module (or WebGL) that
+// doesn't exist under Jest. Each piece renders as a plain view carrying its props, so tests read a
+// line's color or a stop dot's look from the view, and fire the map's events on it directly.
+jest.mock('./src/map/MapCanvas', () => {
+  const { forwardRef, useEffect, useImperativeHandle } = require('react');
   const { View } = require('react-native');
-  // Shared across every map instance so tests can assert when a map was told to move, and set
-  // the camera a map reports (e.g. rotated by the rider).
-  const mockAnimateToRegion = jest.fn();
-  const mockAnimateCamera = jest.fn();
-  const mockFitToCoordinates = jest.fn();
-  const mockCamera = { heading: 0, pitch: 0 };
-  const MockMapView = forwardRef((props, ref) => {
+  // Shared across every map so tests can assert when a map was told to move, set the camera a
+  // map reports, and say where a point is on the screen.
+  const mockEaseTo = jest.fn();
+  const mockFitPoints = jest.fn();
+  const mockPointForCoordinate = jest.fn(() => Promise.resolve({ x: 0, y: 0 }));
+  const mockCamera = { bearing: 0, pitch: 0 };
+  const MockMapCanvas = forwardRef(({ children, onReady, ...props }, ref) => {
+    // The base map the real canvas would draw for the theme, for tests to read.
+    const { useTheme } = require('./src/theme/AppSettings');
+    const { pathlyMapStyle } = require('./src/map/mapStyle');
+    const mapStyle = pathlyMapStyle(useTheme().isDark);
     useImperativeHandle(ref, () => ({
-      animateToRegion: mockAnimateToRegion,
-      animateCamera: mockAnimateCamera,
-      fitToCoordinates: mockFitToCoordinates,
-      getCamera: () => Promise.resolve({ ...mockCamera, center: { latitude: 0, longitude: 0 }, zoom: 14 }),
+      easeTo: mockEaseTo,
+      fitPoints: mockFitPoints,
+      getCamera: () => Promise.resolve({ center: props.initialCamera.center, zoom: props.initialCamera.zoom, ...mockCamera }),
+      pointForCoordinate: mockPointForCoordinate,
     }));
-    return <View {...props} />;
+    // Loaded at once, as a real map is soon after it mounts.
+    useEffect(() => {
+      onReady?.();
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    return <View {...props} mapStyle={mapStyle}>{children}</View>;
   });
-  const MockPolygon = (props) => <View {...props} />;
-  const MockMarker = (props) => <View {...props} />;
-  const MockPolyline = (props) => <View {...props} />;
+  const MockMapPolyline = (props) => <View {...props} />;
+  // Each circle as a view styled as it's drawn, named by its testID.
+  const MockMapCircles = ({ circles, onPress, testID }) => (
+    <View testID={testID}>
+      {circles.map((circle) => (
+        <View
+          circle={circle}
+          key={circle.key}
+          onPress={onPress ? () => onPress(circle.key) : undefined}
+          style={{ width: circle.radius * 2, height: circle.radius * 2, borderRadius: circle.radius, backgroundColor: circle.color, borderColor: circle.strokeColor, borderWidth: circle.strokeWidth ?? 0, opacity: circle.opacity ?? 1 }}
+          testID={circle.testID ?? `${testID}-${circle.key}`}
+        />
+      ))}
+    </View>
+  );
+  const MockMapMarker = ({ children, ...props }) => <View {...props}>{children}</View>;
+  // The rider's dot, with its look (faded when stale) on a child view and its beam when there's a heading.
+  const MockMapLocationDot = ({ heading, stale, testID, ...props }) => (
+    <View {...props} heading={heading} testID={testID}>
+      {heading != null ? <View testID="heading-beam" /> : null}
+      <View accessibilityLabel="Current location" style={{ opacity: stale ? 0.45 : 1 }} testID={`${testID}-visual`} />
+    </View>
+  );
   return {
     __esModule: true,
-    default: MockMapView,
-    mockAnimateToRegion,
-    mockAnimateCamera,
+    MapCanvas: MockMapCanvas,
+    MapPolyline: MockMapPolyline,
+    MapCircles: MockMapCircles,
+    MapMarker: MockMapMarker,
+    MapLocationDot: MockMapLocationDot,
     mockCamera,
-    mockFitToCoordinates,
-    PROVIDER_GOOGLE: 'google',
-    Polygon: MockPolygon,
-    Marker: MockMarker,
-    Polyline: MockPolyline,
+    mockEaseTo,
+    mockFitPoints,
+    mockPointForCoordinate,
   };
 });
 

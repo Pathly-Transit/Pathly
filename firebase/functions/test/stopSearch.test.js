@@ -44,6 +44,19 @@ test('a whole-word match outranks a longer word with the same start', async () =
   assert.equal(first.name, 'Penn Station');
 });
 
+test('Metro-North station search identifies the railroad and its branch lines', async () => {
+  const [poughkeepsie] = await searchStops('poughkeepsie', { lat: 41.7, lng: -73.9 });
+  assert.equal(poughkeepsie.name, 'Poughkeepsie');
+  assert.equal(poughkeepsie.id, 'metronorth:51');
+  assert.equal(poughkeepsie.agencyLabel, 'Metro-North Railroad');
+  assert.equal(poughkeepsie.mode, 'rail');
+  assert.deepEqual(poughkeepsie.routes.map((route) => route.shortName), ['Hudson']);
+
+  const [grandCentral] = await lookupStations([{ name: 'Grand Central', kind: 'rail' }], MIDTOWN);
+  assert.equal(grandCentral.name, 'Grand Central');
+  assert.ok(grandCentral.routes.some((route) => route.shortName === 'Hudson'));
+});
+
 test('the rider’s location breaks ties between equally good matches', async () => {
   const fromMidtown = (await searchStops('34 st', MIDTOWN)).map((stop) => stop.name);
   const fromBrooklyn = (await searchStops('34 st', { lat: 40.6551, lng: -74.0035 })).map((stop) => stop.name);
@@ -53,6 +66,72 @@ test('the rider’s location breaks ties between equally good matches', async ()
 test('a one-character query returns nothing', async () => {
   assert.deepEqual(await searchStops('j'), []);
   assert.deepEqual(await searchStops(' - '), []);
+});
+
+const { resetStopSearchForTests, prepareStopSearch, saveStopSearchIndex } = require('../lib/stopSearch');
+const { setGtfsSnapshotBucketForTests, resetGtfsSnapshotStateForTests } = require('../lib/gtfsSnapshots');
+
+/** A bucket holding `objects`, for the saved index. */
+function memoryBucket(objects) {
+  return {
+    file: (name) => ({
+      save: async (data) => { objects.set(name, Buffer.from(data)); },
+      download: async () => {
+        if (!objects.has(name)) throw Object.assign(new Error('not found'), { code: 404 });
+        return [objects.get(name)];
+      },
+    }),
+  };
+}
+
+test('the saved index answers exactly as the timetables do, without preparing any', async (t) => {
+  const queries = [['jamaica', STONY_BROOK], ['times sq', MIDTOWN], ['nicolls rd', STONY_BROOK], ['34 st', MIDTOWN], ['main st', undefined]];
+  const lookups = [{ name: 'Grand Central', kind: 'subway' }, { name: 'World Trade Center PATH', kind: 'subway' }, { name: 'Jamaica Station', kind: 'rail' }];
+  const answers = async () => [await Promise.all(queries.map(([query, near]) => searchStops(query, near))), await lookupStations(lookups, MIDTOWN)];
+  const expected = await answers();
+
+  const objects = new Map();
+  process.env.GTFS_USE_CLOUD_STORAGE = 'true';
+  setGtfsSnapshotBucketForTests(memoryBucket(objects));
+  t.after(() => {
+    delete process.env.GTFS_USE_CLOUD_STORAGE;
+    resetGtfsSnapshotStateForTests();
+    resetStopSearchForTests();
+  });
+  let prepared = 0;
+  const prepare = async () => { prepared += 1; };
+
+  // None saved yet: the timetables are prepared.
+  await prepareStopSearch(prepare, 0);
+  assert.equal(prepared, 1);
+
+  const { stops, bytes } = await saveStopSearchIndex();
+  t.diagnostic(`${stops} stops, ${bytes} bytes`);
+  resetStopSearchForTests();
+  await prepareStopSearch(prepare, 0);
+  assert.equal(prepared, 1);
+  assert.deepEqual(await answers(), expected);
+
+  // A later read that fails, or finds another format, keeps the index in hand.
+  const saved = objects.get('gtfs/v1/stops.json');
+  objects.clear();
+  await prepareStopSearch(prepare, 2 * 3_600_000);
+  objects.set('gtfs/v1/stops.json', Buffer.from('{"format":0,"agencies":{"lirr":{"routes":[],"stops":[]}}}'));
+  await prepareStopSearch(prepare, 4 * 3_600_000);
+  assert.equal(prepared, 1);
+  assert.deepEqual(await answers(), expected);
+
+  // An instance that has none falls back for an index it can't use.
+  resetStopSearchForTests();
+  await prepareStopSearch(prepare, 0);
+  assert.equal(prepared, 2);
+
+  // An agency that couldn't be read tonight keeps its stops from the last index.
+  const previous = JSON.parse(saved.toString());
+  previous.agencies.bx = { routes: [['Bx1', '#00AEEF']], stops: [['1', 'Last Known Stop', 40.8, -73.9, [0]]] };
+  objects.set('gtfs/v1/stops.json', Buffer.from(JSON.stringify(previous)));
+  await saveStopSearchIndex();
+  assert.ok(JSON.parse(objects.get('gtfs/v1/stops.json').toString()).agencies.bx.stops.length > 0);
 });
 
 const { resetCallableSecurityForTests, setSharedRateLimitConsumerForTests } = require('../lib/callableSecurity');
@@ -113,4 +192,19 @@ test('the callable looks up station names and validates them', async () => {
   assert.equal(stations[0].name, 'Jamaica');
   await assert.rejects(call({ stations: [{ name: 'Jamaica', kind: 'tram' }] }), { code: 'invalid-argument' });
   await assert.rejects(call({ stations: Array.from({ length: 9 }, () => ({ name: 'Jamaica', kind: 'rail' })) }), { code: 'invalid-argument' });
+});
+
+test("a PATH station isn't merged with the subway station of the same name", async () => {
+  const WTC = { lat: 40.7116, lng: -74.0117 };
+  const [pathWtc, plainWtc] = await lookupStations([
+    { name: 'World Trade Center (estação PATH)', kind: 'subway' },
+    { name: 'World Trade Center', kind: 'subway' },
+  ], WTC);
+  assert.equal(pathWtc.agencyLabel, 'PATH');
+  assert.equal(pathWtc.name, 'World Trade Center');
+  assert.ok(pathWtc.routes.length > 0);
+  assert.ok(pathWtc.routes.every((route) => /^[A-Z0-9]+(-[A-Z0-9]+)+$/.test(route.shortName)), 'only PATH lines');
+  // Whichever agency's station is nearest, its row carries only that agency's lines.
+  const pathLine = (route) => /-/.test(route.shortName);
+  assert.ok(plainWtc.routes.every(pathLine) || !plainWtc.routes.some(pathLine));
 });

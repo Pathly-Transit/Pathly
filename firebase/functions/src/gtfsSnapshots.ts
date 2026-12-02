@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { createReadStream, existsSync } from 'node:fs';
+import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
 
@@ -13,6 +13,7 @@ import { unzipSync, zipSync, type Zippable } from 'fflate';
 import { AGENCY_CONFIGS, type AgencyId } from './gtfsAgencies';
 import { DERIVED_DIR, DERIVED_VERSION } from './gtfsDerived';
 import { buildDerivedData } from './gtfsDerivedBuild';
+import { transformSourceArchive } from './gtfsTransforms';
 
 const SNAPSHOT_SCHEMA_VERSION = 1;
 const SNAPSHOT_ROOT = 'gtfs/v1';
@@ -40,6 +41,10 @@ const MAX_STOP_TIMES_PER_TRIP = 500;
 const MANIFEST_CHECK_INTERVAL_MS = 5 * 60_000;
 const DOWNLOAD_TIMEOUT_MS = 2 * 60_000;
 const SNAPSHOT_CHECK_TIMEOUT_MS = 10_000;
+// A new instance has no last good snapshot, so a timeout there means serving the older bundled
+// copy (or no data, for on-demand agencies). Give its first check longer, but keep two rounds of
+// a warm-up's agency checks inside the 60 s callable deadline.
+const FIRST_SNAPSHOT_CHECK_TIMEOUT_MS = 25_000;
 
 const RUNTIME_FILES = [
   'routes.txt',
@@ -136,8 +141,13 @@ export type HydratedGtfsSnapshot = {
 /** route-files.json in an on-demand agency's core archive: each route file's size and hash. */
 export const ROUTE_FILES_INDEX = 'route-files.json';
 export type RouteFileIndex = Record<string, { size: number; sha256: string }>;
+/**
+ * The prepared files an on-demand agency keeps in Cloud Storage, each fetched on first use: every
+ * route's stop times and geometry, and the agency's routing timetable (read only by trip planning).
+ */
+const ON_DEMAND_FILE_PATTERN = /^(?:(?:stop_times|geometry)\/[^/\\]+\.json|routing\.bin)$/;
 const ROUTE_FILE_UPLOAD_CONCURRENCY = 16;
-/** One route's prepared stop times (a long Brooklyn route is a few MB). */
+/** One route's prepared stop times (a long Brooklyn route is a few MB), or an agency's routing timetable (Brooklyn's is under 2 MB). */
 const MAX_ROUTE_FILE_BYTES = 32 * 1024 * 1024;
 
 type SnapshotState = {
@@ -1181,7 +1191,7 @@ async function buildSplitDerivedArchive(
     const routeFiles = (await readdir(derivedDir, { recursive: true, withFileTypes: true }))
       .filter((entry) => entry.isFile())
       .map((entry) => relative(derivedDir, join(entry.parentPath, entry.name)).split(sep).join('/'))
-      .filter((name) => /^(?:stop_times|geometry)\//.test(name))
+      .filter((name) => ON_DEMAND_FILE_PATTERN.test(name))
       .sort();
     const index: RouteFileIndex = {};
     for (let start = 0; start < routeFiles.length; start += ROUTE_FILE_UPLOAD_CONCURRENCY) {
@@ -1190,7 +1200,7 @@ async function buildSplitDerivedArchive(
         index[name] = { size: data.length, sha256: sha256(data) };
         try {
           await storage.file(`${prefix}/${name}`).save(data, {
-            metadata: { cacheControl: 'private, max-age=31536000, immutable', contentType: 'application/json' },
+            metadata: { cacheControl: 'private, max-age=31536000, immutable', contentType: name.endsWith('.json') ? 'application/json' : 'application/octet-stream' },
             preconditionOpts: { ifGenerationMatch: 0 },
             resumable: false,
             validation: 'crc32c',
@@ -1300,7 +1310,9 @@ export async function refreshGtfsSnapshot(agencyId: AgencyId): Promise<'publishe
   const limits = snapshotLimitsFor(agencyId);
   const downloaded = await downloadArchive(config.staticFeedUrl, limits.archiveBytes, config.staticFeedHeaders);
   const { sourceLastModified } = downloaded;
-  const archive = config.fillTripDirections ? fillTripDirections(downloaded.archive) : downloaded.archive;
+  const filled = config.fillTripDirections ? fillTripDirections(downloaded.archive) : downloaded.archive;
+  // PATH's platforms as stations (gtfsTransforms.ts).
+  const archive = transformSourceArchive(config, filled);
   const extracted = extractGtfsArchive(archive, { limits });
   if (gtfsFeedShouldWaitForStart(extracted, current.manifest?.serviceEndDate)) {
     logger.info('Keeping the published GTFS snapshot until the new feed starts', { agencyId, event: 'gtfs_feed_not_started' });
@@ -1505,7 +1517,7 @@ async function retireVersion(
     const index = unzipSync(new Uint8Array(core), { filter: (entry) => entry.name === ROUTE_FILES_INDEX })[ROUTE_FILES_INDEX];
     if (index) {
       for (const name of Object.keys(JSON.parse(Buffer.from(index).toString('utf-8')) as RouteFileIndex)) {
-        if (/^(?:stop_times|geometry)\/[^/\\]+\.json$/.test(name)) doomed.push(`${retiredDerived.routeFilesPrefix}/${name}`);
+        if (ON_DEMAND_FILE_PATTERN.test(name)) doomed.push(`${retiredDerived.routeFilesPrefix}/${name}`);
       }
     }
   }
@@ -1552,6 +1564,162 @@ export async function readLastRefreshOutcome(agencyId: AgencyId): Promise<GtfsRe
     if (isNotFound(error)) return null;
     throw error;
   }
+}
+
+// The app's list of every line (listTransitLines), saved by each daily refresh so a cold instance
+// can answer it without downloading every agency's timetables.
+const LINE_INDEX_OBJECT = `${SNAPSHOT_ROOT}/lines.json`;
+let lineIndexCache: { format: number; readAtMs: number; lines: Promise<unknown[] | null> } | undefined;
+
+/** Saves the line list built from the current snapshots; `format` marks how it was built. */
+export async function saveLineIndex(format: number, lines: readonly unknown[]): Promise<void> {
+  await bucket().file(LINE_INDEX_OBJECT).save(JSON.stringify({ format, builtAt: new Date().toISOString(), lines }), { contentType: 'application/json', resumable: false });
+}
+
+/**
+ * The saved line list, or null when there is none of this `format` (a deploy that changed how
+ * lines are built ignores the old one until the next refresh) or it can't be read: the caller
+ * then builds it from the timetables. Kept for a few minutes per instance.
+ */
+export function readLineIndex(format: number, nowMs = Date.now()): Promise<unknown[] | null> {
+  if (!remoteSnapshotsEnabled()) return Promise.resolve(null);
+  if (lineIndexCache && lineIndexCache.format === format && nowMs - lineIndexCache.readAtMs < MANIFEST_CHECK_INTERVAL_MS) return lineIndexCache.lines;
+  const lines = withTimeout(bucket().file(LINE_INDEX_OBJECT).download(), SNAPSHOT_CHECK_TIMEOUT_MS, 'line index read timed out')
+    .then(([data]) => {
+      const parsed = JSON.parse(data.toString('utf8')) as { format?: unknown; lines?: unknown };
+      return parsed.format === format && Array.isArray(parsed.lines) && parsed.lines.length > 0 ? parsed.lines : null;
+    })
+    .catch((error: unknown) => {
+      if (!isNotFound(error)) logger.warn('Could not read the saved line list', { reason: error instanceof Error ? error.message : String(error) });
+      return null;
+    });
+  lineIndexCache = { format, readAtMs: nowMs, lines };
+  return lines;
+}
+
+// Every searchable stop with its lines (stopSearch.ts), saved by each daily refresh so a cold
+// search reads one small file instead of downloading every agency's timetables.
+const STOP_SEARCH_INDEX_OBJECT = `${SNAPSHOT_ROOT}/stops.json`;
+
+export async function saveStopSearchIndexObject(body: string): Promise<void> {
+  await bucket().file(STOP_SEARCH_INDEX_OBJECT).save(body, { contentType: 'application/json', resumable: false });
+}
+
+/** The saved stop search index's text, or null when there is none or it can't be read. */
+export function readStopSearchIndexObject(): Promise<string | null> {
+  if (!remoteSnapshotsEnabled()) return Promise.resolve(null);
+  return withTimeout(bucket().file(STOP_SEARCH_INDEX_OBJECT).download(), SNAPSHOT_CHECK_TIMEOUT_MS, 'stop search index read timed out')
+    .then(([data]) => data.toString('utf8'))
+    .catch((error: unknown) => {
+      if (!isNotFound(error)) logger.warn('Could not read the stop search index', { reason: error instanceof Error ? error.message : String(error) });
+      return null;
+    });
+}
+
+// Each agency's lines as the map layers draw them (gtfsDiscovery.ts's getAgencyLines), saved by
+// each daily refresh so a cold instance answers without loading the agency's timetables.
+const mapLinesObject = (agencyId: AgencyId) => `${SNAPSHOT_ROOT}/map-lines/${agencyId}.json`;
+const mapLinesCache = new Map<AgencyId, { readAtMs: number; lines: Promise<unknown[] | null> }>();
+
+export async function saveMapLines(agencyId: AgencyId, format: number, lines: readonly unknown[]): Promise<void> {
+  await bucket().file(mapLinesObject(agencyId)).save(JSON.stringify({ format, lines }), { contentType: 'application/json', resumable: false });
+}
+
+/** The saved lines, or null when there are none of this `format` or they can't be read. Kept for a few minutes per instance. */
+export function readMapLines(agencyId: AgencyId, format: number, nowMs = Date.now()): Promise<unknown[] | null> {
+  if (!remoteSnapshotsEnabled()) return Promise.resolve(null);
+  const cached = mapLinesCache.get(agencyId);
+  if (cached && nowMs - cached.readAtMs < MANIFEST_CHECK_INTERVAL_MS) return cached.lines;
+  const lines = withTimeout(bucket().file(mapLinesObject(agencyId)).download(), SNAPSHOT_CHECK_TIMEOUT_MS, 'map lines read timed out')
+    .then(([data]) => {
+      const parsed = JSON.parse(data.toString('utf8')) as { format?: unknown; lines?: unknown };
+      return parsed.format === format && Array.isArray(parsed.lines) && parsed.lines.length > 0 ? parsed.lines : null;
+    })
+    .catch((error: unknown) => {
+      if (!isNotFound(error)) logger.warn('Could not read the saved map lines', { agencyId, reason: error instanceof Error ? error.message : String(error) });
+      return null;
+    });
+  mapLinesCache.set(agencyId, { readAtMs: nowMs, lines });
+  return lines;
+}
+
+// The nearby index (gtfsNearbyIndex.ts): per agency, what a nearby search reads, saved by each
+// daily refresh so a search reads a small file instead of downloading the agency's timetables.
+const NEARBY_INDEX_ROOT = `${SNAPSHOT_ROOT}/nearby`;
+const NEARBY_INDEX_NAME = /^[a-z0-9-]+\.json$/;
+
+function nearbyIndexObject(name: string): string {
+  if (!NEARBY_INDEX_NAME.test(name)) throw new Error(`Invalid nearby index name: ${name}`);
+  return `${NEARBY_INDEX_ROOT}/${name}`;
+}
+
+/** Saves one nearby index file ("<agencyId>.json", or "coverage.json" last). */
+export async function saveNearbyIndexObject(name: string, body: string): Promise<void> {
+  await bucket().file(nearbyIndexObject(name)).save(body, { contentType: 'application/json', resumable: false });
+}
+
+/** One nearby index file's text, or null when there is none or it can't be read (the search then uses the timetables). */
+export function readNearbyIndexObject(name: string): Promise<string | null> {
+  if (!remoteSnapshotsEnabled()) return Promise.resolve(null);
+  return withTimeout(bucket().file(nearbyIndexObject(name)).download(), SNAPSHOT_CHECK_TIMEOUT_MS, 'nearby index read timed out')
+    .then(([data]) => data.toString('utf8'))
+    .catch((error: unknown) => {
+      if (!isNotFound(error)) logger.warn('Could not read the nearby index', { file: name, reason: error instanceof Error ? error.message : String(error) });
+      return null;
+    });
+}
+
+// Every agency's routing timetable in one file (plannerPack.ts), for a cold trip planner.
+const PLANNER_PACK_OBJECT = `${SNAPSHOT_ROOT}/planner.bin`;
+
+export async function savePlannerPackObject(body: Buffer): Promise<void> {
+  await bucket().file(PLANNER_PACK_OBJECT).save(body, { contentType: 'application/octet-stream', resumable: false });
+}
+
+/** The planner pack, or null when there is none or it can't be read. */
+export function readPlannerPackObject(): Promise<Buffer | null> {
+  if (!remoteSnapshotsEnabled()) return Promise.resolve(null);
+  return withTimeout(bucket().file(PLANNER_PACK_OBJECT).download(), SNAPSHOT_CHECK_TIMEOUT_MS, 'planner pack read timed out')
+    .then(([data]) => data)
+    .catch((error: unknown) => {
+      if (!isNotFound(error)) logger.warn('Could not read the planner pack', { reason: error instanceof Error ? error.message : String(error) });
+      return null;
+    });
+}
+
+// Each route's line and stops (gtfsRouteShapes.ts), one small file per route.
+const routeShapeObject = (agencyId: AgencyId, routeId: string) => `${SNAPSHOT_ROOT}/route-shapes/${agencyId}/${encodeURIComponent(routeId)}.json`;
+
+export async function saveRouteShapeObject(agencyId: AgencyId, routeId: string, body: string): Promise<void> {
+  await bucket().file(routeShapeObject(agencyId, routeId)).save(body, { contentType: 'application/json', resumable: false });
+}
+
+/** One route's saved file, or null when there is none or it can't be read. */
+export function readRouteShapeObject(agencyId: AgencyId, routeId: string): Promise<string | null> {
+  if (!remoteSnapshotsEnabled()) return Promise.resolve(null);
+  return withTimeout(bucket().file(routeShapeObject(agencyId, routeId)).download(), SNAPSHOT_CHECK_TIMEOUT_MS, 'route shape read timed out')
+    .then(([data]) => data.toString('utf8'))
+    .catch((error: unknown) => {
+      if (!isNotFound(error)) logger.warn('Could not read a saved route shape', { agencyId, reason: error instanceof Error ? error.message : String(error) });
+      return null;
+    });
+}
+
+const snapshotVersionCache = new Map<AgencyId, { readAtMs: number; version: Promise<string | null> }>();
+
+/**
+ * The version of the agency's published snapshot, checked at most every few minutes per instance,
+ * or null when there is none or it can't be read. Saved files built from an older version aren't used.
+ */
+export function currentSnapshotVersion(agencyId: AgencyId, nowMs = Date.now()): Promise<string | null> {
+  if (!remoteSnapshotsEnabled()) return Promise.resolve(null);
+  const cached = snapshotVersionCache.get(agencyId);
+  if (cached && nowMs - cached.readAtMs < MANIFEST_CHECK_INTERVAL_MS) return cached.version;
+  const version = withTimeout(readCurrentManifest(agencyId), SNAPSHOT_CHECK_TIMEOUT_MS, 'GTFS manifest check timed out')
+    .then((current) => current.manifest?.version ?? null)
+    .catch(() => null);
+  snapshotVersionCache.set(agencyId, { readAtMs: nowMs, version });
+  return version;
 }
 
 /** The published snapshot's identity and age, or why there is none (admin status page). */
@@ -1612,7 +1780,7 @@ function assertExtractedMatchesManifest(extracted: ExtractedGtfsArchive, manifes
 }
 
 // A prepared archive holds only these files; anything else (or any nested path) is rejected.
-const DERIVED_ENTRY_PATTERN = /^(?:manifest\.json|stop-indexes\.json|route-files\.json|(?:stop_times|geometry)\/[^/\\]+\.json)$/;
+const DERIVED_ENTRY_PATTERN = /^(?:manifest\.json|stop-indexes\.json|route-files\.json|routing\.bin|(?:stop_times|geometry)\/[^/\\]+\.json)$/;
 
 /**
  * The snapshot's prepared files, verified against its manifest, or undefined (logged) when they
@@ -1655,25 +1823,104 @@ async function tryLoadDerivedFiles(
   }
 }
 
-/**
- * Moves a staged snapshot directory into its content-addressed place. Windows reports an
- * existing target as EPERM rather than ENOTEMPTY, and can briefly lock just-written folders
- * (antivirus, search indexer), so a locked rename onto a missing target is retried.
- */
-async function renameIntoPlace(stagingDir: string, dataDir: string): Promise<void> {
+type HydratedFile = { size: number; sha256: string };
+const snapshotInstallations = new Map<string, Promise<void>>();
+
+/** A content-addressed name alone does not establish that a prior hydration completed. */
+async function cachedSnapshotMatches(dataDir: string, expected: ReadonlyMap<string, HydratedFile>): Promise<boolean> {
+  try {
+    if (!(await lstat(dataDir)).isDirectory()) return false;
+    let files = 0;
+    const checkDirectory = async (directory: string, prefix = ''): Promise<boolean> => {
+      for (const entry of await readdir(directory, { withFileTypes: true })) {
+        const name = join(prefix, entry.name);
+        const path = join(directory, entry.name);
+        if (entry.isDirectory()) {
+          if (!(await checkDirectory(path, name))) return false;
+          continue;
+        }
+        const file = expected.get(name);
+        if (!entry.isFile() || !file) return false;
+        const info = await lstat(path);
+        if (!info.isFile() || info.size !== file.size) return false;
+        const hash = createHash('sha256');
+        // Hash one file at a time without keeping another copy of a large timetable in memory.
+        for await (const chunk of createReadStream(path)) hash.update(chunk);
+        if (hash.digest('hex') !== file.sha256) return false;
+        files += 1;
+      }
+      return true;
+    };
+    return await checkDirectory(dataDir) && files === expected.size;
+  } catch {
+    return false;
+  }
+}
+
+const transientRenameError = (error: unknown) => ['EPERM', 'EBUSY', 'EACCES'].includes((error as NodeJS.ErrnoException | null)?.code ?? '');
+
+/** Install a fully written snapshot, repairing incomplete/corrupt destinations rather than trusting their name. */
+async function installSnapshot(stagingDir: string, dataDir: string, expected: ReadonlyMap<string, HydratedFile>): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
     try {
       await rename(stagingDir, dataDir);
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
-      // Another hydration in this instance won the race for the same content-addressed path.
-      if (code === 'EEXIST' || code === 'ENOTEMPTY') return;
-      if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') throw error;
-      if (existsSync(dataDir)) return;
+      if (!['EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EISDIR'].includes(code ?? '') && !transientRenameError(error)) throw error;
+      if (await cachedSnapshotMatches(dataDir, expected)) return;
       if (attempt >= 10) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      // Do not merge files into a directory readers might observe half repaired. Move the invalid
+      // root aside, then publish the verified staging directory in one rename. A previous active
+      // snapshot has a different version/path and remains untouched until preparation activates us.
+      const invalidDir = join(dirname(dataDir), `.${basename(dataDir)}.${randomUUID()}.invalid`);
+      try {
+        await rename(dataDir, invalidDir);
+      } catch (moveError) {
+        if ((moveError as NodeJS.ErrnoException | null)?.code !== 'ENOENT' && !transientRenameError(moveError)) throw moveError;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        continue;
+      }
+      try {
+        await rename(stagingDir, dataDir);
+      } catch (installError) {
+        // Preserve the old directory if publishing the replacement failed. Another process may
+        // already have published its own valid copy; never remove that winner during rollback.
+        if (await cachedSnapshotMatches(dataDir, expected)) {
+          await removeInvalidSnapshot(invalidDir);
+          return;
+        }
+        if (!existsSync(dataDir)) await rename(invalidDir, dataDir);
+        if (!transientRenameError(installError)) throw installError;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        continue;
+      }
+      await removeInvalidSnapshot(invalidDir);
+      return;
     }
+  }
+}
+
+async function removeInvalidSnapshot(dataDir: string): Promise<void> {
+  try {
+    await rm(dataDir, { recursive: true, force: true });
+  } catch (error) {
+    logger.warn('Could not remove a replaced invalid GTFS snapshot cache', {
+      event: 'gtfs_snapshot_cache_prune_failed',
+      reason: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/** Late timed-out hydrations can overlap a retry; serialize validation/repair of the same disk root. */
+async function renameIntoPlace(stagingDir: string, dataDir: string, expected: ReadonlyMap<string, HydratedFile>): Promise<void> {
+  const previous = snapshotInstallations.get(dataDir) ?? Promise.resolve();
+  const installation = previous.catch(() => undefined).then(() => installSnapshot(stagingDir, dataDir, expected));
+  snapshotInstallations.set(dataDir, installation);
+  try {
+    await installation;
+  } finally {
+    if (snapshotInstallations.get(dataDir) === installation) snapshotInstallations.delete(dataDir);
   }
 }
 
@@ -1705,14 +1952,16 @@ async function hydrateManifest(manifest: GtfsSnapshotManifest): Promise<Hydrated
     // With prepared files, leave the raw stop times out (as a deploy does): the loaders then read
     // only the prepared files, and /tmp (held in memory) stays about the size it was before.
     const rawFiles = [...extracted.files].filter(([name]) => !derivedFiles || name !== 'stop_times.txt');
+    const expectedFiles = new Map<string, HydratedFile>(rawFiles.map(([name, data]) => [name, { size: data.length, sha256: sha256(data) }]));
     await Promise.all(rawFiles.map(([name, data]) => writeFile(join(stagingDir, name), data)));
     if (derivedFiles) {
       for (const dir of new Set([...derivedFiles.keys()].map((name) => dirname(join(stagingDir, DERIVED_DIR, name))))) {
         await mkdir(dir, { recursive: true });
       }
       await Promise.all([...derivedFiles].map(([name, data]) => writeFile(join(stagingDir, DERIVED_DIR, name), data)));
+      for (const [name, data] of derivedFiles) expectedFiles.set(join(DERIVED_DIR, name), { size: data.length, sha256: sha256(data) });
     }
-    await renameIntoPlace(stagingDir, dataDir);
+    await renameIntoPlace(stagingDir, dataDir, expectedFiles);
   } finally {
     await rm(stagingDir, { recursive: true, force: true });
   }
@@ -1743,13 +1992,14 @@ async function checkForSnapshot(
 export async function hydrateCurrentGtfsSnapshot(
   agencyId: AgencyId,
   nowMs = Date.now(),
-  snapshotCheckTimeoutMs = SNAPSHOT_CHECK_TIMEOUT_MS,
+  timeoutMs?: number,
 ): Promise<HydratedGtfsSnapshot | null> {
   if (!remoteSnapshotsEnabled()) return null;
 
   const previous = snapshotStates.get(agencyId) ?? { checkedAtMs: 0, snapshot: null };
   if (previous.inFlight) return previous.inFlight;
   if (nowMs - previous.checkedAtMs < MANIFEST_CHECK_INTERVAL_MS) return previous.snapshot;
+  const snapshotCheckTimeoutMs = timeoutMs ?? (previous.snapshot ? SNAPSHOT_CHECK_TIMEOUT_MS : FIRST_SNAPSHOT_CHECK_TIMEOUT_MS);
 
   // Share the handled promise, not the raw storage operation. Every concurrent caller must
   // resolve to the same last-good/bundled fallback when Storage fails.
@@ -1782,7 +2032,10 @@ export async function hydrateCurrentGtfsSnapshot(
 
 /** Unit-test isolation only. */
 export function resetGtfsSnapshotStateForTests(): void {
+  mapLinesCache.clear();
   snapshotStates.clear();
+  lineIndexCache = undefined;
+  snapshotVersionCache.clear();
   storageBucketForTests = undefined;
   derivedArchiveBuilderForTests = undefined;
 }

@@ -6,6 +6,12 @@ const test = require('node:test');
 
 const { unzipSync, zipSync, strToU8 } = require('fflate');
 
+// Snapshot names are content-addressed and survive a process. Each case owns its whole temporary
+// root so an older run (or a parallel test file) cannot supply a partial fixture directory.
+const originalTempEnvironment = Object.fromEntries(['TMPDIR', 'TMP', 'TEMP'].map((key) => [key, process.env[key]]));
+const testTempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pathly-gtfs-tests-'));
+let caseTempRoot;
+
 const { refreshGtfsStaticData } = require('../lib');
 const { AGENCY_CONFIGS } = require('../lib/gtfsAgencies');
 const {
@@ -18,14 +24,17 @@ const {
   fillTripDirections,
   hydrateCurrentGtfsSnapshot,
   parseGtfsSnapshotManifest,
+  readLineIndex,
   refreshAllGtfsSnapshots,
   refreshGtfsSnapshot,
   resetGtfsSnapshotStateForTests,
+  saveLineIndex,
   setGtfsDerivedArchiveBuilderForTests,
   setGtfsSnapshotBucketForTests,
   validateAgencySnapshotContract,
 } = require('../lib/gtfsSnapshots');
 const {
+  agencySnapshotVersion,
   loadAgencyShapes,
   loadAgencyStaticData,
   loadGlobalStopRouteIndex,
@@ -48,8 +57,12 @@ function validFiles() {
   };
 }
 
+// A fixed file time: zips otherwise carry the current time (in 2 s steps), so the same feed zipped
+// twice a moment apart would hash as a different version.
+const ZIP_MTIME = new Date('2026-01-01T00:00:00Z');
+
 function archive(files = validFiles()) {
-  return zipSync(files, { level: 1 });
+  return zipSync(files, { level: 1, mtime: ZIP_MTIME });
 }
 
 function currentLirrFiles(routeName = 'Port Jefferson') {
@@ -70,6 +83,7 @@ function currentLirrFiles(routeName = 'Port Jefferson') {
 }
 
 const AGENCY_FIXTURES = {
+  metronorth: [{ routeId: '3', stopIds: ['1', '2'] }],
   subway: [
     { routeId: 'E', stopIds: ['G06S', 'G06N'] },
     { routeId: '7', stopIds: ['701S', '701N'] },
@@ -88,13 +102,14 @@ const AGENCY_FIXTURES = {
   busco: [{ routeId: 'BXM10', stopIds: ['600', '601'] }],
   nycferry: [{ routeId: 'ER', stopIds: ['87', '20'] }],
   siferry: [{ routeId: 'SIF', stopIds: ['stgeorge', 'whitehall'] }],
+  path: [{ routeId: '862', stopIds: ['26733', '26734'] }],
 };
 
 function currentAgencyFiles(agencyId) {
   if (agencyId === 'lirr') return currentLirrFiles();
   const fallbacks = AGENCY_FIXTURES[agencyId];
   const routes = fallbacks
-    .map(({ routeId }) => `${routeId},${routeId},${agencyId} ${routeId},112233`)
+    .map(({ routeId, routeType = '3' }) => `${routeId},${routeId},${agencyId} ${routeId},112233,${routeType}`)
     .join('\n');
   const stopIds = [...new Set(fallbacks.flatMap(({ stopIds: ids }) => ids))];
   const stops = stopIds
@@ -109,7 +124,7 @@ function currentAgencyFiles(agencyId) {
   })).join('\n');
 
   return {
-    'routes.txt': strToU8(`route_id,route_short_name,route_long_name,route_color\n${routes}\n`),
+    'routes.txt': strToU8(`route_id,route_short_name,route_long_name,route_color,route_type\n${routes}\n`),
     'stops.txt': strToU8(`stop_id,stop_name,stop_lat,stop_lon\n${stops}\n`),
     'trips.txt': strToU8(`trip_id,route_id,service_id,direction_id,trip_headsign\n${trips}\n`),
     'stop_times.txt': strToU8(
@@ -180,8 +195,24 @@ async function waitFor(predicate) {
 }
 
 test.beforeEach(() => {
+  caseTempRoot = fs.mkdtempSync(path.join(testTempRoot, 'case-'));
+  for (const key of Object.keys(originalTempEnvironment)) process.env[key] = caseTempRoot;
   resetGtfsSnapshotStateForTests();
   resetGtfsStaticDataForTests();
+});
+
+test.afterEach(async () => {
+  resetGtfsSnapshotStateForTests();
+  resetGtfsStaticDataForTests();
+  for (const [key, value] of Object.entries(originalTempEnvironment)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  await fs.promises.rm(caseTempRoot, { recursive: true, force: true });
+});
+
+test.after(async () => {
+  await fs.promises.rm(testTempRoot, { recursive: true, force: true });
 });
 
 test('extracts and validates only the GTFS files the runtime consumes', () => {
@@ -661,6 +692,280 @@ test('activates new remote snapshots through the static-data readers and keeps t
     if (originalOverride === undefined) delete process.env.GTFS_USE_CLOUD_STORAGE;
     else process.env.GTFS_USE_CLOUD_STORAGE = originalOverride;
   }
+});
+
+test('repairs an incomplete snapshot directory before activating it, without mixing in stale derived files', async () => {
+  const fakeBucket = new FakeBucket();
+  setGtfsSnapshotBucketForTests(fakeBucket);
+  const originalOverride = process.env.GTFS_USE_CLOUD_STORAGE;
+  process.env.GTFS_USE_CLOUD_STORAGE = 'true';
+  try {
+    await withLirrFeed(() => refreshGtfsSnapshot('lirr'));
+    const manifest = currentManifest(fakeBucket);
+    const dataDir = path.join(os.tmpdir(), 'pathly-gtfs', 'lirr', manifest.version);
+    fs.mkdirSync(path.join(dataDir, 'derived'), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'derived', 'stale.json'), '{}');
+
+    await prepareAgencyStaticData('lirr', 1_000_000);
+
+    assert.equal(loadAgencyStaticData('lirr').routesById.get('10').name, 'Port Jefferson');
+    assert.equal(fs.existsSync(path.join(dataDir, 'derived', 'stale.json')), false);
+    assert.equal(fs.existsSync(path.join(dataDir, 'derived', 'stop-indexes.json')), true);
+    assert.deepEqual(fs.readdirSync(path.dirname(dataDir)), [manifest.version], 'staging/quarantine folders are removed');
+  } finally {
+    if (originalOverride === undefined) delete process.env.GTFS_USE_CLOUD_STORAGE;
+    else process.env.GTFS_USE_CLOUD_STORAGE = originalOverride;
+  }
+});
+
+test('reuses a complete cache but repairs same-size corrupt raw and prepared files on a later hydration', async () => {
+  const fakeBucket = new FakeBucket();
+  setGtfsSnapshotBucketForTests(fakeBucket);
+  const originalOverride = process.env.GTFS_USE_CLOUD_STORAGE;
+  process.env.GTFS_USE_CLOUD_STORAGE = 'true';
+  try {
+    await withLirrFeed(() => refreshGtfsSnapshot('lirr'));
+    const first = await hydrateCurrentGtfsSnapshot('lirr', 1_000_000);
+    const routes = path.join(first.dataDir, 'routes.txt');
+    const geometry = path.join(first.dataDir, 'derived', 'geometry', '10.json');
+    const originalRoutes = fs.readFileSync(routes);
+    const originalGeometry = fs.readFileSync(geometry);
+    const originalInode = fs.statSync(routes).ino;
+    const hydrateAgain = async () => {
+      resetGtfsSnapshotStateForTests();
+      resetGtfsStaticDataForTests();
+      setGtfsSnapshotBucketForTests(fakeBucket);
+      await prepareAgencyStaticData('lirr', 1_000_000);
+    };
+
+    await hydrateAgain();
+    assert.equal(fs.statSync(routes).ino, originalInode, 'an intact cache is reused, not rewritten');
+    const badRoutes = Buffer.from(originalRoutes);
+    badRoutes[badRoutes.indexOf('Port Jefferson')] = 'X'.charCodeAt(0);
+    fs.writeFileSync(routes, badRoutes);
+    await hydrateAgain();
+    assert.deepEqual(fs.readFileSync(routes), originalRoutes, 'same-size raw corruption must be detected by its hash');
+    assert.equal(loadAgencyStaticData('lirr').routesById.get('10').name, 'Port Jefferson');
+
+    const badGeometry = Buffer.from(originalGeometry);
+    badGeometry[0] ^= 1;
+    fs.writeFileSync(geometry, badGeometry);
+    await hydrateAgain();
+    assert.deepEqual(fs.readFileSync(geometry), originalGeometry, 'prepared-file contents are validated too');
+  } finally {
+    if (originalOverride === undefined) delete process.env.GTFS_USE_CLOUD_STORAGE;
+    else process.env.GTFS_USE_CLOUD_STORAGE = originalOverride;
+  }
+});
+
+test('overlapping hydrations repair one content-addressed cache without deleting the valid winner', async () => {
+  const fakeBucket = new FakeBucket();
+  setGtfsSnapshotBucketForTests(fakeBucket);
+  const originalOverride = process.env.GTFS_USE_CLOUD_STORAGE;
+  process.env.GTFS_USE_CLOUD_STORAGE = 'true';
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const pending = [];
+  try {
+    await withLirrFeed(() => refreshGtfsSnapshot('lirr'));
+    const manifest = currentManifest(fakeBucket);
+    const dataDir = path.join(os.tmpdir(), 'pathly-gtfs', 'lirr', manifest.version);
+    fs.mkdirSync(path.join(dataDir, 'derived'), { recursive: true });
+    const file = fakeBucket.file.bind(fakeBucket);
+    let downloads = 0;
+    fakeBucket.file = (name, options) => {
+      const object = file(name, options);
+      return name !== manifest.archiveObject ? object : { ...object, download: async () => {
+        downloads += 1;
+        await gate;
+        return object.download();
+      } };
+    };
+    pending.push(hydrateCurrentGtfsSnapshot('lirr', 1_000_000));
+    await waitFor(() => downloads === 1);
+    // Emulate a retry after the earlier handled check has timed out: its Storage work can finish
+    // late, so both hydrations may reach the same disk destination independently.
+    resetGtfsSnapshotStateForTests();
+    setGtfsSnapshotBucketForTests(fakeBucket);
+    pending.push(hydrateCurrentGtfsSnapshot('lirr', 1_000_000));
+    await waitFor(() => downloads === 2);
+    release();
+    const snapshots = await Promise.all(pending);
+    assert.equal(snapshots[0].dataDir, snapshots[1].dataDir);
+    assert.equal(fs.readFileSync(path.join(dataDir, 'routes.txt'), 'utf8').includes('Port Jefferson'), true);
+    assert.equal(fs.existsSync(path.join(dataDir, 'derived', 'geometry', '10.json')), true);
+    assert.deepEqual(fs.readdirSync(path.dirname(dataDir)), [manifest.version]);
+  } finally {
+    release();
+    await Promise.allSettled(pending);
+    if (originalOverride === undefined) delete process.env.GTFS_USE_CLOUD_STORAGE;
+    else process.env.GTFS_USE_CLOUD_STORAGE = originalOverride;
+  }
+});
+
+test('a failed corrupt-cache replacement keeps the active last-good snapshot and rolls back its disk move', async (t) => {
+  const fakeBucket = new FakeBucket();
+  setGtfsSnapshotBucketForTests(fakeBucket);
+  const originalOverride = process.env.GTFS_USE_CLOUD_STORAGE;
+  process.env.GTFS_USE_CLOUD_STORAGE = 'true';
+  try {
+    await withLirrFeed(() => refreshGtfsSnapshot('lirr'), currentLirrFiles('Last good feed'));
+    await prepareAgencyStaticData('lirr', 1_000_000);
+    const oldVersion = agencySnapshotVersion('lirr');
+    const oldDir = path.join(os.tmpdir(), 'pathly-gtfs', 'lirr', oldVersion);
+    const oldData = loadAgencyStaticData('lirr');
+    await withLirrFeed(() => refreshGtfsSnapshot('lirr'), currentLirrFiles('Next feed'));
+    const nextVersion = currentManifest(fakeBucket).version;
+    const nextDir = path.join(os.tmpdir(), 'pathly-gtfs', 'lirr', nextVersion);
+    fs.mkdirSync(path.join(nextDir, 'derived'), { recursive: true });
+    const promises = require('node:fs/promises');
+    const rename = promises.rename;
+    let installs = 0;
+    t.mock.method(promises, 'rename', async (from, to) => {
+      if (to === nextDir && path.basename(from).endsWith('.tmp')) {
+        installs += 1;
+        if (installs === 2) throw Object.assign(new Error('fixture disk failure'), { code: 'EIO' });
+      }
+      return rename(from, to);
+    });
+
+    await prepareAgencyStaticData('lirr', 1_300_001);
+
+    assert.equal(installs, 2, 'the failure is after the invalid destination was moved aside');
+    assert.equal(agencySnapshotVersion('lirr'), oldVersion);
+    assert.equal(loadAgencyStaticData('lirr'), oldData);
+    assert.equal(fs.existsSync(oldDir), true, 'failed replacement must not prune the active root');
+    assert.equal(fs.existsSync(path.join(nextDir, 'derived')), true, 'the failed move is rolled back');
+    assert.deepEqual(fs.readdirSync(path.dirname(nextDir)).sort(), [oldVersion, nextVersion].sort());
+  } finally {
+    if (originalOverride === undefined) delete process.env.GTFS_USE_CLOUD_STORAGE;
+    else process.env.GTFS_USE_CLOUD_STORAGE = originalOverride;
+  }
+});
+
+/** Two published versions, with the second archive held until the test releases Storage. */
+async function withPendingPreparation(body) {
+  const fakeBucket = new FakeBucket();
+  setGtfsSnapshotBucketForTests(fakeBucket);
+  const originalOverride = process.env.GTFS_USE_CLOUD_STORAGE;
+  process.env.GTFS_USE_CLOUD_STORAGE = 'true';
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let entered;
+  const blocked = new Promise((resolve) => { entered = resolve; });
+  const preparing = [];
+  const files = (name, latitude) => ({
+    ...currentLirrFiles(name),
+    'shapes.txt': strToU8(`shape_id,shape_pt_lat,shape_pt_lon,shape_pt_sequence\nrequest-shape,${latitude},-73.1,1\n`),
+  });
+  try {
+    await withLirrFeed(() => refreshGtfsSnapshot('lirr'), files('Request boundary old feed', 40.1));
+    await prepareAgencyStaticData('lirr', 1_000_000);
+    const oldVersion = agencySnapshotVersion('lirr');
+    const oldDir = path.join(os.tmpdir(), 'pathly-gtfs', 'lirr', oldVersion);
+    const oldData = loadAgencyStaticData('lirr');
+    const oldShapes = loadAgencyShapes('lirr');
+    await withLirrFeed(() => refreshGtfsSnapshot('lirr'), files('Request boundary new feed', 40.2));
+    const nextManifest = currentManifest(fakeBucket);
+    const file = fakeBucket.file.bind(fakeBucket);
+    let downloads = 0;
+    fakeBucket.file = (name, options) => {
+      const object = file(name, options);
+      if (name !== nextManifest.archiveObject) return object;
+      return { ...object, download: async () => {
+        downloads += 1;
+        entered();
+        await gate;
+        return object.download();
+      } };
+    };
+    await body({
+      oldVersion, oldDir, oldData, oldShapes, nextVersion: nextManifest.version,
+      blocked, release, downloads: () => downloads,
+      prepare: (options) => {
+        const result = prepareAgencyStaticData('lirr', 1_300_001, options);
+        preparing.push(result);
+        return result;
+      },
+    });
+  } finally {
+    release();
+    await Promise.allSettled(preparing);
+    if (originalOverride === undefined) delete process.env.GTFS_USE_CLOUD_STORAGE;
+    else process.env.GTFS_USE_CLOUD_STORAGE = originalOverride;
+  }
+}
+
+test('bounded preparation does not activate, clear caches or prune after its request is aborted', async () => {
+  await withPendingPreparation(async (state) => {
+    const controller = new AbortController();
+    const preparing = state.prepare({ signal: controller.signal, deadlineMs: Date.now() + 60_000 });
+    await state.blocked;
+    controller.abort();
+    state.release();
+    await preparing;
+
+    assert.equal(agencySnapshotVersion('lirr'), state.oldVersion, 'canceled preparation must leave the active version unchanged');
+    assert.equal(loadAgencyStaticData('lirr'), state.oldData, 'the active static-data cache must not be cleared');
+    assert.equal(loadAgencyShapes('lirr'), state.oldShapes, 'the active shape cache must not be cleared');
+    assert.equal(fs.existsSync(state.oldDir), true, 'the active directory must not be pruned');
+
+    await state.prepare({ deadlineMs: Date.now() + 60_000 });
+    assert.equal(agencySnapshotVersion('lirr'), state.nextVersion, 'a later request may activate the hydrated snapshot');
+    assert.equal(loadAgencyStaticData('lirr').routesById.get('10').name, 'Request boundary new feed');
+    assert.deepEqual(loadAgencyShapes('lirr').get('request-shape'), [{ lat: 40.2, lon: -73.1 }]);
+    assert.equal(state.downloads(), 1, 'the later request reuses the completed hydration');
+    assert.equal(fs.existsSync(state.oldDir), false, 'only the later live request prunes the retired directory');
+  });
+});
+
+test('bounded preparation skips hydration and activation for an already expired deadline', async () => {
+  await withPendingPreparation(async (state) => {
+    state.release();
+    await state.prepare({ deadlineMs: Date.now() - 1 });
+    assert.equal(agencySnapshotVersion('lirr'), state.oldVersion, 'an expired request cannot replace the active snapshot');
+    assert.equal(loadAgencyStaticData('lirr'), state.oldData);
+    assert.equal(fs.existsSync(state.oldDir), true);
+    assert.equal(state.downloads(), 0, 'an expired request must not start a new Storage read');
+  });
+});
+
+test('bounded preparation does not activate when its deadline expires during hydration', async (t) => {
+  await withPendingPreparation(async (state) => {
+    const deadlineMs = Date.now() + 1_000;
+    const preparing = state.prepare({ deadlineMs });
+    await state.blocked;
+    // Simulate elapsed request time without waiting on a real timer or aborting shared Storage.
+    t.mock.method(Date, 'now', () => deadlineMs + 1);
+    state.release();
+    await preparing;
+
+    assert.equal(agencySnapshotVersion('lirr'), state.oldVersion, 'expiry during hydration must prevent activation');
+    assert.equal(loadAgencyStaticData('lirr'), state.oldData);
+    assert.equal(fs.existsSync(state.oldDir), true);
+    await state.prepare({ deadlineMs: deadlineMs + 60_000 });
+    assert.equal(agencySnapshotVersion('lirr'), state.nextVersion);
+    assert.equal(state.downloads(), 1);
+  });
+});
+
+test('bounded preparation cancellation does not invalidate a newer request sharing hydration', async () => {
+  await withPendingPreparation(async (state) => {
+    const older = new AbortController();
+    const newer = new AbortController();
+    const oldRequest = state.prepare({ signal: older.signal, deadlineMs: Date.now() + 60_000 });
+    await state.blocked;
+    const newRequest = state.prepare({ signal: newer.signal, deadlineMs: Date.now() + 60_000 });
+    older.abort();
+    state.release();
+    await Promise.all([oldRequest, newRequest]);
+
+    assert.equal(newer.signal.aborted, false);
+    assert.equal(agencySnapshotVersion('lirr'), state.nextVersion);
+    assert.equal(loadAgencyStaticData('lirr').routesById.get('10').name, 'Request boundary new feed');
+    assert.equal(state.downloads(), 1, 'requests share hydration without sharing cancellation ownership');
+    assert.equal(fs.existsSync(state.oldDir), false);
+  });
 });
 
 /** Runs `body` with every GTFS download answered by `files` (LIRR's fixture by default). */
@@ -1214,5 +1519,152 @@ test('downloads the Staten Island Ferry with a browser User-Agent and publishes 
     assert.equal(await refreshGtfsSnapshot('siferry'), 'unchanged');
   } finally {
     global.fetch = originalFetch;
+  }
+});
+
+test('the saved line list is read back only in the format it was built for', async () => {
+  const fakeBucket = new FakeBucket();
+  setGtfsSnapshotBucketForTests(fakeBucket);
+  process.env.GTFS_USE_CLOUD_STORAGE = 'true';
+  try {
+    assert.equal(await readLineIndex(1), null);
+    const lines = [{ agencyId: 'lirr', routeId: '1', shortName: 'Babylon' }];
+    await saveLineIndex(1, lines);
+    resetGtfsSnapshotStateForTests();
+    setGtfsSnapshotBucketForTests(fakeBucket);
+    assert.deepEqual(await readLineIndex(1), lines);
+    // A deploy that changed how lines are built ignores the old list.
+    assert.equal(await readLineIndex(2), null);
+    // Unreadable contents fall back to building the list.
+    fakeBucket.objects.set('gtfs/v1/lines.json', { data: Buffer.from('not json'), generation: '9' });
+    resetGtfsSnapshotStateForTests();
+    setGtfsSnapshotBucketForTests(fakeBucket);
+    assert.equal(await readLineIndex(1), null);
+  } finally {
+    delete process.env.GTFS_USE_CLOUD_STORAGE;
+  }
+});
+
+test('an agency\'s saved map lines are read back, and another format or unreadable file is ignored', async () => {
+  const { readMapLines, saveMapLines } = require('../lib/gtfsSnapshots');
+  const fakeBucket = new FakeBucket();
+  const fresh = () => {
+    resetGtfsSnapshotStateForTests();
+    setGtfsSnapshotBucketForTests(fakeBucket);
+  };
+  process.env.GTFS_USE_CLOUD_STORAGE = 'true';
+  try {
+    fresh();
+    assert.equal(await readMapLines('lirr', 1), null);
+    const lines = [{ routeId: '1', color: '#00985F', paths: ['abc'] }];
+    await saveMapLines('lirr', 1, lines);
+    fresh();
+    assert.deepEqual(await readMapLines('lirr', 1), lines);
+    fresh();
+    assert.equal(await readMapLines('lirr', 2), null);
+    fakeBucket.objects.set('gtfs/v1/map-lines/lirr.json', { data: Buffer.from('not json'), generation: '9' });
+    fresh();
+    assert.equal(await readMapLines('lirr', 1), null);
+  } finally {
+    delete process.env.GTFS_USE_CLOUD_STORAGE;
+    resetGtfsSnapshotStateForTests();
+  }
+});
+
+test('the nearby index is read only while it matches the published snapshot', async () => {
+  const { saveNearbyIndexObject } = require('../lib/gtfsSnapshots');
+  const { nearbyIndexSource, resetNearbyIndexStateForTests } = require('../lib/gtfsNearbyIndex');
+  const fakeBucket = new FakeBucket();
+  setGtfsSnapshotBucketForTests(fakeBucket);
+  resetNearbyIndexStateForTests();
+  const bytes = archive(currentLirrFiles());
+  const originalFetch = global.fetch;
+  global.fetch = async () => new Response(bytes);
+  process.env.GTFS_USE_CLOUD_STORAGE = 'true';
+  const fallbackLoads = [];
+  const fallback = {
+    mayHaveStationsWithin: () => true,
+    load: async (agencyId) => {
+      fallbackLoads.push(agencyId);
+      return null;
+    },
+  };
+  const saveIndex = async (snapshotVersion) => {
+    const file = {
+      format: 1,
+      agencyId: 'lirr',
+      snapshotVersion,
+      stops: [['s1', 'Stony Brook', 40.9204, -73.1283]],
+      stations: [[0, ['10']]],
+      routes: [['10', 'Port Jefferson Branch', 'PJ', '#00985F', ['Port Jefferson', [[0, 0]]], ['Penn Station', [[0, 12]]]]],
+    };
+    await saveNearbyIndexObject('lirr.json', JSON.stringify(file));
+    await saveNearbyIndexObject('coverage.json', JSON.stringify({ format: 1, builtAt: 'now', agencies: { lirr: { snapshotVersion, cells: [4092, -7313] } } }));
+    resetNearbyIndexStateForTests();
+  };
+  try {
+    // No index yet: the timetables are read.
+    assert.equal(await (await nearbyIndexSource(fallback)).load('lirr'), null);
+    assert.deepEqual(fallbackLoads, ['lirr']);
+
+    assert.equal(await refreshGtfsSnapshot('lirr'), 'published');
+    const { version } = JSON.parse(fakeBucket.objects.get('gtfs/v1/lirr/current.json').data.toString('utf8'));
+    await saveIndex(version);
+    const source = await nearbyIndexSource(fallback);
+    const data = await source.load('lirr');
+    assert.deepEqual(data.stations, [{ stopId: 's1', stopName: 'Stony Brook', lat: 40.9204, lon: -73.1283, routeIds: ['10'] }]);
+    assert.equal((await data.route('10')).directions[1].stops[0].stopsAhead, 12);
+    assert.equal(await source.mayHaveStationsWithin('lirr', 40.9204, -73.1283, 100), true);
+    assert.equal(await source.mayHaveStationsWithin('lirr', 40.7, -73.98, 1_600), false);
+    assert.deepEqual(fallbackLoads, ['lirr']);
+
+    // Built from an older snapshot than the one published: the timetables again.
+    await saveIndex('an-older-version');
+    assert.equal(await (await nearbyIndexSource(fallback)).load('lirr'), null);
+    assert.deepEqual(fallbackLoads, ['lirr', 'lirr']);
+  } finally {
+    global.fetch = originalFetch;
+    delete process.env.GTFS_USE_CLOUD_STORAGE;
+    resetNearbyIndexStateForTests();
+  }
+});
+
+test('saved route shapes are read only while they match the published snapshot', async () => {
+  const { saveRouteShapeObject } = require('../lib/gtfsSnapshots');
+  const { readRouteShape, ROUTE_SHAPES_FORMAT, ROUTE_SHAPES_OLDEST_FORMAT } = require('../lib/gtfsRouteShapes');
+  const fakeBucket = new FakeBucket();
+  setGtfsSnapshotBucketForTests(fakeBucket);
+  const bytes = archive(currentLirrFiles());
+  const originalFetch = global.fetch;
+  global.fetch = async () => new Response(bytes);
+  process.env.GTFS_USE_CLOUD_STORAGE = 'true';
+  const toward = { headsign: 'Port Jefferson', stops: [{ stopId: 's1', name: 'Stony Brook', lat: 40.92, lon: -73.12, offsetMinutes: 0 }] };
+  const transfers = { s1: [{ agencyId: 'suffolk', agencyDisplayName: 'Suffolk County Transit', routeId: '51', shortName: '51', color: '#0454A2' }] };
+  const save = (snapshotVersion, format = ROUTE_SHAPES_FORMAT) => saveRouteShapeObject('lirr', 'a/b', JSON.stringify({ format, snapshotVersion, directions: [toward, null], transfers: [transfers, {}], stations: { s1: { id: 's1', point: { lat: 40.92, lon: -73.12 }, published: [{ lat: 40.921, lon: -73.12 }] } } }));
+  try {
+    assert.equal(await refreshGtfsSnapshot('lirr'), 'published');
+    resetGtfsSnapshotStateForTests();
+    setGtfsSnapshotBucketForTests(fakeBucket);
+    const { version } = JSON.parse(fakeBucket.objects.get('gtfs/v1/lirr/current.json').data.toString('utf8'));
+    assert.equal(await readRouteShape('lirr', 'a/b', 0), null);
+    await save(version);
+    assert.ok(fakeBucket.objects.has('gtfs/v1/route-shapes/lirr/a%2Fb.json'), 'a route id never adds a folder');
+    const saved = await readRouteShape('lirr', 'a/b', 0);
+    assert.deepEqual([saved.geometry, saved.transfers], [toward, transfers]);
+    const { withStopEntrances } = require('../lib/stationEntrances');
+    assert.equal(withStopEntrances('lirr', toward.stops, saved.stations)[0].entrances[0].corner, 'N');
+    assert.equal(await readRouteShape('lirr', 'a/b', 1), null);
+    await save('an-older-version');
+    assert.equal(await readRouteShape('lirr', 'a/b', 0), null);
+    await save(version, ROUTE_SHAPES_FORMAT + 1);
+    assert.equal(await readRouteShape('lirr', 'a/b', 0), null);
+    await save(version, ROUTE_SHAPES_OLDEST_FORMAT);
+    assert.ok(await readRouteShape('lirr', 'a/b', 0), 'the last format is served until the next refresh');
+    await save(version, ROUTE_SHAPES_OLDEST_FORMAT - 1);
+    assert.equal(await readRouteShape('lirr', 'a/b', 0), null);
+  } finally {
+    global.fetch = originalFetch;
+    delete process.env.GTFS_USE_CLOUD_STORAGE;
+    resetGtfsSnapshotStateForTests();
   }
 });

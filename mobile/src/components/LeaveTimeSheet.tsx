@@ -1,6 +1,5 @@
 import { useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { formatTripTimeChoice, type TripTimeChoice } from '../data/transit';
 import { addDays, formatDateKey, nyDateKey, TRIP_TIME_ZONE, tripDayLabel, tripTimeAt } from '../data/tripPlanning';
@@ -8,6 +7,7 @@ import { appNow } from '../debug/clock';
 import { useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
 import { fontFamilies, typography } from '../theme/typography';
+import { SheetModal, SheetPanel } from './SheetPanel';
 import { Icon } from './Icon';
 import { WheelColumn } from './WheelColumn';
 import { PressableScale } from './PressableScale';
@@ -36,10 +36,10 @@ const ARRIVE_AHEAD_MINUTES = 60;
 const MAX_DAYS_AHEAD = 60;
 const newYorkClock = new Intl.DateTimeFormat('en-US', { timeZone: TRIP_TIME_ZONE, hourCycle: 'h23', hour: '2-digit', minute: '2-digit' });
 
-/** Minutes past midnight in New York (the trip time's clock) at `ms`, rounded up to 5 minutes. */
+/** Minutes past midnight in New York (the trip time's clock) at `ms`. */
 export function newYorkMinutesAt(ms: number): number {
   const parts = Object.fromEntries(newYorkClock.formatToParts(new Date(ms)).map((part) => [part.type, part.value]));
-  return (Math.ceil((Number(parts.hour) * 60 + Number(parts.minute)) / 5) * 5) % MINUTES_PER_DAY;
+  return Number(parts.hour) * 60 + Number(parts.minute);
 }
 
 type WheelTime = { hourIndex: number; minuteIndex: number; periodIndex: number };
@@ -96,11 +96,15 @@ export function LeaveTimeSheet({ onCancel, onConfirm, value, nowMs }: LeaveTimeS
     setWheel((current) => ({ ...current, ...patch }));
   };
 
+  const selectDay = (key: string) => {
+    setDate(key);
+    // Back to Today with a time already gone: the day was asked for, so the time gives way.
+    if (dayOf(key) !== key) setWheel(toWheel(startMinutes));
+  };
 
   return (
-    <Modal animationType="slide" onRequestClose={onCancel} statusBarTranslucent={true} transparent={true} visible={true}>
-      <Pressable accessibilityLabel="Close time picker" onPress={onCancel} style={styles.backdrop} testID="leave-time-backdrop" />
-      <SafeAreaView edges={['bottom']} style={styles.sheet} testID="leave-time-sheet">
+    <SheetModal backdropLabel="Close time picker" backdropTestID="leave-time-backdrop" onClose={onCancel} visible={true}>
+      <SheetPanel style={styles.sheet} testID="leave-time-sheet">
         <View style={styles.header}>
         <View accessibilityRole="tablist" style={styles.segments}>
           {modes.map((item) => {
@@ -127,7 +131,7 @@ export function LeaveTimeSheet({ onCancel, onConfirm, value, nowMs }: LeaveTimeS
         <View style={styles.wheels}>
           {/* The day on the left: a time already gone today shows as tomorrow. */}
           <View style={styles.dayWheel}>
-            <WheelColumn accessibilityLabel="Day" testID="leave-day" items={dayItems} onSelect={(index) => setDate(days[index]!)} selectedIndex={Math.max(0, days.indexOf(date))} />
+            <WheelColumn accessibilityLabel="Day" testID="leave-day" items={dayItems} onSelect={(index) => selectDay(days[index]!)} selectedIndex={Math.max(0, days.indexOf(date))} />
           </View>
           <WheelColumn accessibilityLabel="Hour" testID="leave-hour" typeable={true} items={hourItems} onSelect={(hourIndex) => updateWheel({ hourIndex })} selectedIndex={wheel.hourIndex} />
           <Text style={styles.colon}>:</Text>
@@ -142,14 +146,12 @@ export function LeaveTimeSheet({ onCancel, onConfirm, value, nowMs }: LeaveTimeS
         <PressableScale accessibilityHint={`Plans for ${preview}`} accessibilityRole="button" onPress={() => onConfirm(draft)} style={styles.done} testID="leave-time-done">
           <Text style={styles.doneText}>Done</Text>
         </PressableScale>
-      </SafeAreaView>
-
-    </Modal>
+      </SheetPanel>
+    </SheetModal>
   );
 }
 
 const createStyles = (colors: Palette) => StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: colors.scrim },
   // The app's column width, so on a wide (web) window it's a sheet rather than a full-width bar.
   sheet: {
     width: '100%',
@@ -157,8 +159,6 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     alignSelf: 'center',
     paddingHorizontal: 18,
     paddingBottom: 16,
-    borderTopLeftRadius: radii.sheet,
-    borderTopRightRadius: radii.sheet,
     backgroundColor: colors.surface,
   },
   header: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 16 },

@@ -1,13 +1,15 @@
-import { useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { DEFAULT_ALERT_HOURS, formatAlertTime, parseAlertTime, ROUTE_ALERT_OPTIONS, type AlertHours, type RouteAlertSetting } from '../data/savedRoutes';
 import { useTheme, useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
 import { fontFamilies, typography } from '../theme/typography';
+import { SheetModal, SheetPanel } from './SheetPanel';
 import { Icon } from './Icon';
 import { PressableScale } from './PressableScale';
 import { radii } from '../theme/shape';
+import { Toast, type ToastMessage } from './Toast';
 
 /** What the sheet is asking about: a line's alert setting, from route view's bell. */
 export type RouteAlertsRequest = {
@@ -20,7 +22,7 @@ export type RouteAlertsRequest = {
 type RouteAlertsPromptProps = {
   /** Null hides the sheet. */
   request: RouteAlertsRequest | null;
-  onDone: (setting: RouteAlertSetting, hours: AlertHours | undefined) => void;
+  onDone: (setting: RouteAlertSetting, hours: AlertHours | undefined) => Promise<void> | void;
   onClose: () => void;
 };
 
@@ -29,15 +31,11 @@ type RouteAlertsPromptProps = {
  * own hours, typed in. Opened from route view's bell, whether or not the line is a favorite.
  */
 export function RouteAlertsPrompt({ onClose, onDone, request }: RouteAlertsPromptProps) {
-  const styles = useThemedStyles(createStyles);
   return (
-    <Modal animationType="slide" onRequestClose={onClose} statusBarTranslucent={true} transparent={true} visible={request != null}>
-      <View style={styles.viewport}>
-        <Pressable accessibilityLabel="Close" onPress={onClose} style={styles.backdrop} testID="route-alerts-prompt-backdrop" />
-        {/* Keyed by its line, so each opening starts from that line's setting. */}
-        {request ? <AlertsForm key={request.id} onClose={onClose} onDone={onDone} request={request} /> : null}
-      </View>
-    </Modal>
+    <SheetModal backdropLabel="Close" backdropTestID="route-alerts-prompt-backdrop" onClose={onClose} visible={request != null}>
+      {/* Keyed by its line, so each opening starts from that line's setting. */}
+      {request ? <AlertsForm key={request.id} onClose={onClose} onDone={onDone} request={request} /> : null}
+    </SheetModal>
   );
 }
 
@@ -50,6 +48,11 @@ function AlertsForm({ onClose, onDone, request }: RouteAlertsPromptProps & { req
   // What's typed in each field; read as a time when it's left, and again on Done.
   const [typed, setTyped] = useState({ start: formatAlertTime(initialHours.start), end: formatAlertTime(initialHours.end) });
   const [hours, setHours] = useState<AlertHours>(initialHours);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<ToastMessage | null>(null);
+  const pending = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const read = (field: keyof AlertHours): number => parseAlertTime(typed[field]) ?? hours[field];
   // A time that doesn't read goes back to the last good one.
   const settle = (field: keyof AlertHours) => {
@@ -57,9 +60,23 @@ function AlertsForm({ onClose, onDone, request }: RouteAlertsPromptProps & { req
     setHours((current) => ({ ...current, [field]: minutes }));
     setTyped((current) => ({ ...current, [field]: formatAlertTime(minutes) }));
   };
+  const save = async () => {
+    if (pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await onDone(setting, setting === 'custom' ? { start: read('start'), end: read('end') } : undefined);
+    } catch {
+      if (mounted.current) setFeedback((current) => ({ text: 'Alert preference could not be saved. Your hours are still here. Try again.', id: (current?.id ?? 0) + 1 }));
+    } finally {
+      pending.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  };
 
   return (
-    <View accessibilityViewIsModal={true} style={styles.sheet} testID="route-alerts-prompt">
+    <SheetPanel accessibilityViewIsModal={true} style={styles.sheet} testID="route-alerts-prompt">
       <View style={styles.header}>
         <Icon color={colors.primary} name="bell" size={26} />
         <View style={styles.headerCopy}>
@@ -67,7 +84,7 @@ function AlertsForm({ onClose, onDone, request }: RouteAlertsPromptProps & { req
         </View>
         <PressableScale accessibilityLabel="Close" accessibilityRole="button" hitSlop={8} onPress={onClose} testID="route-alerts-prompt-close"><Icon name="close" size={26} /></PressableScale>
       </View>
-      <Text style={styles.label}>NOTIFY ME</Text>
+      <Text style={styles.label}>Notify me</Text>
       <View accessibilityRole="radiogroup" style={styles.options}>
         {ROUTE_ALERT_OPTIONS.map((option) => {
           const selected = option.value === setting;
@@ -76,6 +93,7 @@ function AlertsForm({ onClose, onDone, request }: RouteAlertsPromptProps & { req
               accessibilityLabel={option.label}
               accessibilityRole="radio"
               accessibilityState={{ selected }}
+              disabled={busy || undefined}
               key={option.value}
               onPress={() => setSetting(option.value)}
               style={[styles.option, selected && styles.optionSelected]}
@@ -96,6 +114,7 @@ function AlertsForm({ onClose, onDone, request }: RouteAlertsPromptProps & { req
                 accessibilityLabel={field === 'start' ? 'Alerts from' : 'Alerts until'}
                 autoCapitalize="none"
                 autoCorrect={false}
+                editable={!busy}
                 onBlur={() => settle(field)}
                 onChangeText={(text) => setTyped((current) => ({ ...current, [field]: text }))}
                 onSubmitEditing={() => settle(field)}
@@ -111,17 +130,16 @@ function AlertsForm({ onClose, onDone, request }: RouteAlertsPromptProps & { req
           ))}
         </View>
       ) : null}
-      <PressableScale accessibilityRole="button" onPress={() => onDone(setting, setting === 'custom' ? { start: read('start'), end: read('end') } : undefined)} style={styles.done} testID="route-alerts-prompt-done">
+      <PressableScale accessibilityRole="button" accessibilityState={{ busy, disabled: busy }} disabled={busy || undefined} onPress={() => void save()} style={styles.done} testID="route-alerts-prompt-done">
         <Text style={styles.doneText}>Done</Text>
       </PressableScale>
-    </View>
+      <Toast message={feedback} onHidden={() => setFeedback(null)} />
+    </SheetPanel>
   );
 }
 
 const createStyles = (colors: Palette) => StyleSheet.create({
-  viewport: { flex: 1, justifyContent: 'flex-end' },
-  backdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.scrim },
-  sheet: { width: '100%', maxWidth: 540, alignSelf: 'center', paddingHorizontal: 18, paddingTop: 18, paddingBottom: 30, borderTopLeftRadius: radii.sheet, borderTopRightRadius: radii.sheet, backgroundColor: colors.surface },
+  sheet: { width: '100%', maxWidth: 540, alignSelf: 'center', paddingHorizontal: 18, paddingTop: 18, paddingBottom: 30, backgroundColor: colors.surface },
   header: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   headerCopy: { flex: 1, minWidth: 0 },
   title: { color: colors.ink, ...typography.sectionHeading, fontSize: 18 },

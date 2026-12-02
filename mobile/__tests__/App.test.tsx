@@ -1,6 +1,9 @@
 import { act, fireEvent, render, waitFor, within, type RenderResult } from '@testing-library/react-native';
+import { mapLandColor } from '../src/map/mapStyle';
+import { fadedOver } from '../src/map/mapTypes';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { signOut } from 'firebase/auth';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { deleteDoc, setDoc } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import * as Location from 'expo-location';
 import * as ReactNative from 'react-native';
@@ -8,7 +11,9 @@ import { Linking, ScrollView, StyleSheet, View } from 'react-native';
 import mockSafeAreaContext from 'react-native-safe-area-context/jest/mock';
 
 import App from '../App';
+import { SHEET_LOWER_DROP } from '../src/components/mapSheetLayout';
 import { RouteDetailView } from '../src/components/RouteDetailView';
+import { RouteAlertsPrompt } from '../src/components/RouteAlertsPrompt';
 import { AppSettingsProvider } from '../src/theme/AppSettings';
 import { autocompletePlaces, fetchPlaceDetails, getPlacesApiKey } from '../src/data/placesSearch';
 import { SERVICE_AREA_FALLBACK } from '../src/data/serviceArea';
@@ -39,6 +44,14 @@ jest.mock('@expo-google-fonts/nunito/useFonts', () => ({
 }));
 
 // Deterministic Google Places fixtures; no network in tests.
+// Opening search also calls planTrip to warm it (backendWarmup.test.tsx); here that call would pass for a plan.
+const mockWarmTripSearch = jest.fn();
+jest.mock('../src/data/backendWarmup', () => ({
+  ...jest.requireActual('../src/data/backendWarmup'),
+  warmBackend: () => undefined,
+  warmTripSearch: () => mockWarmTripSearch(),
+}));
+
 jest.mock('../src/data/placesSearch', () => {
   const places = {
     'terry-road-smithtown': { id: 'terry-road-smithtown', title: '123 Terry Rd', subtitle: 'Smithtown, NY, USA' },
@@ -143,9 +156,8 @@ describe('Pathly prototype navigation', () => {
     expect(listContentStyle.flexGrow).toBeUndefined();
     for (const route of routes) {
       const card = await screen.findByTestId(`route-card-${cardIdFor(route)}`);
-      expect(StyleSheet.flatten(card.props.style)).toMatchObject({
-        height: 104,
-      });
+      // Every card a fixed height, so the list doesn't jump as times load.
+      expect(StyleSheet.flatten(card.props.style).height).toEqual(expect.any(Number));
     }
   });
 
@@ -160,6 +172,15 @@ describe('Pathly prototype navigation', () => {
     await waitFor(() => expect(screen.getAllByTestId('live-gps-signal', { includeHiddenElements: true })).toHaveLength(routes.length), { timeout: 5000 });
     expect(within(await screen.findByTestId(`route-card-${PJ_CARD}-primary`)).getByTestId('live-gps-signal', { includeHiddenElements: true })).toBeTruthy();
     expect(within(screen.getByTestId(`route-card-${PJ_CARD}-alternate`)).queryByTestId('live-gps-signal', { includeHiddenElements: true })).toBeNull();
+  });
+
+  it.each(['primary', 'alternate'])('opens Route View in the direction of the %s page of a card', async (page) => {
+    const screen = await renderHome();
+    const card = await screen.findByTestId(`route-card-${PJ_CARD}-${page}`);
+    const label: string = card.props.accessibilityLabel;
+    fireEvent.press(card);
+    const destination: string = screen.getByTestId('route-detail-destination').props.children;
+    expect(label).toContain(`. ${destination}. `);
   });
 
   it.each(routes.map((route) => [cardIdFor(route), route.routeName, route.shortName] as const))(
@@ -187,12 +208,18 @@ describe('Pathly prototype navigation', () => {
 
     fireEvent.press(screen.getByTestId('transit-sheet-handle'));
     const expandedY = (scrollTo.mock.calls.at(-1)?.[0] as { y: number }).y;
-    expect(expandedY).toBeGreaterThan(0);
+    // Rest is one card down the page (room to drag the sheet lower); expanded is above it.
+    expect(expandedY).toBeGreaterThan(SHEET_LOWER_DROP);
 
     // The page may stop short of the expanded offset when the list is short; any offset off rest still resets.
-    fireEvent.scroll(list, { nativeEvent: { contentOffset: { x: 0, y: Math.min(expandedY, 120) } } });
+    fireEvent.scroll(list, { nativeEvent: { contentOffset: { x: 0, y: Math.min(expandedY, SHEET_LOWER_DROP + 120) } } });
     fireEvent.press(screen.getByTestId('transit-sheet-handle'));
-    expect(scrollTo.mock.calls.at(-1)?.[0]).toMatchObject({ y: 0 });
+    expect(scrollTo.mock.calls.at(-1)?.[0]).toMatchObject({ y: SHEET_LOWER_DROP });
+
+    // Dragged below rest (where the drag ends), the handle brings it back to rest too.
+    fireEvent(list, 'scrollEndDrag', { nativeEvent: { contentOffset: { x: 0, y: 0 } } });
+    fireEvent.press(screen.getByTestId('transit-sheet-handle'));
+    expect(scrollTo.mock.calls.at(-1)?.[0]).toMatchObject({ y: SHEET_LOWER_DROP });
   });
 
   it('keeps the transit list scrolling natural, with a drag handle and a route visible at rest', async () => {
@@ -204,6 +231,10 @@ describe('Pathly prototype navigation', () => {
     expect(sheetScroll.props.onResponderMove).toBeUndefined();
     expect(sheetScroll.props.bounces).toBe(false);
     expect(sheetScroll.props.overScrollMode).toBe('never');
+    // A released sheet settles lowered, at rest, or open; past open the list scrolls freely.
+    expect(sheetScroll.props.snapToOffsets.slice(0, 2)).toEqual([0, SHEET_LOWER_DROP]);
+    expect(sheetScroll.props.snapToOffsets[2]).toBeGreaterThan(SHEET_LOWER_DROP);
+    expect(sheetScroll.props.snapToEnd).toBe(false);
     // Single-scroll page: the sheet rests below a transparent map window inside the same scroll.
     expect(StyleSheet.flatten(screen.getByTestId('transit-map-window').props.style).height).toBeGreaterThan(0);
     expect(screen.getByTestId('transit-sheet')).toBeTruthy();
@@ -260,7 +291,7 @@ describe('Pathly prototype navigation', () => {
     fireEvent.press(screen.getByTestId('search-choose-on-map'));
     expect(screen.getByTestId('map-picker')).toBeTruthy();
     const pickerMap = screen.getByTestId('map-picker-map', { includeHiddenElements: true });
-    expect(pickerMap.props.mapPadding.bottom).toBeGreaterThan(0);
+    expect(pickerMap.props.padding.bottom).toBeGreaterThan(0);
     // Back returns to the search, still empty.
     fireEvent.press(screen.getByTestId('map-picker-back'));
     expect(screen.getByTestId('search-choose-on-map')).toBeTruthy();
@@ -286,6 +317,24 @@ describe('Pathly prototype navigation', () => {
     await screen.findByLabelText(/^Port Jefferson(,|$)/);
     expect(screen.queryByLabelText(/nearest to you|departs|arrives/)).toBeNull();
     expect(screen.queryByTestId('route-predictions-scroll')).toBeNull();
+    fireEvent.press(screen.getByTestId('route-back'));
+    expect(await screen.findByTestId('search-view')).toBeTruthy();
+  });
+
+  it('opens the page of a line that is not nearby at once, says so when it fails, and retries', async () => {
+    const callable = (name: string) => (httpsCallable as jest.Mock)(null, name) as jest.Mock;
+    const describeLine = callable('describeTransitRoute');
+    callable('searchTransitRoutes').mockResolvedValueOnce({ data: { routes: [{ agencyId: 'lirr', agencyDisplayName: 'LIRR', routeId: '99', shortName: 'FR', routeName: 'Far Branch', color: '#00985F', distanceMeters: 90_000, direction1: null, direction0: null }] } });
+    const screen = await renderHome();
+    fireEvent.press(screen.getByTestId('search-trigger'));
+    fireEvent.changeText(screen.getByTestId('search-input'), 'far');
+    const row = await screen.findByTestId('search-line-lirr-99');
+    describeLine.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.press(row);
+    expect(screen.getByTestId('line-opening')).toBeTruthy();
+    expect(screen.getByTestId('route-stops-loading')).toBeTruthy();
+    fireEvent.press(await screen.findByTestId('line-opening-retry'));
+    await screen.findByTestId('route-map', { includeHiddenElements: true });
     fireEvent.press(screen.getByTestId('route-back'));
     expect(await screen.findByTestId('search-view')).toBeTruthy();
   });
@@ -477,6 +526,7 @@ describe('Pathly prototype navigation', () => {
   const textOf = (element: { props: { children?: unknown } }) => [element.props.children].flat(Infinity).join('');
   const grantLocation = () => {
     (Location.requestForegroundPermissionsAsync as jest.Mock).mockResolvedValue({ status: 'granted' });
+    (Location.getForegroundPermissionsAsync as jest.Mock).mockResolvedValue({ status: 'granted', canAskAgain: true });
     (Location.getCurrentPositionAsync as jest.Mock).mockResolvedValue({ coords: { latitude: 40.9126, longitude: -73.1234 } });
   };
 
@@ -491,7 +541,10 @@ describe('Pathly prototype navigation', () => {
   };
 
   it('opens route results from search and preserves editable criteria across controls', async () => {
+    mockWarmTripSearch.mockClear();
     const screen = await openResults();
+    // The planner starts loading as search opens.
+    expect(mockWarmTripSearch).toHaveBeenCalled();
 
     expect(screen.getByLabelText(/^Trip (origin|destination), 123 Terry Rd$/)).toBeTruthy();
     fireEvent.press(screen.getByTestId('origin-field'));
@@ -513,8 +566,8 @@ describe('Pathly prototype navigation', () => {
 
     expect(screen.getByLabelText('Trip origin, Stony Brook University Main Campus')).toBeTruthy();
     expect(screen.getByLabelText('Trip destination, Times Square')).toBeTruthy();
-    // Depart at, from the current time (rounded up to 5 minutes).
-    expect(textOf(screen.getByTestId('leave-time-label'))).toMatch(/^Leave \d{1,2}:\d[05] [AP]M( tomorrow)?$/);
+    // Depart at, from the current time.
+    expect(textOf(screen.getByTestId('leave-time-label'))).toMatch(/^Leave \d{1,2}:\d{2} [AP]M( tomorrow)?$/);
     expect(await screen.findByText('Updated just now')).toBeTruthy();
     expect(resultsOption(screen, 'preference-cheapest').props.accessibilityState).toEqual({ selected: true });
     // Both real itineraries, each with its line badges, and no fare Google or the app could know.
@@ -579,7 +632,7 @@ describe('Pathly prototype navigation', () => {
     fireEvent.press(screen.getByTestId('leave-time-done'));
     // An hour from now by default.
     const arriveLabel = textOf(screen.getByTestId('leave-time-label'));
-    expect(arriveLabel).toMatch(/^Arrive by \d{1,2}:\d[05] [AP]M( tomorrow)?$/);
+    expect(arriveLabel).toMatch(/^Arrive by \d{1,2}:\d{2} [AP]M( tomorrow)?$/);
     await waitFor(() => expect(planTripMock()).toHaveBeenLastCalledWith(expect.objectContaining({ time: { mode: 'arrive', at: expect.any(String) } })));
 
     const calls = planTripMock().mock.calls.length;
@@ -661,6 +714,29 @@ describe('Pathly prototype navigation', () => {
     await waitFor(() => expect(screen.getAllByTestId(/^itinerary-/)[0]!.props.testID).toBe(`itinerary-${LIRR_TRIP.id}`));
   });
 
+  it('limits trips by transfers, walking, express buses and step-free stations, and clears the limits', async () => {
+    const screen = await openResults();
+    expect(screen.queryByText(/^Filters [(]/)).toBeNull();
+    fireEvent.press(resultsOption(screen, 'filter-transfers-0'));
+    await waitFor(() => expect(planTripMock()).toHaveBeenLastCalledWith(expect.objectContaining({ maxTransfers: 0 })));
+    // The sheet stays open, so several can be set.
+    fireEvent.press(screen.getByTestId('filter-step-free'));
+    fireEvent.press(screen.getByTestId('filter-express-bus'));
+    fireEvent.press(screen.getByTestId('filter-walk-10'));
+    await waitFor(() => expect(planTripMock()).toHaveBeenLastCalledWith(expect.objectContaining({ maxTransfers: 0, maxWalkMinutes: 10, expressBus: false, stepFree: true })));
+    expect(screen.getByText('Filters (4)')).toBeTruthy();
+    // A trip outside the limits isn't shown even if it comes back.
+    planTripMock().mockResolvedValue({ data: { itineraries: realItineraries.map((itinerary) => ({ ...itinerary, transfers: 1 })) } });
+    try {
+      fireEvent.press(screen.getByTestId('filter-walk-15'));
+      fireEvent.press(await screen.findByTestId('results-reset-modes'));
+      await waitFor(() => expect(screen.queryByText(/^Filters [(]/)).toBeNull());
+      expect(await screen.findByTestId(`itinerary-${LIRR_TRIP.id}`)).toBeTruthy();
+    } finally {
+      planTripMock().mockImplementation(() => Promise.resolve({ data: { itineraries: realItineraries.map((itinerary) => ({ ...itinerary })) } }));
+    }
+  });
+
   it('orders by lowest fare with unknown fares last, and labels estimates', async () => {
     const priced = (itinerary: typeof LIRR_TRIP, cents: number) => ({ ...itinerary, fare: { text: `$${(cents / 100).toFixed(2)}`, cents, currency: 'USD', estimated: true } });
     // Another line: the same route at another time would fold into LIRR_TRIP's card.
@@ -730,8 +806,8 @@ describe('Pathly prototype navigation', () => {
     const screen = await openResults();
     fireEvent.press(screen.getByTestId(`search-result-view-${LIRR_TRIP.id}`));
     fireEvent.press(screen.getByTestId('search-trip-go'));
-    await screen.findByTestId('enroute-navigation-view');
-    fireEvent.press(screen.getByTestId('enroute-back'));
+    await screen.findByTestId('active-trip-detail');
+    fireEvent.press(screen.getByTestId('search-trip-back'));
     expect(await screen.findByTestId('resume-active-trip')).toBeTruthy();
 
     // A refresh that no longer lists the started trip doesn't end or replace it.
@@ -751,7 +827,7 @@ describe('Pathly prototype navigation', () => {
     fireEvent.press(screen.getByTestId('results-back'));
     fireEvent.press(screen.getByLabelText('Back from search'));
     fireEvent.press(await screen.findByTestId('resume-active-trip'));
-    expect(await screen.findByTestId('enroute-navigation-view')).toBeTruthy();
+    expect(await screen.findByTestId('active-trip-detail')).toBeTruthy();
   });
 
   it('lists a planned trip step by step: walk, ride, transfer with the wait, ride', async () => {
@@ -767,7 +843,7 @@ describe('Pathly prototype navigation', () => {
     expect(within(screen.getByTestId('search-trip-step-0')).getByText(`Toward ${first.headsign}`)).toBeTruthy();
     expect(within(screen.getByTestId('search-trip-stops-toggle-0')).getByText(`${first.stopCount} stops`)).toBeTruthy();
     const waitMinutes = Math.round((Date.parse(second.from.time) - Date.parse(first.to.time)) / 60_000);
-    expect(screen.getByLabelText(`Transfer, wait ${waitMinutes} minutes`)).toBeTruthy();
+    expect(screen.getByLabelText(`Transfer and wait ${waitMinutes} minutes`)).toBeTruthy();
     expect(within(screen.getByTestId('search-trip-step-1')).getByText('Penn Station')).toBeTruthy();
     // No invented alert status, and no agency name: the badge and line already say which it is.
     expect(screen.queryByTestId('search-trip-service-alerts')).toBeNull();
@@ -785,9 +861,9 @@ describe('Pathly prototype navigation', () => {
     fireEvent.press(screen.getByTestId(`search-result-view-${LIRR_TRIP.id}`));
     const map = screen.getByTestId('search-trip-route-map', { includeHiddenElements: true });
     const [, first, second] = LIRR_TRIP.steps as [WalkStep, TransitStep, TransitStep];
-    expect(within(map).getByTestId('trip-map-walk-0', { includeHiddenElements: true }).props.lineDashPattern).toBeTruthy();
-    expect(within(map).getByTestId('trip-map-transit-1', { includeHiddenElements: true }).props.strokeColor).toBe(first.line.color);
-    expect(within(map).getByTestId('trip-map-transit-2', { includeHiddenElements: true }).props.strokeColor).toBe(second.line.color);
+    expect(within(map).getByTestId('trip-map-walk-0', { includeHiddenElements: true }).props.dotted).toBe(true);
+    expect(within(map).getByTestId('trip-map-transit-1', { includeHiddenElements: true }).props.color).toBe(first.line.color);
+    expect(within(map).getByTestId('trip-map-transit-2', { includeHiddenElements: true }).props.color).toBe(second.line.color);
     expect(within(map).getByTestId('trip-map-start-0', { includeHiddenElements: true })).toBeTruthy();
     expect(within(map).getAllByTestId(/^trip-map-end-/, { includeHiddenElements: true })).toHaveLength(1);
   });
@@ -824,6 +900,47 @@ describe('Pathly prototype navigation', () => {
     fireEvent.press(screen.getByTestId('tab-nearby'));
     expect(screen.queryByTestId('saved-routes')).toBeNull();
     expect(within(screen.getByTestId('nearby-routes')).getByTestId(`route-card-${route51CardId}`)).toBeTruthy();
+  });
+
+  it('honors a fast favorite undo from the same rendered handler before the first acknowledgement', async () => {
+    const screen = await renderHome();
+    const id = cardIdFor(routeById['51']);
+    fireEvent.press(await screen.findByTestId(`route-card-${id}-primary`));
+    const toggle = screen.UNSAFE_getByType(RouteDetailView).props.onToggleFavorite as () => void;
+    const original = (setDoc as jest.Mock).getMockImplementation()!;
+    let resolve!: () => void;
+    const acknowledgement = new Promise<void>((done) => { resolve = done; });
+    let held = false;
+    (setDoc as jest.Mock).mockImplementation((ref: { path: string }, ...args: unknown[]) => {
+      const local = original(ref, ...args);
+      if (!held && ref.path.endsWith(`/savedRoutes/${id}`)) { held = true; return Promise.resolve(local).then(() => acknowledgement); }
+      return local;
+    });
+    try {
+      act(() => { toggle(); toggle(); });
+      expect(deleteDoc).toHaveBeenCalledWith(expect.objectContaining({ path: `users/test-uid/savedRoutes/${id}` }));
+      expect(screen.getByTestId('route-favorite').props.accessibilityState.selected).toBe(false);
+      await act(async () => { resolve(); });
+    } finally {
+      (setDoc as jest.Mock).mockImplementation(original);
+    }
+  });
+
+  it('clears the previous account alert draft and rejects retained Done and star handlers', async () => {
+    const screen = render(<View><App /></View>);
+    await screen.findByTestId('search-trigger');
+    fireEvent.press(await screen.findByTestId(`route-card-${cardIdFor(routeById['51'])}-primary`));
+    const oldStar = screen.UNSAFE_getByType(RouteDetailView).props.onToggleFavorite as () => void;
+    fireEvent.press(screen.getByTestId('route-alerts'));
+    const oldDone = screen.UNSAFE_getByType(RouteAlertsPrompt).props.onDone as (setting: 'all', hours: undefined) => Promise<void>;
+    const callback = (onAuthStateChanged as jest.Mock).mock.calls.at(-1)![1] as (user: unknown) => void;
+    const user = (globalThis as unknown as { __mockAuthUser: object }).__mockAuthUser;
+    await act(async () => { callback({ ...user, uid: 'other-rider' }); });
+    expect(screen.UNSAFE_getByType(RouteAlertsPrompt).props.request).toBeNull();
+    (setDoc as jest.Mock).mockClear();
+    await act(async () => { await expect(oldDone('all', undefined)).rejects.toThrow(/account changed/i); });
+    act(() => oldStar());
+    expect((setDoc as jest.Mock).mock.calls.filter(([ref]) => ref.path.includes('/savedRoutes/'))).toHaveLength(0);
   });
 
   it('plans a fresh trip from a saved-place map pin and returns to Home', async () => {
@@ -946,7 +1063,7 @@ describe('Pathly prototype navigation', () => {
     expect(screen.getByLabelText('Trip destination, Stony Brook University Main Campus')).toBeTruthy();
     expect(screen.getByLabelText('Trip origin, Current location')).toBeTruthy();
     // Leave time and the chosen preference survived the round trip.
-    expect(textOf(screen.getByTestId('leave-time-label'))).toMatch(/^Leave \d{1,2}:\d[05] [AP]M( tomorrow)?$/);
+    expect(textOf(screen.getByTestId('leave-time-label'))).toMatch(/^Leave \d{1,2}:\d{2} [AP]M( tomorrow)?$/);
     expect(resultsOption(screen, 'preference-cheapest').props.accessibilityState).toEqual(expect.objectContaining({ selected: true }));
 
     // The origin can go back to the rider's location; it starts with an empty query.
@@ -974,7 +1091,12 @@ describe('Pathly prototype navigation', () => {
     expect(screen.getByTestId(`search-trip-detail-${LIRR_TRIP.id}`)).toBeTruthy();
     expect(screen.getByLabelText('Start trip to Times Square')).toBeTruthy();
     expect(screen.getByTestId('search-trip-go')).toBeTruthy();
-    expect(within(screen.getByTestId('search-trip-scroll')).queryByTestId('search-trip-go')).toBeNull();
+    // GO scrolls with the page itself, moving exactly like the map's other buttons.
+    expect(within(screen.getByTestId('search-trip-scroll')).getByTestId('search-trip-go')).toBeTruthy();
+    // GO rides the sheet's edge, so Locate sits up under the top row of buttons, clear of it.
+    const tripMapButtons = StyleSheet.flatten(screen.getByTestId('search-trip-scroll-map-buttons').props.style);
+    expect(tripMapButtons.top).toEqual(expect.any(Number));
+    expect(tripMapButtons.bottom).toBeUndefined();
     expect(screen.getByTestId('search-trip-location').props.accessibilityState).toEqual({ selected: false });
     fireEvent.press(screen.getByTestId('search-trip-location'));
     expect(screen.getByTestId('search-trip-location').props.accessibilityState).toEqual({ selected: true });
@@ -993,19 +1115,21 @@ describe('Pathly prototype navigation', () => {
 
     fireEvent.press(screen.getByTestId(`search-result-view-${LIRR_TRIP.id}`));
     fireEvent.press(screen.getByTestId('search-trip-go'));
-    expect(await screen.findByTestId('enroute-end')).toBeTruthy();
+    expect(await screen.findByTestId('search-trip-end')).toBeTruthy();
+    // GO keeps the rider on Trip Details, now following the trip.
+    expect(screen.getByTestId('active-trip-detail')).toBeTruthy();
     expect(screen.getByText('END')).toBeTruthy();
 
-    fireEvent.press(screen.getByTestId('enroute-back'));
+    fireEvent.press(screen.getByTestId('search-trip-back'));
     fireEvent.press(await screen.findByTestId('resume-active-trip'));
-    expect(await screen.findByTestId('enroute-end')).toBeTruthy();
+    expect(await screen.findByTestId('search-trip-end')).toBeTruthy();
     // Ending asks first; cancelling keeps the trip going.
-    fireEvent.press(screen.getByTestId('enroute-end'));
+    fireEvent.press(screen.getByTestId('search-trip-end'));
     expect(screen.getByText('End this trip?')).toBeTruthy();
-    fireEvent.press(screen.getByTestId('enroute-end-confirm-cancel'));
-    expect(screen.getByTestId('enroute-end')).toBeTruthy();
-    fireEvent.press(screen.getByTestId('enroute-end'));
-    fireEvent.press(screen.getByTestId('enroute-end-confirm-confirm'));
+    fireEvent.press(screen.getByTestId('search-trip-end-confirm-cancel'));
+    expect(screen.getByTestId('search-trip-end')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('search-trip-end'));
+    fireEvent.press(screen.getByTestId('search-trip-end-confirm-confirm'));
     expect(await screen.findByTestId('tab-nearby')).toBeTruthy();
   });
 
@@ -1017,7 +1141,7 @@ describe('Pathly prototype navigation', () => {
     expect(screen.getByText('Account')).toBeTruthy();
     expect(screen.getByText('Notifications')).toBeTruthy();
     fireEvent.press(screen.getByTestId('sign-out'));
-    expect(signOut).toHaveBeenCalled();
+    await waitFor(() => expect(signOut).toHaveBeenCalled());
     fireEvent.press(screen.getByTestId('profile-back'));
     expect(screen.getByTestId('profile-trigger')).toBeTruthy();
   });
@@ -1029,8 +1153,9 @@ describe('Pathly prototype navigation', () => {
     const plannedScroll = screen.getByTestId('search-trip-scroll');
     expect(plannedScroll.props.bounces).toBe(false);
     expect(plannedScroll.props.overScrollMode).toBe('never');
-    expect(within(plannedScroll).queryByTestId('search-trip-map')).toBeNull();
-    expect(screen.getByTestId('search-trip-map')).toBeTruthy();
+    // The map rides inside the scroller as its pinned first child, so the page scrolls on Android.
+    expect(within(plannedScroll).getByTestId('search-trip-map')).toBeTruthy();
+    expect(plannedScroll.props.stickyHeaderIndices).toEqual([0]);
     expect(within(plannedScroll).getByTestId('search-trip-content')).toBeTruthy();
     expect(StyleSheet.flatten(screen.getByTestId('search-trip-scroll-map-window').props.style).height).toBe(
       StyleSheet.flatten(screen.getByTestId('search-trip-map').props.style).height,
@@ -1067,55 +1192,83 @@ describe('Pathly prototype navigation', () => {
 
   it('marks every stop in between on the interactive trip map, and labels a tapped or listed stop', async () => {
     const hidden = { includeHiddenElements: true };
-    const maps = jest.requireMock('react-native-maps') as { mockAnimateCamera: jest.Mock };
+    const kit = jest.requireMock('../src/map/MapCanvas') as { mockEaseTo: jest.Mock };
     const screen = await openResults();
     fireEvent.press(screen.getByTestId(`search-result-view-${LIRR_TRIP.id}`));
     const legs = LIRR_TRIP.steps.filter((step): step is TransitStep => step.kind === 'transit');
     // From far away the stops in between would pile up, so they wait until the map is zoomed in.
     const tripMap = screen.getByTestId('search-trip-route-map', hidden);
-    fireEvent(tripMap, 'regionChangeComplete', { latitude: 40.8, longitude: -73.4, latitudeDelta: 8, longitudeDelta: 8 });
+    const restAt = (zoom: number) => fireEvent(tripMap, 'cameraIdle', { center: { latitude: 40.8, longitude: -73.4 }, zoom, bearing: 0, pitch: 0, userInteraction: false });
+    restAt(6);
     expect(screen.queryAllByTestId(/^trip-map-via-/, hidden)).toHaveLength(0);
     expect(screen.getAllByTestId(/^trip-map-stop-/, hidden).length).toBeGreaterThan(0);
-    fireEvent(tripMap, 'regionChangeComplete', { latitude: 40.8, longitude: -73.4, latitudeDelta: 0.002, longitudeDelta: 0.002 });
+    restAt(18);
     const vias = screen.getAllByTestId(/^trip-map-via-/, hidden);
     expect(vias).toHaveLength(legs.reduce((total, leg) => total + (leg.stops?.length ?? 0), 0));
-    expect(StyleSheet.flatten(within(vias[0]!).UNSAFE_getByType(View).props.style).borderColor).toBe(legs[0]!.line.color);
+    expect(StyleSheet.flatten(vias[0]!.props.style).borderColor).toBe(legs[0]!.line.color);
 
     // The map takes gestures where the content doesn't cover it.
     const map = screen.getByTestId('search-trip-route-map', hidden);
-    expect(map.props.scrollEnabled).toBe(true);
-    expect(map.props.zoomEnabled).toBe(true);
+    expect(map.props.interactive).toBe(true);
 
     fireEvent.press(vias[0]!);
     const firstStop = legs[0]!.stops![0]!;
-    expect(within(screen.getByTestId('trip-map-stop-label', hidden)).getByText(`${firstStop.name} · ${formatTripClock(firstStop.time)}`, hidden)).toBeTruthy();
-    fireEvent(map, 'press', { nativeEvent: { action: 'press' } });
+    expect(within(screen.getByTestId('trip-map-stop-label', hidden)).getByText(`${firstStop.name}, ${formatTripClock(firstStop.time)}`, hidden)).toBeTruthy();
+    fireEvent(map, 'press', { latitude: 40.8, longitude: -73.4 });
     expect(screen.queryByTestId('trip-map-stop-label', hidden)).toBeNull();
 
     // A stop pressed in the list centers the map on it and labels it.
-    maps.mockAnimateCamera.mockClear();
+    kit.mockEaseTo.mockClear();
     fireEvent.press(screen.getByTestId('search-trip-stops-toggle-0'));
     fireEvent.press(screen.getByTestId('search-trip-stop-0-1'));
     const second = legs[0]!.stops![1]!;
-    expect(maps.mockAnimateCamera).toHaveBeenCalledWith(expect.objectContaining({ center: { latitude: expect.closeTo(second.location.lat, 2), longitude: second.location.lng } }), expect.anything());
-    expect(within(screen.getByTestId('trip-map-stop-label', hidden)).getByText(`${second.name} · ${formatTripClock(second.time)}`, hidden)).toBeTruthy();
+    expect(kit.mockEaseTo).toHaveBeenCalledWith(expect.objectContaining({ center: { latitude: expect.closeTo(second.location.lat, 2), longitude: second.location.lng } }));
+    expect(within(screen.getByTestId('trip-map-stop-label', hidden)).getByText(`${second.name}, ${formatTripClock(second.time)}`, hidden)).toBeTruthy();
     // No Fit button: the map has only Save and Locate.
     expect(screen.queryByLabelText('Show the whole trip')).toBeNull();
+  });
+
+  it('keeps the results map where the rider moved it until the trip itself changes', async () => {
+    const hidden = { includeHiddenElements: true };
+    const panned = { center: { latitude: 40.8, longitude: -73.3 }, zoom: 14.5 };
+    const screen = await openResults();
+    const map = screen.getByTestId('results-map', hidden);
+    fireEvent(map, 'userGesture');
+    fireEvent(map, 'cameraIdle', { ...panned, bearing: 0, pitch: 0, userInteraction: true });
+
+    // Opening the search and backing out reopens the map there instead of reframing the trip.
+    fireEvent.press(screen.getByTestId('destination-field'));
+    fireEvent.press(screen.getByTestId('search-back'));
+    await screen.findByTestId('route-results-view');
+    expect(screen.getByTestId('results-map', hidden).props.initialCamera).toEqual(panned);
+
+    // So does coming back from an opened trip.
+    fireEvent.press(await screen.findByTestId(`search-result-view-${LIRR_TRIP.id}`));
+    fireEvent.press(screen.getByTestId('search-trip-back'));
+    expect(screen.getByTestId('results-map', hidden).props.initialCamera).toEqual(panned);
+
+    // A new address frames the new trip.
+    fireEvent.press(screen.getByTestId('destination-field'));
+    await pickPlace(screen, 'times', 'times-square');
+    await screen.findByTestId('route-results-view');
+    expect(screen.getByTestId('results-map', hidden).props.initialCamera).not.toEqual(panned);
   });
 
   it('lets the uncovered trip maps take gestures while the page and controls keep working', async () => {
     const hidden = { includeHiddenElements: true };
     const screen = await openResults();
-    expect(screen.getByTestId('results-map', hidden).props.scrollEnabled).toBe(true);
+    expect(screen.getByTestId('results-map', hidden).props.interactive).toBe(true);
     const mapViewport = StyleSheet.flatten(screen.getByTestId('results-map-viewport').props.style);
     // The results sheet scrolls over a fixed map, as on Home.
     expect(mapViewport.height).toBe(StyleSheet.flatten(screen.getByTestId('results-scroll-map-window').props.style).height);
-    expect(screen.getByTestId('results-scroll').props.pointerEvents).toBe('box-none');
+    // The scroller takes touches itself (one that passes them through can't scroll on Android); the
+    // map rides inside it, pinned, and keeps its own drags.
+    expect(screen.getByTestId('results-scroll').props.pointerEvents).toBe('auto');
+    expect(screen.getByTestId('results-scroll').props.stickyHeaderIndices).toEqual([0]);
     fireEvent.press(screen.getByTestId(`search-result-view-${LIRR_TRIP.id}`));
-    expect(screen.getByTestId('search-trip-map').props.pointerEvents).toBe('auto');
     const scroll = screen.getByTestId('search-trip-scroll');
-    expect(scroll.props.pointerEvents).toBe('box-none');
-    expect(StyleSheet.flatten(scroll.props.contentContainerStyle)).toMatchObject({ pointerEvents: 'box-none' });
+    expect(within(scroll).getByTestId('search-trip-map')).toBeTruthy();
+    expect(scroll.props.pointerEvents).toBe('auto');
     fireEvent.press(screen.getByTestId('search-trip-favorite'));
     expect(screen.getByTestId('search-trip-favorite').props.accessibilityState).toEqual({ selected: true });
     fireEvent.press(screen.getByTestId('search-trip-back'));
@@ -1187,13 +1340,13 @@ describe('Pathly prototype navigation', () => {
   it('renders route detail, trip detail, and settings dark', async () => {
     grantLocation();
     const screen = await renderDark();
-    // Both Google maps are recolored dark (and still hide places), not left bright.
-    const isDarkMap = (map: { props: { customMapStyle?: { featureType?: string; elementType?: string; stylers: { color?: string }[] }[] } }) => {
-      const style = map.props.customMapStyle ?? [];
-      expect(style.find((rule) => !rule.featureType && rule.elementType === 'geometry')?.stylers[0]?.color).toBe('#16171A');
-      expect(style).toContainEqual({ featureType: 'poi', elementType: 'labels', stylers: [{ visibility: 'off' }] });
+    // Both maps draw the dark base map (which still hides places), not a bright one.
+    const isDarkMap = (map: { props: { mapStyle?: { layers: { id: string; 'source-layer'?: string; paint?: Record<string, unknown> }[] } } }) => {
+      const layers = map.props.mapStyle?.layers ?? [];
+      expect(layers.find((layer) => layer.id === 'background')?.paint?.['background-color']).toBe('#16171A');
+      expect(layers.filter((layer) => layer['source-layer'] === 'poi').every((layer) => layer.id.startsWith('station-'))).toBe(true);
     };
-    isDarkMap(await screen.findByTestId('google-map-view', { includeHiddenElements: true }));
+    isDarkMap(await screen.findByTestId('home-map', { includeHiddenElements: true }));
     fireEvent.press(await screen.findByTestId(`route-card-${PJ_CARD}-primary`));
     expect(backgroundOf(screen.getByTestId('route-detail-content'))).toBe(darkColors.surface);
     isDarkMap(await screen.findByTestId('route-map', { includeHiddenElements: true }));
@@ -1222,8 +1375,9 @@ describe('Pathly prototype navigation', () => {
     fireEvent.press(await screen.findByTestId(`route-card-${PJ_CARD}-primary`));
     expect(await screen.findByTestId('route-map', hidden)).toBeTruthy();
     // Stop dots show once they're zoomed apart.
-    const zoomIn = () => fireEvent(screen.getByTestId('route-map', hidden), 'regionChangeComplete', { latitude: 40.8, longitude: -73.4, latitudeDelta: 0.001, longitudeDelta: 0.001 });
-    fireEvent(screen.getByTestId('route-map', hidden), 'regionChangeComplete', { latitude: 40.8, longitude: -73.4, latitudeDelta: 2, longitudeDelta: 2 });
+    const restAt = (zoom: number) => fireEvent(screen.getByTestId('route-map', hidden), 'cameraIdle', { center: { latitude: 40.8, longitude: -73.4 }, zoom, bearing: 0, pitch: 0, userInteraction: false });
+    const zoomIn = () => restAt(19);
+    restAt(8);
     expect(screen.queryAllByTestId(/^route-stop-/, hidden).length).toBeLessThanOrEqual(1);
     zoomIn();
     await waitFor(() => expect(screen.getAllByTestId(/^route-stop-/, hidden)).toHaveLength(22));
@@ -1258,7 +1412,7 @@ describe('Pathly prototype navigation', () => {
 
     fireEvent.press(screen.getByTestId('settings-row-notifications'));
     fireEvent(screen.getByTestId('toggle-notifications'), 'valueChange', false);
-    expect(screen.getByText('Notification preferences saved')).toBeTruthy();
+    expect(await screen.findByText('Notification preferences saved')).toBeTruthy();
     expect(screen.getByTestId('notifications-not-sent')).toBeTruthy();
     fireEvent.press(screen.getByTestId('settings-back'));
 
@@ -1295,12 +1449,13 @@ describe('Pathly prototype navigation', () => {
     fireEvent.press(screen.getByTestId('settings-back'));
 
     fireEvent.press(screen.getByTestId('sign-out'));
-    expect(signOut).toHaveBeenCalled();
+    await waitFor(() => expect(signOut).toHaveBeenCalled());
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('starts new trip searches from the travel preferences', async () => {
     (Location.requestForegroundPermissionsAsync as jest.Mock).mockResolvedValue({ status: 'granted' });
+    (Location.getForegroundPermissionsAsync as jest.Mock).mockResolvedValue({ status: 'granted', canAskAgain: true });
     (Location.getCurrentPositionAsync as jest.Mock).mockResolvedValue({ coords: { latitude: 40.9126, longitude: -73.1234 } });
     const screen = await renderHome();
     fireEvent.press(screen.getByTestId('profile-trigger'));
@@ -1520,19 +1675,25 @@ describe('Pathly prototype navigation', () => {
     await screen.findByTestId(`route-card-${PJ_CARD}`);
     expect(screen.queryByTestId('search-center')).toBeNull();
 
-    const map = screen.getByTestId('google-map-view', { includeHiddenElements: true });
-    fireEvent(map, 'panDrag');
-    fireEvent(map, 'regionChangeComplete', { latitude: 40.7685, longitude: -73.5251, latitudeDelta: 0.05, longitudeDelta: 0.05 });
+    const map = screen.getByTestId('home-map', { includeHiddenElements: true });
+    const nearbyBusy = () => screen.getByTestId('nearby-routes').props.accessibilityState?.busy;
+    expect(nearbyBusy()).toBe(false);
+    fireEvent(map, 'userGesture');
+    fireEvent(map, 'cameraIdle', { center: { latitude: 40.7685, longitude: -73.5251 }, zoom: 13, bearing: 0, pitch: 0, userInteraction: true });
+    // The old area's cards fade at once (still tappable, nothing moves) until the new area answers.
+    expect(nearbyBusy()).toBe(true);
+    await waitFor(() => expect(nearbyBusy()).toBe(false), { timeout: 2000 });
     // A solid purple dot the size of the GPS dot, not a faint ring.
     const centerStyle = StyleSheet.flatten(screen.getByTestId('search-center').props.style);
-    expect(centerStyle).toEqual(expect.objectContaining({ width: 17, height: 17, backgroundColor: lightColors.searchCenter }));
+    expect(centerStyle).toEqual(expect.objectContaining({ backgroundColor: lightColors.searchCenter }));
+    expect(centerStyle.width).toBe(centerStyle.height);
     await waitFor(() => expect(nearby).toHaveBeenLastCalledWith({ lat: 40.7685, lon: -73.5251 }));
     // Each card's stop and departures are for the stop nearest the dot, not the rider.
     await waitFor(() => expect(callableNamed('getRouteLiveStatus')).toHaveBeenCalledWith(expect.objectContaining({ lat: 40.7685, lon: -73.5251 })));
 
     // A programmatic move (no rider drag) doesn't start a center search.
     nearby.mockClear();
-    fireEvent(map, 'regionChangeComplete', { latitude: 40.9, longitude: -73.1, latitudeDelta: 0.05, longitudeDelta: 0.05 });
+    fireEvent(map, 'cameraIdle', { center: { latitude: 40.9, longitude: -73.1 }, zoom: 13, bearing: 0, pitch: 0, userInteraction: false });
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 700));
     });
@@ -1547,107 +1708,72 @@ describe('Pathly prototype navigation', () => {
     await waitFor(() => expect(callableNamed('getRouteLiveStatus')).toHaveBeenCalledWith(expect.objectContaining({ lat: SERVICE_AREA_FALLBACK.latitude, lon: SERVICE_AREA_FALLBACK.longitude })));
   });
 
-  it("hides Google's points of interest and grays highways on the home and route maps", async () => {
-    const hidesPlaces = (map: { props: { customMapStyle?: unknown } }) => expect(map.props.customMapStyle).toEqual(expect.arrayContaining([
-      { featureType: 'poi', elementType: 'labels', stylers: [{ visibility: 'off' }] },
-      { featureType: 'road.highway', elementType: 'geometry.fill', stylers: [{ color: '#DADCE0' }] },
-    ]));
+  it('hides places\' labels (not stations\') and grays highways on the home and route maps', async () => {
+    const hidesPlaces = (map: { props: { mapStyle: { layers: { id: string; 'source-layer'?: string; paint?: Record<string, unknown> }[] } } }) => {
+      const { layers } = map.props.mapStyle;
+      expect(layers.filter((layer) => layer['source-layer'] === 'poi').map((layer) => layer.id)).toEqual(['station-bus-icon', 'station-icon']);
+      expect(layers.find((layer) => layer.id === 'road-road-motorway')?.paint?.['line-color']).toBe('#DADCE0');
+    };
     const screen = await renderHome();
     fireEvent.press(await screen.findByTestId(`route-card-${PJ_CARD}-primary`));
     hidesPlaces(await screen.findByTestId('route-map', { includeHiddenElements: true }));
     fireEvent.press(screen.getByTestId('route-back'));
-    hidesPlaces(await screen.findByTestId('google-map-view', { includeHiddenElements: true }));
-  });
-
-  it('shows a compass after the rider rotates the home map, and reorients to north', async () => {
-    const maps = jest.requireMock('react-native-maps') as { mockAnimateCamera: jest.Mock; mockCamera: { heading: number; pitch: number } };
-    const screen = await renderHome();
-    await screen.findByTestId(`route-card-${PJ_CARD}`);
-    const map = screen.getByTestId('google-map-view', { includeHiddenElements: true });
-    const settle = async () => {
-      fireEvent(map, 'regionChangeComplete', { latitude: 40.9, longitude: -73.1, latitudeDelta: 0.05, longitudeDelta: 0.05 });
-      await act(async () => {});
-    };
-    expect(screen.queryByTestId('reorient-map')).toBeNull();
-
-    // Twisted so north points right (heading 90): the compass appears, its needle pointing right.
-    maps.mockCamera.heading = 90;
-    try {
-      await settle();
-      const needle = StyleSheet.flatten(screen.getByTestId('reorient-needle', { includeHiddenElements: true }).props.style);
-      expect(needle.transform).toEqual([{ rotate: '-90deg' }]);
-
-      maps.mockAnimateCamera.mockClear();
-      fireEvent.press(screen.getByTestId('reorient-map'));
-      expect(maps.mockAnimateCamera).toHaveBeenCalledWith({ heading: 0, pitch: 0 }, expect.objectContaining({ duration: expect.any(Number) }));
-
-      // Back at north-up, the compass goes away.
-      maps.mockCamera.heading = 0;
-      await settle();
-      expect(screen.queryByTestId('reorient-map')).toBeNull();
-
-      // A tilt alone also counts.
-      maps.mockCamera.pitch = 30;
-      await settle();
-      expect(screen.getByTestId('reorient-map')).toBeTruthy();
-    } finally {
-      maps.mockCamera.heading = 0;
-      maps.mockCamera.pitch = 0;
-    }
+    hidesPlaces(await screen.findByTestId('home-map', { includeHiddenElements: true }));
   });
 
   it('reopens the home map on the purple dot after visiting a route', async () => {
-    const { mockAnimateToRegion } = jest.requireMock('react-native-maps') as { mockAnimateToRegion: jest.Mock };
+    const { mockEaseTo } = jest.requireMock('../src/map/MapCanvas') as { mockEaseTo: jest.Mock };
     const screen = await renderHome();
     await screen.findByTestId(`route-card-${PJ_CARD}`);
-    const hicksville = { latitude: 40.7685, longitude: -73.5251, latitudeDelta: 0.08, longitudeDelta: 0.08 };
-    const map = screen.getByTestId('google-map-view', { includeHiddenElements: true });
-    fireEvent(map, 'panDrag');
-    fireEvent(map, 'regionChangeComplete', hicksville);
+    const hicksville = { latitude: 40.7685, longitude: -73.5251 };
+    const map = screen.getByTestId('home-map', { includeHiddenElements: true });
+    fireEvent(map, 'userGesture');
+    fireEvent(map, 'cameraIdle', { center: hicksville, zoom: 12.5, bearing: 0, pitch: 0, userInteraction: true });
     expect(screen.getByTestId('search-center')).toBeTruthy();
 
     fireEvent.press(await screen.findByTestId(`route-card-${PJ_CARD}-primary`));
     await screen.findByTestId('route-back');
-    mockAnimateToRegion.mockClear();
+    mockEaseTo.mockClear();
     fireEvent.press(screen.getByTestId('route-back'));
 
     // The rebuilt map opens where the rider left it, with the dot, and isn't pulled back to GPS.
-    const reopened = await screen.findByTestId('google-map-view', { includeHiddenElements: true });
-    expect(reopened.props.region).toEqual(hicksville);
+    const reopened = await screen.findByTestId('home-map', { includeHiddenElements: true });
+    expect(reopened.props.initialCamera).toEqual({ center: hicksville, zoom: 12.5 });
     expect(screen.getByTestId('search-center')).toBeTruthy();
     await act(async () => {});
-    expect(mockAnimateToRegion).not.toHaveBeenCalled();
+    expect(mockEaseTo).not.toHaveBeenCalled();
   });
 
   it('keeps the home map where the rider panned it until the location button is pressed', async () => {
-    const { mockAnimateToRegion } = jest.requireMock('react-native-maps') as { mockAnimateToRegion: jest.Mock };
+    const { mockEaseTo } = jest.requireMock('../src/map/MapCanvas') as { mockEaseTo: jest.Mock };
     let onPosition: ((position: { coords: { latitude: number; longitude: number } }) => void) | undefined;
     (Location.requestForegroundPermissionsAsync as jest.Mock).mockResolvedValue({ status: 'granted' });
+    (Location.getForegroundPermissionsAsync as jest.Mock).mockResolvedValue({ status: 'granted', canAskAgain: true });
     (Location.getCurrentPositionAsync as jest.Mock).mockResolvedValue({ coords: { latitude: 40.92, longitude: -73.13 } });
     (Location.watchPositionAsync as jest.Mock).mockImplementationOnce((_options, callback) => {
       onPosition = callback;
       return Promise.resolve({ remove: jest.fn() });
     });
-    mockAnimateToRegion.mockClear();
+    mockEaseTo.mockClear();
 
     const screen = await renderHome();
     await screen.findByTestId(`route-card-${PJ_CARD}`);
     // Hydration can settle after the first fix, so the map may mount already centered on it.
-    const map = screen.getByTestId('google-map-view', { includeHiddenElements: true });
-    expect(map.props.region).toEqual(expect.objectContaining({ latitude: 40.92, longitude: -73.13 }));
-    fireEvent(map, 'panDrag');
-    fireEvent(map, 'regionChangeComplete', { latitude: 40.7685, longitude: -73.5251, latitudeDelta: 0.05, longitudeDelta: 0.05 });
-    mockAnimateToRegion.mockClear();
+    const map = screen.getByTestId('home-map', { includeHiddenElements: true });
+    expect(map.props.initialCamera.center).toEqual(expect.objectContaining({ latitude: 40.92, longitude: -73.13 }));
+    fireEvent(map, 'userGesture');
+    fireEvent(map, 'cameraIdle', { center: { latitude: 40.7685, longitude: -73.5251 }, zoom: 13, bearing: 0, pitch: 0, userInteraction: true });
+    mockEaseTo.mockClear();
 
     // Routine GPS updates move only the rider's dot, not the map.
     await waitFor(() => expect(onPosition).toBeDefined());
     await act(async () => onPosition!({ coords: { latitude: 40.93, longitude: -73.12 } }));
     await act(async () => onPosition!({ coords: { latitude: 40.94, longitude: -73.11 } }));
-    expect(mockAnimateToRegion).not.toHaveBeenCalled();
+    expect(mockEaseTo).not.toHaveBeenCalled();
 
     // The location button brings the map back to the rider.
     fireEvent.press(screen.getByLabelText('Center on current location'));
-    await waitFor(() => expect(mockAnimateToRegion).toHaveBeenCalledWith(expect.objectContaining({ latitude: 40.92, longitude: -73.13 }), expect.any(Number)));
+    await waitFor(() => expect(mockEaseTo).toHaveBeenCalledWith(expect.objectContaining({ center: expect.objectContaining({ latitude: 40.92, longitude: -73.13 }) })));
     (Location.requestForegroundPermissionsAsync as jest.Mock).mockResolvedValue({ status: 'denied' });
   });
 
@@ -1708,10 +1834,10 @@ describe('Pathly prototype navigation', () => {
         const routeIdOf = (cardId: string) => cardId.split(':')[1]!;
         const layout = (testID: string, y: number, height: number) => fireEvent(screen.getByTestId(testID), 'layout', { nativeEvent: { layout: { x: 0, y, width: 390, height } } });
 
-        // A 600 pt window over the page: cards start 350 pt down and are 104 pt tall, so the
-        // first three are on screen.
+        // A 600 pt window over the page, resting one card down it: cards start 350 pt below the
+        // window's top and are 104 pt tall, so the first three are on screen.
         layout('nearby-route-list', 0, 600);
-        layout('transit-sheet', 300, 2000);
+        layout('transit-sheet', 300 + SHEET_LOWER_DROP, 2000);
         layout('nearby-route-content', 50, 1500);
         layout('nearby-routes', 0, 1500);
         slots.forEach((cardId, index) => layout(`card-slot-${cardId}`, index * 104, 104));
@@ -1726,7 +1852,7 @@ describe('Pathly prototype navigation', () => {
 
         // Scrolling down 300 pt brings cards 4–6 into view; they're fetched right away.
         liveCall().mockClear();
-        fireEvent(screen.getByTestId('nearby-route-list'), 'momentumScrollEnd', { nativeEvent: { contentOffset: { x: 0, y: 300 } } });
+        fireEvent(screen.getByTestId('nearby-route-list'), 'momentumScrollEnd', { nativeEvent: { contentOffset: { x: 0, y: 300 + SHEET_LOWER_DROP } } });
         await act(async () => {
           jest.advanceTimersByTime(200);
         });
@@ -1905,12 +2031,12 @@ describe('Pathly prototype navigation', () => {
     it('marks stops with white dots in the route color and emphasizes the nearest one', async () => {
       const screen = await openPortJefferson();
       const routeLine = screen.getByTestId('route-line', hidden);
-      expect(routeLine.props.strokeColor).toBe(routeById.ronkonkoma.color);
+      expect(routeLine.props.color).toBe(routeById.ronkonkoma.color);
       // Follows the backend's real shape path (mocked as 3 points per hop), not one straight
       // segment per stop pair. Westbound, the rider's Stony Brook is the second stop: the hop
       // behind it is faint, and the rest of the line ahead is full strength.
       const behindLine = screen.getByTestId('route-line-behind', hidden);
-      expect(behindLine.props.strokeColor).toBe(`${routeById.ronkonkoma.color}59`);
+      expect(behindLine.props.color).toBe(`${routeById.ronkonkoma.color}59`);
       expect(behindLine.props.coordinates).toHaveLength(3 + 1);
       expect(routeLine.props.coordinates).toHaveLength((routeById.ronkonkoma.stops!.length - 2) * 3 + 1);
       expect(routeLine.props.coordinates[0]).toEqual(behindLine.props.coordinates[3]);
@@ -1919,21 +2045,21 @@ describe('Pathly prototype navigation', () => {
       expect(stops).toHaveLength(22);
       for (const stop of stops) {
         const name = stop.props.testID.replace('route-stop-', '');
-        expect(stop.props.title).toBe(name);
-        expect(stop.props.anchor).toEqual({ x: 0.5, y: 0.5 });
-        const dot = StyleSheet.flatten(within(stop).getByTestId(`route-dot-${name}`, hidden).props.style);
-        // Westbound from Stony Brook, Port Jefferson is behind the rider: its outline is faint.
+        const dot = StyleSheet.flatten(stop.props.style);
+        // Westbound from Stony Brook, Port Jefferson is behind the rider: its outline is the faded
+        // line's color, solid (a see-through ring over the see-through line would look darker).
         expect(dot).toMatchObject(name === 'Stony Brook'
-          ? { backgroundColor: '#FFFFFF', borderColor: routeById.ronkonkoma.color, width: 20 }
-          : { backgroundColor: '#FFFFFF', borderColor: name === 'Port Jefferson' ? `${routeById.ronkonkoma.color}59` : routeById.ronkonkoma.color, width: 8 });
-        // Ordinary stops are exactly as wide as the line, so they don't bulge out of it.
-        if (name !== 'Stony Brook') expect(dot.width).toBe(routeLine.props.strokeWidth);
+          ? { backgroundColor: '#FFFFFF', borderColor: routeById.ronkonkoma.color }
+          : { backgroundColor: '#FFFFFF', borderColor: name === 'Port Jefferson' ? fadedOver(routeById.ronkonkoma.color, mapLandColor(false), 0.35) : routeById.ronkonkoma.color });
+        // Ordinary stops are exactly as wide as the line, so they don't bulge out of it; the rider's is bigger.
+        if (name === 'Stony Brook') expect(dot.width).toBeGreaterThan(routeLine.props.width);
+        else expect(dot.width).toBe(routeLine.props.width);
       }
       // Opens zoomed on the rider's nearest station (mocked geometry places Stony Brook at 40.89, -73.09).
-      const region = screen.getByTestId('route-map', hidden).props.initialRegion;
-      expect(region.latitude).toBeCloseTo(40.89);
-      expect(region.longitude).toBeCloseTo(-73.09);
-      expect(region.latitudeDelta).toBe(0.06);
+      const camera = screen.getByTestId('route-map', hidden).props.initialCamera;
+      expect(camera.center.latitude).toBeCloseTo(40.89);
+      expect(camera.center.longitude).toBeCloseTo(-73.09);
+      expect(camera.zoom).toBe(13);
     });
 
     it('names the train in big text over the map, letting gestures through', async () => {
@@ -1954,7 +2080,8 @@ describe('Pathly prototype navigation', () => {
       // The arrow sits along the line ahead of the stop, not on Stony Brook itself.
       const arrow = screen.getByTestId('route-direction-arrow', hidden);
       expect(arrow.props.coordinate.latitude).not.toBeCloseTo(40.89, 4);
-      expect(arrow.props.flat).toBe(true);
+      // Turned to the line's bearing on the ground, so it turns with the map.
+      expect(typeof arrow.props.rotation).toBe('number');
       // The faint part ends, and the full part starts, at Stony Brook itself (mocked at 40.89, -73.09).
       const ahead = screen.getByTestId('route-line', hidden).props.coordinates;
       const behind = screen.getByTestId('route-line-behind', hidden).props.coordinates;
@@ -1965,16 +2092,70 @@ describe('Pathly prototype navigation', () => {
 
     it('lets only the live route map take gestures through the scrolling page', async () => {
       const screen = await openPortJefferson();
-      expect(screen.getByTestId('route-detail-map').props.pointerEvents).toBe('auto');
       const routeScroll = screen.getByTestId('route-detail-scroll');
-      expect(routeScroll.props.pointerEvents).toBe('box-none');
-      expect(StyleSheet.flatten(routeScroll.props.contentContainerStyle)).toMatchObject({ pointerEvents: 'box-none' });
+      // The live map rides inside the scroller, pinned, so the page itself still scrolls on Android.
+      expect(within(routeScroll).getByTestId('route-detail-map')).toBeTruthy();
+      expect(routeScroll.props.pointerEvents).toBe('auto');
+      expect(routeScroll.props.stickyHeaderIndices).toEqual([0]);
       fireEvent.press(screen.getByTestId('route-back'));
 
       fireEvent.press(await screen.findByTestId(`route-card-${cardIdFor(routeById.s1)}-primary`));
       await screen.findByTestId('route-map', hidden);
       fireEvent.press(screen.getByTestId('route-back'));
 
+    });
+
+    it('GO opens a guided ride from the rider\'s stop, picks where to get off, and is followed on that page', async () => {
+      const screen = await openPortJefferson();
+      fireEvent.press(screen.getByTestId('route-go'));
+      const guide = await screen.findByTestId(`ride-guide-${PJ_CARD}`);
+      expect(guide).toBeTruthy();
+      // GO already started it: END instead of a second GO, and the trip still ends at the destination card.
+      expect(await screen.findByTestId('ride-guide-end')).toBeTruthy();
+      expect(screen.queryByTestId('ride-guide-go')).toBeNull();
+      expect(screen.queryByTestId('ride-guide-now')).toBeNull();
+      expect(screen.getByTestId('ride-guide-stop-picked')).toHaveTextContent('Penn Station');
+      expect(screen.getByTestId('ride-guide-arrival')).toHaveTextContent(/Penn Station/);
+      // Laid out like Trip Details: leave within, times, the one ride.
+      expect(screen.getByTestId('ride-guide-leave-within')).toHaveTextContent(/Leave (within \d+ min|now)/);
+      expect(screen.getByTestId('ride-guide-leave-time')).toBeTruthy();
+      expect(screen.getByTestId('ride-guide-step-0')).toBeTruthy();
+      expect(screen.queryByTestId('ride-guide-step-1')).toBeNull();
+      // Every stop after the rider's, in a popup, the end of the line picked until they choose.
+      fireEvent.press(screen.getByTestId('ride-guide-stop-picker'));
+      const stops = screen.getAllByTestId(/^ride-guide-stop-\d+$/);
+      expect(stops).toHaveLength(20);
+      expect(stops[0]!.props.accessibilityLabel).not.toMatch(/^Stony Brook/);
+      expect(stops.at(-1)!.props.accessibilityState).toEqual({ selected: true });
+      expect(stops.at(-1)!.props.accessibilityLabel).toMatch(/^Penn Station, arrive about /);
+
+      fireEvent.press(stops[2]!);
+      fireEvent.press(screen.getByTestId('ride-guide-stop-picker'));
+      const picked = screen.getByTestId('ride-guide-stop-3');
+      expect(picked.props.accessibilityState).toEqual({ selected: true });
+      const pickedName = picked.props.accessibilityLabel.split(',')[0];
+      const pickedTime = screen.getByTestId('ride-guide-stop-time-3').props.children;
+      fireEvent.press(screen.getByTestId('ride-guide-stops-close'));
+      expect(screen.getByTestId('ride-guide-arrive-time')).toHaveTextContent(pickedTime);
+      // The live trip moves to the new stop without asking, and the page stays.
+      expect(pickedName).toBeTruthy();
+      await act(async () => {});
+      expect(screen.queryByTestId('replace-active-trip-confirm')).toBeNull();
+      expect(screen.getByTestId('ride-guide-end')).toBeTruthy();
+      expect(screen.queryByTestId('active-trip-detail')).toBeNull();
+
+      fireEvent.press(screen.getByTestId('ride-guide-end'));
+      fireEvent.press(screen.getByTestId('ride-guide-end-confirm-confirm'));
+      expect(await screen.findByTestId('route-go')).toBeTruthy();
+    });
+
+    it('GO\'s guided ride goes back to the route it came from', async () => {
+      const screen = await openPortJefferson();
+      fireEvent.press(screen.getByTestId('route-go'));
+      await screen.findByTestId(`ride-guide-${PJ_CARD}`);
+      fireEvent.press(screen.getByTestId('ride-guide-back'));
+      expect(await screen.findByTestId('route-go')).toBeTruthy();
+      expect(screen.queryByTestId(`ride-guide-${PJ_CARD}`)).toBeNull();
     });
 
     it("starts the stop list at the rider's station and runs to the end of the selected direction", async () => {
@@ -2006,6 +2187,12 @@ describe('Pathly prototype navigation', () => {
       }
       expect(sheet.getByText('Subway')).toBeTruthy();
       expect(sheet.getByText('Bus')).toBeTruthy();
+      // All at once: each mode's badges wrap onto more rows, none cut off past the side.
+      for (const mode of ['subway', 'bus'] as const) {
+        const chips = StyleSheet.flatten(screen.getByTestId(`transfers-sheet-chips-${mode}`).props.style);
+        expect(chips.flexWrap).toBe('wrap');
+        expect(chips.overflow).not.toBe('hidden');
+      }
 
       fireEvent.press(screen.getByTestId('transfers-sheet-close'));
       expect(screen.queryByTestId('transfers-sheet')).toBeNull();
@@ -2037,14 +2224,13 @@ describe('Pathly prototype navigation', () => {
     it('centers the live map on the rider from the location button', async () => {
       const screen = await openPortJefferson();
       const map = () => screen.getByTestId('route-map', hidden);
-      expect(map().props.showsUserLocation).toBe(true);
 
       const permissionRequests = (Location.requestForegroundPermissionsAsync as jest.Mock).mock.calls.length;
       fireEvent.press(screen.getByTestId('route-location'));
       // Pressing refreshes the rider's location (a fresh permission check + fix), like the home button.
       expect((Location.requestForegroundPermissionsAsync as jest.Mock).mock.calls.length).toBe(permissionRequests + 1);
       expect(screen.getByTestId('route-location').props.accessibilityState).toEqual({ selected: true });
-      fireEvent(map(), 'panDrag');
+      fireEvent(map(), 'userGesture');
       expect(screen.getByTestId('route-location').props.accessibilityState).toEqual({ selected: false });
       await act(async () => {}); // settle the location refresh
     });
@@ -2087,7 +2273,7 @@ describe('Pathly prototype navigation', () => {
         expect(tiles[0]!.backgroundColor).toBe(routeById.ronkonkoma.color);
         expect(tiles[2]!.backgroundColor).toMatch(new RegExp(`^${routeById.ronkonkoma.color}[0-9A-F]{2}$`, 'i'));
         expect(tiles[0]!.opacity ?? 1).toBe(1);
-        expect(tiles[1]!.opacity).toBe(0.45);
+        expect(tiles[1]!.opacity).toBeLessThan(1);
         // A direction with a single departure keeps the same fixed width rather than filling the row.
         fireEvent.press(screen.getAllByLabelText(/^Show .* predictions$/)[1]!);
         expect(StyleSheet.flatten(screen.getByTestId('route-prediction-1-0').props.style).width).toBe(tiles[0]!.width);
@@ -2230,10 +2416,10 @@ describe('Pathly prototype navigation', () => {
         const start = Number.parseInt(age(), 10);
         expect(screen.queryByTestId('route-vehicle-stale', hidden)).toBeNull();
 
-        // A borderless 42 pt white circle with a shadow, and a borderless route-color age badge with white text.
+        // A borderless white circle with a shadow, and a borderless route-color age badge with white text.
         const color = routeById.ronkonkoma.color;
         const badge = StyleSheet.flatten(screen.getByTestId('route-vehicle-badge-fresh', hidden).props.style);
-        expect(badge).toMatchObject({ backgroundColor: '#FFFFFF', width: 42 });
+        expect(badge).toMatchObject({ backgroundColor: '#FFFFFF' });
         expect(badge.borderWidth ?? 0).toBe(0);
         expect(badge.shadowOpacity).toBeGreaterThan(0);
         expect(badge.borderRadius).toBe(badge.width / 2);

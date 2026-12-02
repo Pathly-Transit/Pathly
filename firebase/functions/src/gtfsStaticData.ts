@@ -11,6 +11,7 @@ import {
   DERIVED_VERSION,
   GEOMETRY_DIR,
   MANIFEST_FILE,
+  ROUTING_FILE,
   STOP_INDEXES_FILE,
   STOP_TIMES_DIR,
   derivedSources,
@@ -41,6 +42,32 @@ export function isAgencyAvailable(agencyId: AgencyId): boolean {
   const root = activeDataRoots.get(agencyId);
   if (root) return existsSync(join(root.dataDir, 'routes.txt'));
   return !agencyConfig(agencyId).onDemandRouteFiles && existsSync(join(STATIC_DATA_ROOT, agencyConfig(agencyId).dataDir, 'routes.txt'));
+}
+
+/** The published snapshot version this instance read the agency from, or null for its committed copy (or none). */
+export function agencySnapshotVersion(agencyId: AgencyId): string | null {
+  const version = activeDataRoots.get(agencyId)?.version;
+  if (!version) return routingOnlyVersions.get(agencyId) ?? null;
+  return version !== 'bundled' ? version : null;
+}
+
+/** Agencies whose routing timetable alone was read (plannerPack.ts), by snapshot version. */
+const routingOnlyVersions = new Map<AgencyId, string>();
+
+export function setRoutingOnlyVersion(agencyId: AgencyId, version: string | null): void {
+  if (version === null) routingOnlyVersions.delete(agencyId);
+  else routingOnlyVersions.set(agencyId, version);
+}
+
+/** Whether only the agency's routing timetable is here: its stop times and the rest can't be read. */
+export function isRoutingOnly(agencyId: AgencyId): boolean {
+  return !activeDataRoots.has(agencyId) && routingOnlyVersions.has(agencyId);
+}
+
+/** Whether this instance holds the agency's whole published snapshot. */
+export function hasHydratedSnapshot(agencyId: AgencyId): boolean {
+  const version = activeDataRoots.get(agencyId)?.version;
+  return version !== undefined && version !== 'bundled';
 }
 
 /** The configured agencies whose timetables this instance can read (call after preparing them). */
@@ -98,6 +125,37 @@ async function readPreparedRouteFile(agencyId: AgencyId, dir: string, routeId: s
   }
   const path = join(dataDirFor(agencyId), DERIVED_DIR, dir, routeFileName(routeId));
   return existsSync(path) ? readFile(path, 'utf-8') : null;
+}
+
+/**
+ * The agency's routing timetable (routingTimetable.ts) for trip planning: from its prepared files
+ * (on disk, or from Cloud Storage for on-demand agencies), else built from its raw feed when this
+ * instance has one (a checkout without `npm run build:gtfs`, or a snapshot whose prepared files
+ * couldn't be built). Null when the agency can't be read here.
+ */
+export async function readRoutingTimetableFile(agencyId: AgencyId): Promise<Buffer | null> {
+  if (!isAgencyAvailable(agencyId)) return null;
+  const root = activeDataRoots.get(agencyId);
+  if (root?.routeFilesPrefix !== undefined) {
+    const expected = (await routeFileIndex(agencyId))?.[ROUTING_FILE];
+    if (!expected) return null;
+    try {
+      return await downloadRouteFile(`${root.routeFilesPrefix}/${ROUTING_FILE}`, expected);
+    } catch (error) {
+      logger.warn('Could not load an agency routing timetable', {
+        agencyId,
+        event: 'gtfs_routing_file_failed',
+        reason: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  }
+  const dataDir = dataDirFor(agencyId);
+  const path = join(dataDir, DERIVED_DIR, ROUTING_FILE);
+  if (useDerived(agencyId) && existsSync(path)) return readFile(path);
+  if (!existsSync(join(dataDir, 'stop_times.txt'))) return null;
+  const { buildRoutingTimetableFromFeed } = await import('./routingTimetableBuild');
+  return buildRoutingTimetableFromFeed(agencyId, dataDir, loadAgencyStaticData(agencyId));
 }
 
 type LruEntry<T> = { promise: Promise<T>; weight: number };
@@ -407,7 +465,7 @@ function displayDirection(geometry: RouteGeometry | null): RouteGeometry | null 
 }
 
 function displayGeometry(geometry: DerivedRouteGeometry): DerivedRouteGeometry {
-  return { 0: displayDirection(geometry[0]), 1: displayDirection(geometry[1]) };
+  return { ...geometry, 0: displayDirection(geometry[0]), 1: displayDirection(geometry[1]) };
 }
 
 export function loadPreparedRouteGeometry(agencyId: AgencyId, routeId: string): Promise<DerivedRouteGeometry | null> | undefined {
@@ -459,8 +517,17 @@ function clearAgencyCaches(agencyId: AgencyId): void {
  * into this instance's /tmp cache. Missing/unavailable storage deliberately keeps the bundled
  * deploy snapshot, so publishing the scheduler cannot create a cold-start outage.
  */
-export async function prepareAgencyStaticData(agencyId: AgencyId, nowMs = Date.now()): Promise<void> {
+export async function prepareAgencyStaticData(
+  agencyId: AgencyId,
+  nowMs = Date.now(),
+  options: { signal?: AbortSignal; deadlineMs?: number } = {},
+): Promise<void> {
+  // A caller may stop waiting for optional enrichment. Shared hydration can still warm its
+  // immutable snapshot cache, but this request must not activate it after its data-reading phase.
+  const expired = () => options.signal?.aborted || (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs);
+  if (expired()) return;
   const snapshot = await hydrateCurrentGtfsSnapshot(agencyId, nowMs);
+  if (expired()) return;
   // An on-demand agency has no committed copy to fall back to: without a snapshot it stays
   // unavailable (isAgencyAvailable), and callers skip it.
   if (!snapshot && agencyConfig(agencyId).onDemandRouteFiles) return;
@@ -498,6 +565,7 @@ export async function prepareAgencyStaticData(agencyId: AgencyId, nowMs = Date.n
 /** Unit-test isolation only. */
 export function resetGtfsStaticDataForTests(): void {
   activeDataRoots.clear();
+  routingOnlyVersions.clear();
   routeFileIndexes.clear();
   onDemandStopTimes.deleteWhere(() => true);
   onDemandGeometry.deleteWhere(() => true);

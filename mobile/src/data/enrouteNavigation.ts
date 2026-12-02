@@ -1,4 +1,8 @@
+import { isPathAgency, pathHeadsign } from './pathLines';
 import type { Itinerary, LatLng, TransitStep, TripStep } from './tripPlanning';
+import type { TripRunRef } from './tripLiveTypes';
+import { parseTripRunRef, tripRunRefKey } from './tripRunRef';
+import { lineInWords } from './subwayExpress';
 
 export type NavigationPhase = 'walking' | 'waiting-to-board' | 'riding' | 'transferring' | 'arrived';
 export type NavigationCheckpointKind = 'start' | 'walk' | 'board' | 'transit-stop' | 'alight' | 'destination';
@@ -29,6 +33,8 @@ export type TripSelectionIdentity = {
   walks?: TripWalkEvidence[];
   /** Exact v1 evidence lets an in-progress trip survive an app update when the provider reply is unchanged. */
   legacy?: LegacyTripSelectionEvidence;
+  /** Native schedule proof is independent of the planner's result/group ID. */
+  native?: { version: 1; fingerprint: string; runRefs: TripRunRef[] };
 };
 
 export type TripEndpointReference =
@@ -66,13 +72,15 @@ export type NavigationRouteSegment = {
   startCheckpointOrdinal: number;
   endCheckpointOrdinal: number;
   transitLegIndex?: number;
+  /** Exact service date/run/stop visits, independent of the itinerary's remaining tail. */
+  runKey?: string;
   line?: NavigationLine;
   headsign?: string;
   departureTime?: string;
   arrivalTime?: string;
   fromName?: string;
   toName: string;
-  /** Present only when the provider supplied the actual intermediate-stop sequence. */
+  /** Intermediate count, present only for a complete sequence matching the reported total. */
   knownStopCount?: number;
   durationSeconds: number;
   distanceMeters?: number;
@@ -86,6 +94,15 @@ export type NormalizedNavigationPlan = {
   departureTime: string;
   arrivalTime: string;
   destinationName: string;
+  /** Transient display projection; the selected schedule/identity remains unchanged. */
+  timing?: NavigationTiming;
+};
+
+export type NavigationTiming = {
+  confidence: 'scheduled' | 'estimated' | 'live' | 'stale' | 'unavailable';
+  observedAt: number | null;
+  expiresAt: number | null;
+  arrivalTime: string | null;
 };
 
 export type NavigationCursor = {
@@ -101,6 +118,8 @@ export type NavigationFix = {
   accuracyMeters: number | null;
   capturedAt: number;
   source: 'real' | 'mock';
+  /** A mock following a vehicle's feed position (admin Ride Along), which ride sharing accepts. */
+  rideAlong?: boolean;
 };
 
 export type NavigationEvidence = {
@@ -133,6 +152,7 @@ export type NavigationGuidance = {
   arrivalTime: string;
   distanceMeters: number | null;
   durationSeconds: number | null;
+  timing?: NavigationTiming;
 };
 
 export type StartTripInput = {
@@ -334,6 +354,13 @@ export function createTripSelectionIdentity(itinerary: Itinerary): TripSelection
   // walking-only trips use their request time plus the bounded evidence above.
   const departureTime = transits[0]?.from.time ?? itinerary.departureTime;
   const arrivalTime = transits.at(-1)?.to.time ?? itinerary.arrivalTime;
+  const runRefs = transits.map((step) => parseTripRunRef(step.runRef));
+  const native = transits.length > 0 && runRefs.every((ref) => ref !== null)
+    ? { version: 1 as const, runRefs: runRefs as TripRunRef[], fingerprint: digestSelection(JSON.stringify(transits.map((step, index) => ({
+      run: tripRunRefKey(runRefs[index]!), mode: step.mode, from: canonicalStop(step.from), to: canonicalStop(step.to), stopCount: step.stopCount,
+      minimumTransferSeconds: step.minimumTransferSeconds ?? 0,
+    }))), 2) }
+    : undefined;
   const canonical = transits.length > 0
     ? {
       itineraryId: itinerary.id,
@@ -361,11 +388,17 @@ export function createTripSelectionIdentity(itinerary: Itinerary): TripSelection
     ...(transits.length > 0 ? { tripIds: transits.map((step) => step.tripId ?? null) } : {}),
     walks,
     legacy: legacySelectionEvidence(itinerary),
+    ...(native ? { native } : {}),
   };
 }
 
 export function sameTripSelection(a: TripSelectionIdentity, b: TripSelectionIdentity): boolean {
-  if (!compatibleTripIds(a, b) || a.itineraryId !== b.itineraryId) return false;
+  if (!compatibleTripIds(a, b)) return false;
+  if (a.native && b.native) return a.native.fingerprint === b.native.fingerprint
+    && a.native.runRefs.length === b.native.runRefs.length
+    && a.native.runRefs.every((ref, index) => tripRunRefKey(ref) === tripRunRefKey(b.native!.runRefs[index]!))
+    && a.departureTime === b.departureTime && a.arrivalTime === b.arrivalTime && compatibleWalks(a, b);
+  if (a.itineraryId !== b.itineraryId) return false;
   if (a.version === 1 && b.version === 1) {
     return a.departureTime === b.departureTime
       && a.arrivalTime === b.arrivalTime
@@ -503,6 +536,10 @@ export function normalizeItinerary(itinerary: Itinerary, options: NormalizeItine
     }
 
     const knownStops = (step.stops ?? []).filter((stop) => !samePoint(stop.location, step.from.location) && !samePoint(stop.location, step.to.location));
+    // Live-route enrichment can contain [] or only some stops when no full pattern matched.
+    // Claim a remaining-stop count only when the supplied sequence agrees with the reported
+    // total. An actual one-stop leg remains complete with an empty intermediate list.
+    const completeStopSequence = Array.isArray(step.stops) && knownStops.length + 1 === step.stopCount;
     knownStops.forEach((stop, stopIndex) => addCheckpoint({
       kind: 'transit-stop', point: stop.location, label: stop.name, time: stop.time,
       stepIndex, phase: 'riding', transitLegIndex: leg, transitStopIndex: stopIndex,
@@ -529,18 +566,20 @@ export function normalizeItinerary(itinerary: Itinerary, options: NormalizeItine
     segments.push({
       stepIndex,
       kind: 'transit',
+      ...(parseTripRunRef(step.runRef) ? { runKey: tripRunRefKey(step.runRef!) } : {}),
       path,
       color: step.line.color,
       startCheckpointOrdinal: board.ordinal,
       endCheckpointOrdinal: end.ordinal,
       transitLegIndex: leg,
-      line: { ...step.line },
-      headsign: step.headsign,
+      // PATH is spoken of by where it goes ("Ride PATH toward 33rd Street"), not by its line code.
+      line: isPathAgency(step.agency.name) ? { ...step.line, shortName: 'PATH' } : { ...step.line },
+      headsign: step.headsign && isPathAgency(step.agency.name) ? pathHeadsign(step.headsign, step.line) : step.headsign,
       departureTime: step.from.time,
       arrivalTime: step.to.time,
       fromName: step.from.name,
       toName: step.to.name,
-      ...(step.stops ? { knownStopCount: knownStops.length } : {}),
+      ...(completeStopSequence ? { knownStopCount: knownStops.length } : {}),
       durationSeconds: step.durationSeconds,
     });
   }
@@ -788,7 +827,7 @@ function segmentForCursor(plan: NormalizedNavigationPlan, cursor: NavigationCurs
 }
 
 function lineLabel(line: NavigationLine | undefined): string {
-  return line?.shortName ?? line?.name ?? 'transit';
+  return lineInWords(line?.shortName ?? line?.name ?? 'transit');
 }
 
 export function guidanceForNavigation(plan: NormalizedNavigationPlan, cursor: NavigationCursor): NavigationGuidance {
@@ -835,5 +874,6 @@ export function guidanceForNavigation(plan: NormalizedNavigationPlan, cursor: Na
     arrivalTime: plan.arrivalTime,
     distanceMeters: segment?.kind === 'walk' ? segment.distanceMeters ?? null : null,
     durationSeconds: segment?.durationSeconds ?? null,
+    ...(plan.timing ? { timing: plan.timing } : {}),
   };
 }

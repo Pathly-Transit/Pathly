@@ -7,7 +7,13 @@ import { gtfsTimeToSeconds, type GtfsStop, type GtfsStopTime, type GtfsTrip, typ
 
 export type RouteGeometryStop = { stopId: string; name: string; lat: number; lon: number; offsetMinutes: number };
 /** `path` is the published track/street geometry (GTFS shapes) for the chained trips, when the agency has one. */
-export type RouteGeometry = { headsign: string; stops: RouteGeometryStop[]; path?: ShapePoint[] };
+export type RouteGeometry = {
+  headsign: string;
+  stops: RouteGeometryStop[];
+  path?: ShapePoint[];
+  /** Other ways this direction's trips run, where they call at stops the main one doesn't: a branch, or the late-night local. */
+  branches?: { headsign: string; stops: RouteGeometryStop[]; path?: ShapePoint[] }[];
+};
 
 /** Chain-building only — `timeSeconds` is each stop's real scheduled time, converted to the public `offsetMinutes` (relative to the chain's own first stop) once the full chain is assembled. */
 type ChainStop = { stopId: string; name: string; lat: number; lon: number; timeSeconds: number };
@@ -106,7 +112,67 @@ export type RouteGeometryInput = {
   tripsById: ReadonlyMap<string, GtfsTrip>;
   byTrip: ReadonlyMap<string, readonly GtfsStopTime[]>;
   shapes: () => ReadonlyMap<string, ShapePoint[]>;
+  /**
+   * The line is drawn as it usually runs by day, the other ways it runs kept apart as `branches`.
+   * For the subway, where one line is express by day and local late at night (the A makes 37 stops,
+   * then 59): the longest trip would show every rider the late-night one.
+   */
+  usualService?: boolean;
 };
+
+/** Trips that start in these hours say how a line usually runs. */
+const DAYTIME_SECONDS = [6 * 3600, 21 * 3600] as const;
+/** A way of running that this share of them takes is usual; the longest of those is the line. */
+const USUAL_SHARE = 0.25;
+const MAX_BRANCHES = 5;
+
+const patternKey = (trip: TripShape) => trip.stops.map((stop) => stop.stopId).join('>');
+
+/** The trip that shows how a direction usually runs, from the daytime of its busiest service (a weekday's). */
+function usualTrip(candidates: readonly TripShape[], tripsById: ReadonlyMap<string, GtfsTrip>): TripShape {
+  const byService = new Map<string, TripShape[]>();
+  for (const trip of candidates) {
+    const start = trip.stops[0]!.timeSeconds;
+    if (start < DAYTIME_SECONDS[0] || start > DAYTIME_SECONDS[1]) continue;
+    const serviceId = tripsById.get(trip.tripId)?.serviceId ?? '';
+    const alike = byService.get(serviceId);
+    if (alike) alike.push(trip);
+    else byService.set(serviceId, [trip]);
+  }
+  const busiest = [...byService.values()].sort((a, b) => b.length - a.length)[0] ?? candidates;
+  const patterns = new Map<string, TripShape[]>();
+  for (const trip of busiest) {
+    const key = patternKey(trip);
+    const alike = patterns.get(key);
+    if (alike) alike.push(trip);
+    else patterns.set(key, [trip]);
+  }
+  const ways = [...patterns.values()].sort((a, b) => b.length - a.length);
+  const usual = ways.filter((alike) => alike.length >= busiest.length * USUAL_SHARE);
+  return (usual.length > 0 ? usual : ways.slice(0, 1)).sort((a, b) => b[0]!.stops.length - a[0]!.stops.length)[0]![0]!;
+}
+
+/** The fewest other ways of running that between them call at every stop the line's own doesn't. */
+function otherBranches(input: RouteGeometryInput, candidates: readonly TripShape[], listed: readonly ChainStop[]): NonNullable<RouteGeometry['branches']> {
+  const missing = new Set(candidates.flatMap((trip) => trip.stops.map((stop) => stop.stopId)));
+  for (const stop of listed) missing.delete(stop.stopId);
+  const distinct = [...new Map(candidates.map((trip) => [patternKey(trip), trip])).values()];
+  const branches: NonNullable<RouteGeometry['branches']> = [];
+  while (missing.size > 0 && branches.length < MAX_BRANCHES) {
+    const adds = (trip: TripShape) => trip.stops.filter((stop) => missing.has(stop.stopId)).length;
+    const best = distinct.reduce((a, b) => ((adds(b) - adds(a) || b.stops.length - a.stops.length) > 0 ? b : a));
+    if (adds(best) === 0) break;
+    for (const stop of best.stops) missing.delete(stop.stopId);
+    const start = best.stops[0]!.timeSeconds;
+    const path = pathForTrips(input, [best]);
+    branches.push({
+      headsign: best.headsign,
+      stops: best.stops.map(({ timeSeconds, ...stop }) => ({ ...stop, offsetMinutes: Math.round((timeSeconds - start) / 60) })),
+      ...(path ? { path } : {}),
+    });
+  }
+  return branches;
+}
 
 /**
  * A representative real station sequence — with each stop's real scheduled time offset from
@@ -149,7 +215,7 @@ export function computeRouteGeometry(input: RouteGeometryInput, directionId: 0 |
   if (candidateTrips.length === 0) return null;
 
   candidateTrips.sort((a, b) => b.stops.length - a.stops.length);
-  const base = candidateTrips[0]!;
+  const base = input.usualService ? usualTrip(candidateTrips, tripsById) : candidateTrips[0]!;
   const usedTripIds = new Set([base.tripId]);
   // Trips in travel order, so their shapes can be joined the same way their stops are.
   const orderedTrips: TripShape[] = [base];
@@ -174,7 +240,8 @@ export function computeRouteGeometry(input: RouteGeometryInput, directionId: 0 |
   // shift is applied) while guaranteeing the assembled chain's offsets increase smoothly
   // through the splice, the same way the station list was hand-chained end to end before this
   // was automated, just derived from real data instead of estimated.
-  let extended = true;
+  // A line drawn as it usually runs isn't extended: a trip starting where it ends is another branch.
+  let extended = !input.usualService;
   while (extended) {
     extended = false;
     const lastStopId = stops[stops.length - 1]?.stopId;
@@ -205,9 +272,11 @@ export function computeRouteGeometry(input: RouteGeometryInput, directionId: 0 |
 
   const firstTimeSeconds = stops[0]?.timeSeconds ?? 0;
   const path = pathForTrips(input, orderedTrips);
+  const branches = input.usualService ? otherBranches(input, candidateTrips, stops) : [];
   return {
     headsign,
     stops: stops.map(({ timeSeconds, ...stop }) => ({ ...stop, offsetMinutes: Math.round((timeSeconds - firstTimeSeconds) / 60) })),
     ...(path ? { path } : {}),
+    ...(branches.length > 0 ? { branches } : {}),
   };
 }

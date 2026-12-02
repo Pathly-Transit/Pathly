@@ -11,13 +11,19 @@
 
 import type { GtfsSnapshotLimits } from './gtfsSnapshots';
 
-export type AgencyId = 'lirr' | 'subway' | 'nice' | 'suffolk' | BusAgencyId | 'nycferry' | 'siferry';
+export type AgencyId = 'lirr' | 'metronorth' | 'subway' | 'nice' | 'suffolk' | BusAgencyId | 'nycferry' | 'siferry' | 'path';
 /** NYC Transit's five borough bus feeds and MTA Bus Company: one agency per published feed. */
 export type BusAgencyId = 'bx' | 'bk' | 'mn' | 'qn' | 'si' | 'busco';
 export const MTA_BUS_AGENCY_IDS: readonly BusAgencyId[] = ['bx', 'bk', 'mn', 'qn', 'si', 'busco'];
 
 /** One GTFS-RT feed to fetch and merge in — most agencies need just one (an agency-wide feed that already bundles trip updates and vehicle positions); Swiftly-hosted agencies publish those as two separate feeds instead. */
-export type FeedRequest = { url: string; headers?: Record<string, string> };
+export type FeedRequest = {
+  url: string;
+  headers?: Record<string, string>;
+};
+
+/** A latitude/longitude rectangle. */
+export type StopBounds = { south: number; north: number; west: number; east: number };
 
 export type AgencyConfig = {
   id: AgencyId;
@@ -34,6 +40,12 @@ export type AgencyConfig = {
    */
   fillTripDirections?: boolean;
   /**
+   * stop_times.txt names platforms but the live feed names their stations (PATH): the refresh job
+   * replaces each platform with its parent station (see gtfsTransforms.ts), so one stop serves a
+   * station in both directions, as live predictions see it.
+   */
+  stationStops?: boolean;
+  /**
    * Every trip runs from one terminal to the other with no stops between (the Staten Island
    * Ferry): a direction is offered only from the terminal its trips leave, never as arrivals at
    * the one they end at.
@@ -47,6 +59,8 @@ export type AgencyConfig = {
    * directions and direction_id can be trusted.
    */
   directionalStops: boolean;
+  /** True when live trains report only the stop they're at or heading to, so their positions are estimated (estimatedPositions.ts). */
+  positionsFromStops?: true;
   /**
    * Whether the realtime feed's trip_ids match the static schedule's, so a timetable entry
    * can be dropped exactly when its trip is already tracked live (see gtfsSchedule.ts) —
@@ -65,6 +79,13 @@ export type AgencyConfig = {
    * Such an agency has no committed static_data/ copy, and is skipped until a snapshot is published.
    */
   onDemandRouteFiles?: boolean;
+  /**
+   * The rectangle around every stop in the feed. A nearby search farther from it than the agency's
+   * widest search radius doesn't download the agency's timetable (agenciesNear in gtfsDiscovery.ts),
+   * so a cold start on Long Island skips the city's buses. Unset: always loaded. Widen it if the
+   * agency adds stops outside it.
+   */
+  stopBounds?: StopBounds;
   /** The agency_ids MTA's service-alert feed files this agency's routes under (see gtfsAlerts.ts); none for agencies it doesn't cover. */
   serviceAlertAgencyIds?: readonly string[];
   /**
@@ -79,6 +100,7 @@ export type AgencyConfig = {
 };
 
 const LIRR_FEED_URL = 'https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/lirr%2Fgtfs-lirr';
+const METRO_NORTH_FEED_URL = 'https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/mnr%2Fgtfs-mnr';
 
 const SUBWAY_FEED_BASE_URL = 'https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/';
 /**
@@ -147,9 +169,10 @@ const BUS_SNAPSHOT_LIMITS = {
   stopTimeRows: 6_000_000,
 } as const;
 
-function mtaBusConfig(id: BusAgencyId, feed: string): AgencyConfig {
+function mtaBusConfig(id: BusAgencyId, feed: string, stopBounds: StopBounds): AgencyConfig {
   return {
     id,
+    stopBounds,
     displayName: 'MTA Bus',
     dataDir: id,
     staticFeedUrl: `https://rrgtfsfeeds.s3.amazonaws.com/${feed}.zip`,
@@ -166,6 +189,14 @@ function mtaBusConfig(id: BusAgencyId, feed: string): AgencyConfig {
   };
 }
 
+/**
+ * PATH has no official live feed. This one is a community GTFS-RT feed (path.transitdata.nyc, from
+ * github.com/jamespfennell/path-train-gtfs-realtime) built on the Port Authority's own RidePATH
+ * arrivals: public, no key, and its route_ids and (station) stop_ids are the static feed's. It has
+ * no real trips: each entry is one train's arrival at one station, with a made-up trip_id.
+ */
+const PATH_FEED_URL = 'https://path.transitdata.nyc/gtfsrt';
+
 export const AGENCY_CONFIGS: Record<AgencyId, AgencyConfig> = {
   lirr: {
     id: 'lirr',
@@ -178,6 +209,20 @@ export const AGENCY_CONFIGS: Record<AgencyId, AgencyConfig> = {
     realtimeTripIdsMatchStatic: true,
     feedRequestsForRoute: () => [{ url: LIRR_FEED_URL }],
   },
+  metronorth: {
+    id: 'metronorth',
+    displayName: 'Metro-North Railroad',
+    dataDir: 'metronorth',
+    staticFeedUrl: 'https://rrgtfsfeeds.s3.amazonaws.com/gtfsmnr.zip',
+    requiredStaticFallbacks: [{ routeId: '3', stopIds: ['1'] }],
+    // Stations use one stop_id for both directions; the GTFS direction_id is authoritative.
+    directionalStops: false,
+    // MTA live trip ids are train run identifiers and do not match the static trip_id scheme.
+    realtimeTripIdsMatchStatic: false,
+    serviceAlertAgencyIds: ['MNR'],
+    stopBounds: { south: 40.75, north: 41.82, west: -73.99, east: -72.92 },
+    feedRequestsForRoute: () => [{ url: METRO_NORTH_FEED_URL }],
+  },
   subway: {
     id: 'subway',
     displayName: 'MTA Subway',
@@ -189,6 +234,7 @@ export const AGENCY_CONFIGS: Record<AgencyId, AgencyConfig> = {
     ],
     serviceAlertAgencyIds: ['MTASBWY'],
     directionalStops: true,
+    positionsFromStops: true,
     realtimeTripIdsMatchStatic: false,
     feedRequestsForRoute: (routeId) => {
       const path = SUBWAY_FEED_PATH_BY_ROUTE_ID[routeId];
@@ -232,12 +278,13 @@ export const AGENCY_CONFIGS: Record<AgencyId, AgencyConfig> = {
     feedRequestsForRoute: () => swiftlyFeedRequests('suffolk-county'),
     alertFeedRequests: () => swiftlyAlertRequests('suffolk-county'),
   },
-  bx: mtaBusConfig('bx', 'gtfs_bx'),
-  bk: mtaBusConfig('bk', 'gtfs_b'),
-  mn: mtaBusConfig('mn', 'gtfs_m'),
-  qn: mtaBusConfig('qn', 'gtfs_q'),
-  si: mtaBusConfig('si', 'gtfs_si'),
-  busco: mtaBusConfig('busco', 'gtfs_busco'),
+  // stopBounds: each feed's stops.txt, rounded outward (sampled 2026-11-03).
+  bx: mtaBusConfig('bx', 'gtfs_bx', { south: 40.79, north: 40.92, west: -73.96, east: -73.78 }),
+  bk: mtaBusConfig('bk', 'gtfs_b', { south: 40.57, north: 40.78, west: -74.05, east: -73.78 }),
+  mn: mtaBusConfig('mn', 'gtfs_m', { south: 40.70, north: 40.87, west: -74.02, east: -73.86 }),
+  qn: mtaBusConfig('qn', 'gtfs_q', { south: 40.64, north: 40.85, west: -73.99, east: -73.70 }),
+  si: mtaBusConfig('si', 'gtfs_si', { south: 40.50, north: 40.77, west: -74.26, east: -73.96 }),
+  busco: mtaBusConfig('busco', 'gtfs_busco', { south: 40.56, north: 40.94, west: -74.02, east: -73.70 }),
   nycferry: {
     id: 'nycferry',
     displayName: 'NYC Ferry',
@@ -250,6 +297,8 @@ export const AGENCY_CONFIGS: Record<AgencyId, AgencyConfig> = {
     realtimeTripIdsMatchStatic: true,
     // Tiny, but published like the buses so nothing needs committing.
     onDemandRouteFiles: true,
+    // stops.txt, rounded outward (sampled 2026-11-03).
+    stopBounds: { south: 40.56, north: 40.81, west: -74.08, east: -73.76 },
     // Trip updates only: NYC Ferry publishes no vehicle positions.
     feedRequestsForRoute: () => [{ url: 'https://nycferry.connexionz.net/rtt/public/utility/gtfsrealtime.aspx/tripupdate' }],
     // Same host's service alerts (answered with an empty feed when there are none, checked 2026-10-25).
@@ -274,7 +323,24 @@ export const AGENCY_CONFIGS: Record<AgencyId, AgencyConfig> = {
     // No realtime feed: departures come from the timetable.
     realtimeTripIdsMatchStatic: false,
     onDemandRouteFiles: true,
+    stopBounds: { south: 40.64, north: 40.71, west: -74.08, east: -74.01 },
     feedRequestsForRoute: () => [],
+  },
+  path: {
+    id: 'path',
+    displayName: 'PATH',
+    dataDir: 'path',
+    // The operator's current feed replaced the expired Trillium archive. Import normalization
+    // keeps the station/line/direction IDs that live arrivals and saved routes already use.
+    staticFeedUrl: 'https://www.panynj.gov/content/dam/path/gtfs/PATH_GTFS.zip',
+    stationStops: true,
+    // Newark - World Trade Center at Newark (station 26733, once platforms are stations).
+    requiredStaticFallbacks: [{ routeId: '862', stopIds: ['26733'] }],
+    // With stationStops a station is one stop_id for both directions; direction_id decides.
+    directionalStops: false,
+    realtimeTripIdsMatchStatic: false,
+    stopBounds: { south: 40.70, north: 40.76, west: -74.17, east: -73.98 },
+    feedRequestsForRoute: () => [{ url: PATH_FEED_URL }],
   },
 };
 

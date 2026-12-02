@@ -1,32 +1,43 @@
 import * as Location from 'expo-location';
-import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, AppState, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, AppState, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { useAuth } from '../auth/AuthContext';
+import { hasAppleSignIn, reauthenticateWithAppleForDeletion } from '../auth/appleAuth';
+import { useGoogleReauth } from '../auth/googleReauth';
 import { BeanAvatar } from '../avatars/BeanAvatarImage';
 import {
   deleteAccount,
+  deleteAccountAfter,
   deleteAccountProblem,
   exportUserData,
+  hasPassword,
   MAX_DISPLAY_NAME,
   sendPasswordReset,
   shareUserData,
   updateDisplayName,
 } from '../data/accountData';
+import { DEFAULT_AGENCY_ORDER } from '../data/agencyOrder';
+import type { Units } from '../data/units';
 import { searchLineIndex, useLineIndex, type IndexedLine } from '../data/lineIndex';
 import { subscribeToAlertInbox, type AlertInboxEntry } from '../data/alertInbox';
-import { describeRouteAlerts, ROUTE_ALERT_OPTIONS, saveRoute, savedRouteFromLine, setRouteAlerts, setRouteAlertsPaused, subscribeToSavedRoutes, type SavedRoute } from '../data/savedRoutes';
+import { describeRouteAlerts, removeSavedRoute, ROUTE_ALERT_OPTIONS, saveRoute, savedRouteFromLine, setRouteAlerts, setRouteAlertsPaused, subscribeToSavedRoutes, type SavedRoute } from '../data/savedRoutes';
 import type { FareType } from '../data/tripPlanning';
-import { ALL_TRANSIT_MODES, useUserPreferences, WALK_LIMIT_OPTIONS } from '../data/userPreferences';
+import { clearSearchHistory } from '../data/userData';
+import { ALL_TRANSIT_MODES, useUserPreferences, WALK_LIMIT_OPTIONS, WALK_ONLY_OPTIONS } from '../data/userPreferences';
+import { lineInWords } from '../data/subwayExpress';
 import { registerForRouteAlerts } from '../lib/notifications';
+import { AccountWriteCancelled, useAccountWrites } from '../hooks/useAccountWrites';
 import { useAppSettings, useTheme, useThemedStyles, type TextSize } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
 import { fontFamilies, typography } from '../theme/typography';
+import { SheetModal, SheetPanel } from './SheetPanel';
 import { ConfirmDialog } from './ConfirmDialog';
 import { RouteAlertsPrompt, type RouteAlertsRequest } from './RouteAlertsPrompt';
-import { Card, ChoiceRow, createStyles as createProfileStyles, SettingRow, ToggleRow } from './ProfileView';
+import { Card, ChoiceRow, createStyles as createProfileStyles, SettingRow, ToggleRow } from './SettingsKit';
 import { Icon } from './Icon';
 import { PressableScale } from './PressableScale';
+import { ReorderList } from './ReorderList';
 import { badgeLabel, RouteBadge, transitModeForAgency, type TransitMode } from './RouteBadge';
 import { radii } from '../theme/shape';
 
@@ -35,7 +46,7 @@ type PageProps = { onFeedback: (message: string) => void };
 
 /** Where Help -> Contact support goes: EXPO_PUBLIC_SUPPORT_EMAIL when set, else the project's issues. */
 export const SUPPORT_EMAIL = process.env.EXPO_PUBLIC_SUPPORT_EMAIL ?? '';
-export const ISSUES_URL = 'https://github.com/Transit-Clone/Pathly/issues';
+export const ISSUES_URL = 'https://github.com/Pathly-Transit/Pathly/issues';
 
 function useStyles() {
   return { profile: useThemedStyles(createProfileStyles), page: useThemedStyles(createStyles) };
@@ -124,7 +135,7 @@ export function AccountSettings({ onEditAvatar, onFeedback }: PageProps & { onEd
         )}
         <SettingRow detail={user?.email ?? 'Not signed in'} label="Email" testID="account-email" />
       </Card>
-      <Text style={profile.sectionLabel}>SECURITY</Text>
+      <Text style={profile.sectionLabel}>Security</Text>
       <Card>
         <SettingRow detail={resetSentTo ? `Reset link sent to ${resetSentTo}` : undefined} label="Reset password" onPress={() => void resetPassword()} testID="account-password" />
       </Card>
@@ -137,21 +148,75 @@ export function AccountSettings({ onEditAvatar, onFeedback }: PageProps & { onEd
 
 const inboxDate = (date: Date | null) => (date ? date.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Just now');
 
-/** The history of alerts on the rider's saved lines, newest first. */
+/** The agency names RouteBadge reads a line's shape from, for an inbox entry whose line isn't saved anymore. */
+const INBOX_AGENCY_NAMES: Record<string, string> = {
+  lirr: 'LIRR',
+  metronorth: 'Metro-North Railroad',
+  subway: 'MTA Subway',
+  nice: 'NICE Bus',
+  suffolk: 'Suffolk County Transit',
+  nycferry: 'NYC Ferry',
+  siferry: 'Staten Island Ferry',
+  path: 'PATH',
+};
+
+/**
+ * The line an inbox alert is about, as a route card badges it: from the rider's saved line when
+ * it's still saved (its own color), else from the line list on the device (its color there), else
+ * named from the alert's title ("S93 service alert") in `fallbackColor`.
+ */
+export function inboxLineBadge(entry: AlertInboxEntry, savedRoutes: readonly SavedRoute[], fallbackColor: string, lineIndex: readonly IndexedLine[] | null = null): { agency: string; color: string; shortName: string } | null {
+  const sameLine = (route: { agencyId: string; routeId: string }) => route.agencyId === entry.agencyId && route.routeId === entry.routeId;
+  const saved = entry.agencyId && entry.routeId ? savedRoutes.find(sameLine) : undefined;
+  const savedName = saved ? saved.shortName || saved.routeName : '';
+  if (saved && savedName) return { agency: saved.agencyName, color: saved.color, shortName: badgeLabel({ agency: saved.agencyName, shortName: savedName }) };
+  const indexed = entry.agencyId && entry.routeId ? lineIndex?.find(sameLine) : undefined;
+  const indexedName = indexed ? indexed.shortName || indexed.routeName : '';
+  if (indexed?.color && indexedName) return { agency: indexed.agencyDisplayName, color: indexed.color, shortName: badgeLabel({ agency: indexed.agencyDisplayName, shortName: indexedName }) };
+  const named = entry.title.replace(/\s+service alert$/i, '').trim();
+  if (!named || named === entry.title) return null;
+  const agency = (entry.agencyId ? INBOX_AGENCY_NAMES[entry.agencyId] : undefined) ?? 'MTA Bus';
+  return { agency, color: fallbackColor, shortName: badgeLabel({ agency, shortName: named }) };
+}
+
+/** The history of alerts on the rider's saved lines, newest first, each badged with its line. */
 export function InboxSettings() {
-  const { page } = useStyles();
+  const { page, profile } = useStyles();
+  const { colors } = useTheme();
   const { user } = useAuth();
   const uid = user?.uid;
   const [entries, setEntries] = useState<readonly AlertInboxEntry[] | null>(null);
+  const [savedRoutes, setSavedRoutes] = useState<readonly SavedRoute[]>([]);
   const [failed, setFailed] = useState(false);
+  // Colors the badges of lines the rider has since unsaved.
+  const lineIndex = useLineIndex(entries != null && entries.length > 0);
   useEffect(() => {
     if (!uid) return undefined;
     return subscribeToAlertInbox(uid, setEntries, () => setFailed(true));
   }, [uid]);
+  useEffect(() => {
+    if (!uid) return undefined;
+    return subscribeToSavedRoutes(uid, setSavedRoutes);
+  }, [uid]);
   if (failed && !entries) return <Text style={page.lineSubtitle} testID="inbox-error">Your inbox could not be loaded. Check your connection and try again.</Text>;
   if (!entries) return null;
-  if (entries.length === 0) return <Text style={page.lineSubtitle} testID="inbox-empty">No updates yet. Service alerts on your saved lines will show up here, and stay for 30 days.</Text>;
-  return <Card>{entries.map((entry) => <SettingRow detail={`${entry.body}\n${inboxDate(entry.sentAt)}`} key={entry.id} label={entry.title} testID={`inbox-${entry.id}`} />)}</Card>;
+  if (entries.length === 0) return <Text style={page.lineSubtitle} testID="inbox-empty">No updates yet. Service alerts on your Favorite Lines will show up here, and stay for 30 days.</Text>;
+  return (
+    <Card>
+      {entries.map((entry) => {
+        const line = inboxLineBadge(entry, savedRoutes, colors.mutedInk, lineIndex);
+        return (
+          <View accessible={true} key={entry.id} style={profile.settingRow} testID={`inbox-${entry.id}`}>
+            {line ? <RouteBadge agency={line.agency} color={line.color} mode={transitModeForAgency(line.agency)} shortName={line.shortName} size="small" testID={`inbox-${entry.id}-badge`} /> : null}
+            <View style={profile.rowCopy}>
+              <Text style={profile.settingText}>{entry.title}</Text>
+              <Text style={profile.settingDetail}>{`${entry.body}\n${inboxDate(entry.sentAt)}`}</Text>
+            </View>
+          </View>
+        );
+      })}
+    </Card>
+  );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -159,31 +224,64 @@ export function InboxSettings() {
 
 export function NotificationSettings({ onFeedback }: PageProps) {
   const { profile } = useStyles();
-  const { preferences, updatePreferences } = useUserPreferences();
+  const { preferences, updatePreferences, savePreferences } = useUserPreferences();
   const { notifications } = preferences;
   const { user } = useAuth();
-  const uid = user?.uid;
+  const uid = user?.isAnonymous ? undefined : user?.uid;
+  const { run: writeAccount, isCurrent: isCurrentAccount } = useAccountWrites(user?.uid);
   // Each saved line's own alert setting, stored with it on the account (the backend reads it).
-  const [savedRoutes, setSavedRoutes] = useState<readonly SavedRoute[]>([]);
+  const [saved, setSaved] = useState<{ uid: string; routes: readonly SavedRoute[] } | null>(null);
+  const savedRoutes = saved && saved.uid === uid ? saved.routes : [];
   useEffect(() => {
     if (!uid) return undefined;
-    return subscribeToSavedRoutes(uid, setSavedRoutes);
+    return subscribeToSavedRoutes(uid, (routes) => setSaved({ uid, routes }));
   }, [uid]);
+  const notificationIntent = useRef(notifications);
+  const notificationVersions = useRef(new Map<string, number>());
+  const lineVersions = useRef(new Map<string, number>());
+  useEffect(() => { notificationIntent.current = notifications; }, [notifications]);
   const set = (key: keyof typeof notifications, value: boolean) => {
-    updatePreferences({ notifications: { [key]: value } });
-    if (uid && (key === 'enabled' || key === 'serviceAlerts')) {
-      const next = { ...notifications, [key]: value };
-      setRouteAlertsPaused(uid, !(next.enabled && next.serviceAlerts)).catch(() => undefined);
-    }
-    onFeedback('Notification preferences saved');
+    const next = { ...notificationIntent.current, [key]: value };
+    notificationIntent.current = next;
+    const controlsPause = key === 'enabled' || key === 'serviceAlerts';
+    const intentKey = controlsPause ? 'pause' : key;
+    const version = (notificationVersions.current.get(intentKey) ?? 0) + 1;
+    notificationVersions.current.set(intentKey, version);
+    const latestIntent = () => notificationVersions.current.get(intentKey) === version;
+    // Attach a rejection handler immediately while retaining optimistic switch behavior.
+    const local = savePreferences({ notifications: { [key]: value } }).then(() => ({ ok: true as const }), (error: unknown) => ({ ok: false as const, error }));
+    void writeAccount(`notification-preferences:${intentKey}`, async (owner) => {
+      const result = await local;
+      if (!result.ok) throw result.error;
+      if (uid && controlsPause) await setRouteAlertsPaused(owner, !(next.enabled && next.serviceAlerts));
+    }).then(async () => {
+      if (!isCurrentAccount() || !latestIntent()) return;
+      const needsRegistration = uid && controlsPause && value && next.enabled && next.serviceAlerts;
+      const ready = !needsRegistration || !uid || await registerForRouteAlerts(uid).catch(() => false);
+      if (isCurrentAccount() && latestIntent()) onFeedback(ready
+        ? 'Notification preferences saved'
+        : 'Notification preferences saved. Push notifications are not ready on this device. Check notification permissions.');
+    }, (error) => {
+      if (isCurrentAccount() && latestIntent() && !(error instanceof AccountWriteCancelled)) onFeedback('Notification preferences could not be saved. Check your connection and try again.');
+    });
   };
   // Custom hours open the route view's hours sheet, so the times can be set (or changed) here too.
   const [hoursPrompt, setHoursPrompt] = useState<(RouteAlertsRequest & { route: SavedRoute }) | null>(null);
-  const saveLineAlerts = (route: SavedRoute, setting: SavedRoute['alerts'], hours: SavedRoute['alertHours']) => {
+  const saveLineAlerts = async (route: SavedRoute, setting: SavedRoute['alerts'], hours: SavedRoute['alertHours']) => {
     if (!uid || !setting) return;
-    setRouteAlerts(uid, route.id, setting, hours).catch(() => undefined);
-    if (setting !== 'off') void registerForRouteAlerts(uid);
-    onFeedback(`${route.shortName || route.routeName} alerts: ${describeRouteAlerts(setting, hours)}`);
+    const version = (lineVersions.current.get(route.id) ?? 0) + 1;
+    lineVersions.current.set(route.id, version);
+    try {
+      await writeAccount(`line:${route.id}`, (owner) => setRouteAlerts(owner, route.id, setting, hours));
+      if (!isCurrentAccount() || lineVersions.current.get(route.id) !== version) return;
+      const readiness = setting === 'off' ? Promise.resolve(true) : registerForRouteAlerts(uid).catch(() => false);
+      void readiness.then((ready) => {
+        if (isCurrentAccount() && lineVersions.current.get(route.id) === version) onFeedback(`${lineInWords(route.shortName || route.routeName)} alerts: ${describeRouteAlerts(setting, hours)}${ready ? '' : '. Preference saved; push notifications are not ready on this device. Check notification permissions.'}`);
+      });
+    } catch (error) {
+      if (isCurrentAccount() && lineVersions.current.get(route.id) === version && !(error instanceof AccountWriteCancelled)) onFeedback('Alert preference could not be saved. Check your connection and try again.');
+      throw error;
+    }
   };
   const setLineAlerts = (route: SavedRoute, label: string) => {
     const option = ROUTE_ALERT_OPTIONS.find((candidate) => candidate.label === label);
@@ -192,14 +290,36 @@ export function NotificationSettings({ onFeedback }: PageProps) {
       setHoursPrompt({ id: route.id, route, setting: 'custom', hours: route.alertHours });
       return;
     }
-    saveLineAlerts(route, option.value, route.alertHours);
+    void saveLineAlerts(route, option.value, route.alertHours).catch(() => undefined);
   };
+  // Added here, a line is starred like the star in Route View, so it shows under Favorites too.
   const addLine = async (line: IndexedLine) => {
     if (!uid) return;
-    const saved = savedRouteFromLine(line);
-    await saveRoute(uid, saved);
-    void registerForRouteAlerts(uid);
-    onFeedback(`${badgeLabel({ agency: line.agencyDisplayName, shortName: line.shortName })} alerts: All times`);
+    const saved = { ...savedRouteFromLine(line), favorite: true };
+    try {
+      await writeAccount(`line:${saved.id}`, (owner) => saveRoute(owner, saved));
+      const ready = isCurrentAccount() && await registerForRouteAlerts(uid).catch(() => false);
+      if (isCurrentAccount()) onFeedback(`${lineInWords(badgeLabel({ agency: line.agencyDisplayName, shortName: line.shortName }))} added to Favorite Lines, alerts: All times${ready ? '' : '. Push notifications are not ready on this device. Check notification permissions.'}`);
+    } catch (error) {
+      if (isCurrentAccount() && !(error instanceof AccountWriteCancelled)) onFeedback('Favorite line could not be saved. Check your connection and try again.');
+      throw error;
+    }
+  };
+  // Removing takes the line off Favorites and stops its alerts, after a confirm.
+  const [removing, setRemoving] = useState<SavedRoute | null>(null);
+  const [promptOwner, setPromptOwner] = useState(uid);
+  if (promptOwner !== uid) {
+    setPromptOwner(uid);
+    if (hoursPrompt) setHoursPrompt(null);
+    if (removing) setRemoving(null);
+  }
+  const removeLine = (route: SavedRoute) => {
+    if (!uid) return;
+    lineVersions.current.set(route.id, (lineVersions.current.get(route.id) ?? 0) + 1);
+    void writeAccount(`line:${route.id}`, (owner) => removeSavedRoute(owner, route.id)).then(
+      () => { if (isCurrentAccount()) onFeedback(`${lineInWords(lineName(route))} removed from Favorite Lines`); },
+      (error) => { if (isCurrentAccount() && !(error instanceof AccountWriteCancelled)) onFeedback(`${lineInWords(lineName(route))} could not be removed. Check your connection and try again.`); },
+    );
   };
   return (
     <>
@@ -212,27 +332,54 @@ export function NotificationSettings({ onFeedback }: PageProps) {
             <ToggleRow label="Disruption updates" onChange={(value) => set('disruptions', value)} testID="toggle-disruptions" value={notifications.disruptions} />
           </>
         ) : null}
+        {/* The home screen's occasional ask (nudgePrompt.ts); its "Don't ask again" turns this off. */}
+        <ToggleRow label="Feedback & support popups" onChange={(value) => { updatePreferences({ supportPrompts: value }); onFeedback(value ? 'Feedback & support popups on' : 'Feedback & support popups off'); }} testID="toggle-support-prompts" value={preferences.supportPrompts} />
       </Card>
-      <Text style={profile.sectionLabel}>SAVED LINES</Text>
+      <Text style={profile.sectionLabel}>During a trip</Text>
+      <Card>
+        {/* A notification needs notifications allowed; voice and vibration don't. */}
+        {notifications.enabled ? (
+          <ToggleRow label="Trip progress notification" onChange={(value) => { updatePreferences({ tripGuidance: { notification: value } }); onFeedback(value ? 'Trip progress will show on your lock screen' : 'Trip progress notification off'); }} testID="toggle-trip-notification" value={preferences.tripGuidance.notification} />
+        ) : null}
+        <ToggleRow label="Spoken directions" onChange={(value) => { updatePreferences({ tripGuidance: { voice: value } }); onFeedback(value ? 'Spoken directions on' : 'Spoken directions off'); }} testID="toggle-trip-voice" value={preferences.tripGuidance.voice} />
+        <ToggleRow label="Vibrate at each step" onChange={(value) => { updatePreferences({ tripGuidance: { haptics: value } }); onFeedback(value ? 'Trip vibrations on' : 'Trip vibrations off'); }} testID="toggle-trip-haptics" value={preferences.tripGuidance.haptics} />
+      </Card>
+      <Text style={profile.sectionLabel}>Favorite lines</Text>
       <Card>
         {savedRoutes.length === 0 ? (
-          <SettingRow label="No saved lines yet" testID="notifications-no-saved-lines" />
+          <SettingRow detail="Tap the star on a line, or add one below, to get its service alerts." label="No Favorite Lines yet" testID="notifications-no-saved-lines" />
         ) : savedRoutes.map((route) => (
-          <ChoiceRow
+          <FavoriteLineRow
             key={route.id}
-            label={route.shortName && route.shortName !== route.routeName ? `${route.shortName} · ${route.routeName}` : route.routeName}
+            onRemove={() => setRemoving(route)}
             onSelect={(label) => setLineAlerts(route, label)}
-            options={ROUTE_ALERT_OPTIONS.map((option) => option.label)}
-            selected={ROUTE_ALERT_OPTIONS.find((option) => option.value === (route.alerts === 'peak' ? 'custom' : route.alerts))?.label ?? 'Never'}
-            testPrefix={`line-alerts-${route.id}`}
+            route={route}
           />
         ))}
+        {uid ? <AddSavedLine key={uid} onAdd={addLine} savedIds={savedRoutes.map((route) => route.id)} /> : null}
       </Card>
-      {uid ? <AddSavedLine onAdd={addLine} savedIds={savedRoutes.map((route) => route.id)} /> : null}
+      <ConfirmDialog
+        body="It leaves your Favorites and you'll stop getting its service alerts. You can add it again anytime."
+        confirmLabel="Remove"
+        destructive={true}
+        onCancel={() => setRemoving(null)}
+        onConfirm={() => {
+          if (removing) removeLine(removing);
+          setRemoving(null);
+        }}
+        testID="notifications-remove-line-confirm"
+        title={removing ? `Remove ${lineInWords(lineName(removing))} from Favorite Lines?` : ''}
+        visible={removing != null}
+      />
       <Text style={profile.note} testID="notifications-not-sent">{"Line alerts arrive as push notifications in the Android and iOS app; the web app doesn't receive them."}</Text>
       <RouteAlertsPrompt
         onClose={() => setHoursPrompt(null)}
-        onDone={(setting, hours) => { if (hoursPrompt) saveLineAlerts(hoursPrompt.route, setting, hours); setHoursPrompt(null); }}
+        onDone={async (setting, hours) => {
+          const prompt = hoursPrompt;
+          if (!prompt) return;
+          await saveLineAlerts(prompt.route, setting, hours);
+          if (isCurrentAccount()) setHoursPrompt((current) => current === prompt ? null : current);
+        }}
         request={hoursPrompt}
       />
     </>
@@ -241,44 +388,104 @@ export function NotificationSettings({ onFeedback }: PageProps) {
 
 const MAX_LINE_RESULTS = 6;
 
-/** "Add a line" under Saved lines: search every line by code or name and turn its alerts on. */
+/** A saved line's short name for messages: "PJ", "S93". */
+function lineName(route: SavedRoute): string {
+  return badgeLabel({ agency: route.agencyName, shortName: route.shortName || route.routeName });
+}
+
+/**
+ * One Favorite Line: its badge and name with a Remove button, then when its alerts come. A line
+ * kept only for its alerts (unstarred in Route View) says so.
+ */
+function FavoriteLineRow({ onRemove, onSelect, route }: { onRemove: () => void; onSelect: (label: string) => void; route: SavedRoute }) {
+  const { page, profile } = useStyles();
+  const { colors } = useTheme();
+  const label = lineName(route);
+  const selected = ROUTE_ALERT_OPTIONS.find((option) => option.value === (route.alerts === 'peak' ? 'custom' : route.alerts))?.label ?? 'Never';
+  return (
+    <View style={profile.choiceBlock} testID={`favorite-line-${route.id}`}>
+      <View style={page.favoriteHeader}>
+        <RouteBadge agency={route.agencyName} color={route.color} mode={transitModeForAgency(route.agencyName)} shortName={label} size="small" />
+        <View style={page.lineCopy}>
+          <Text numberOfLines={1} style={page.lineTitle}>{route.routeName || lineInWords(label)}</Text>
+          <Text numberOfLines={1} style={page.lineSubtitle}>{route.favorite ? route.agencyName : `${route.agencyName}, alerts only (not starred)`}</Text>
+        </View>
+        <PressableScale
+          accessibilityLabel={`Remove ${lineInWords(label)} from Favorite Lines`}
+          accessibilityRole="button"
+          hitSlop={6}
+          onPress={onRemove}
+          style={page.removeButton}
+          testID={`favorite-line-remove-${route.id}`}
+        >
+          <Icon color={colors.red} name="close" size={16} />
+          <Text style={page.removeText}>Remove</Text>
+        </PressableScale>
+      </View>
+      <Text style={page.alertsLabel}>Alerts</Text>
+      <View style={profile.choices}>
+        {ROUTE_ALERT_OPTIONS.map(({ label: option }) => (
+          <Pressable
+            accessibilityLabel={`${lineInWords(label)} alerts: ${option}`}
+            accessibilityRole="button"
+            accessibilityState={{ selected: selected === option }}
+            key={option}
+            onPress={() => onSelect(option)}
+            style={[profile.choice, selected === option && profile.choiceSelected]}
+            testID={`line-alerts-${route.id}-${option.toLowerCase().replaceAll(' ', '-')}`}
+          >
+            <Text style={[profile.choiceText, selected === option && profile.choiceTextSelected]}>{option}</Text>
+          </Pressable>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+/** "Add a favorite line" under Favorite Lines: search every line by code or name, star it and turn its alerts on. */
 function AddSavedLine({ onAdd, savedIds }: { onAdd: (line: IndexedLine) => Promise<void>; savedIds: readonly string[] }) {
   const { page } = useStyles();
   const { colors } = useTheme();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [adding, setAdding] = useState<string | null>(null);
+  const pending = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const index = useLineIndex(open);
   const trimmed = query.trim();
   const results = index && trimmed
     ? searchLineIndex(index, trimmed).filter((line) => !savedIds.includes(`${line.agencyId}:${line.routeId}`)).slice(0, MAX_LINE_RESULTS)
     : [];
   const add = async (line: IndexedLine) => {
+    if (pending.current) return;
+    pending.current = true;
     const id = `${line.agencyId}:${line.routeId}`;
     setAdding(id);
     try {
       await onAdd(line);
-      setQuery('');
+      if (mounted.current) setQuery('');
     } catch {
       // Offline or refused: the line just isn't added, and stays in the results to try again.
     } finally {
-      setAdding(null);
+      pending.current = false;
+      if (mounted.current) setAdding(null);
     }
   };
   const close = () => { setOpen(false); setQuery(''); };
   return (
     <>
-      <Card>
-        <SettingRow label="Add a line" onPress={() => setOpen(true)} testID="notifications-add-line" />
-      </Card>
-      <Modal animationType="slide" onRequestClose={close} statusBarTranslucent={true} transparent={true} visible={open}>
-        <View style={page.sheetViewport}>
-          <Pressable accessibilityLabel="Close" onPress={close} style={page.sheetBackdrop} testID="notifications-add-line-backdrop" />
-          <View style={page.sheet} testID="notifications-add-line-panel">
-            <Text style={page.sheetTitle}>Add a line</Text>
-            <Text style={page.lineSubtitle}>Its service alerts start at all times; change that in Saved lines.</Text>
+      <PressableScale accessibilityRole="button" onPress={() => setOpen(true)} style={page.addLineRow} testID="notifications-add-line">
+        <View style={page.addLineIcon}><Icon color={colors.onPrimary} name="add" size={18} /></View>
+        <Text style={page.addLineText}>Add a favorite line</Text>
+      </PressableScale>
+      <SheetModal backdropTestID="notifications-add-line-backdrop" onClose={close} visible={open}>
+          <SheetPanel style={page.sheet} testID="notifications-add-line-panel">
+            <Text style={page.sheetTitle}>Add a favorite line</Text>
+            <Text style={page.lineSubtitle}>{"It's starred like a line saved in Route View, and its service alerts start at all times; change that under Favorite Lines."}</Text>
             <TextInput
               accessibilityLabel="Search lines"
+              editable={adding == null}
               autoCapitalize="none"
               autoCorrect={false}
               autoFocus={true}
@@ -298,7 +505,7 @@ function AddSavedLine({ onAdd, savedIds }: { onAdd: (line: IndexedLine) => Promi
                 const label = badgeLabel({ agency: line.agencyDisplayName, shortName: line.shortName });
                 return (
                   <PressableScale
-                    accessibilityLabel={`Add ${line.agencyDisplayName} ${label}, ${line.routeName}`}
+                    accessibilityLabel={`Add ${line.agencyDisplayName} ${lineInWords(label)}, ${line.routeName}`}
                     accessibilityRole="button"
                     disabled={adding != null}
                     key={id}
@@ -308,7 +515,7 @@ function AddSavedLine({ onAdd, savedIds }: { onAdd: (line: IndexedLine) => Promi
                   >
                     <RouteBadge agency={line.agencyDisplayName} color={line.color} mode={transitModeForAgency(line.agencyDisplayName)} shortName={label} size="small" />
                     <View style={page.lineCopy}>
-                      <Text numberOfLines={1} style={page.lineTitle}>{line.routeName || label}</Text>
+                      <Text numberOfLines={1} style={page.lineTitle}>{line.routeName || lineInWords(label)}</Text>
                       <Text numberOfLines={1} style={page.lineSubtitle}>{line.agencyDisplayName}</Text>
                     </View>
                     {adding === id ? <ActivityIndicator color={colors.primary} size="small" /> : <Icon color={colors.primary} name="add" size={22} />}
@@ -319,9 +526,8 @@ function AddSavedLine({ onAdd, savedIds }: { onAdd: (line: IndexedLine) => Promi
             <PressableScale accessibilityRole="button" onPress={close} style={[page.button, page.primaryButton, page.sheetDone]} testID="notifications-add-line-done">
               <Text style={page.primaryButtonText}>Done</Text>
             </PressableScale>
-          </View>
-        </View>
-      </Modal>
+          </SheetPanel>
+      </SheetModal>
     </>
   );
 }
@@ -337,7 +543,7 @@ const textSizeOptions: readonly { label: string; value: TextSize }[] = [
 
 export function AccessibilitySettings({ onFeedback }: PageProps) {
   const { profile } = useStyles();
-  const { easyMode, highContrast, pathlingMotion, reducedMotion, setHighContrast, setEasyMode, setPathlingMotion, setReducedMotion, setTextSize, textSize } = useAppSettings();
+  const { easyMode, highContrast, leftHanded, pathlingMotion, reducedMotion, setHighContrast, setEasyMode, setLeftHanded, setPathlingMotion, setReducedMotion, setTextSize, textSize } = useAppSettings();
   const { preferences, updatePreferences } = useUserPreferences();
   return (
     <>
@@ -345,6 +551,10 @@ export function AccessibilitySettings({ onFeedback }: PageProps) {
         <ToggleRow label="Easy mode" onChange={(value) => { setEasyMode(value); onFeedback(value ? 'Easy mode on' : 'Easy mode off'); }} testID="toggle-easy-mode" value={easyMode} />
       </Card>
       <Text style={profile.note} testID="easy-mode-note">Bigger text, Pathlings that stay still, and fewer buttons when planning a trip and riding.</Text>
+      <Card>
+        <ToggleRow label="Left-handed mode" onChange={(value) => { setLeftHanded(value); onFeedback(value ? 'Left-handed mode on' : 'Left-handed mode off'); }} testID="toggle-left-handed" value={leftHanded} />
+      </Card>
+      <Text style={profile.note} testID="left-handed-note">Moves the map buttons and GO to the left, within reach of your left thumb when your other hand is on the railing.</Text>
       <Card>
         <ChoiceRow
           label="Text size"
@@ -363,7 +573,7 @@ export function AccessibilitySettings({ onFeedback }: PageProps) {
         <ToggleRow label="High contrast" onChange={(value) => { setHighContrast(value); onFeedback(value ? 'High contrast on' : 'High contrast off'); }} testID="toggle-high-contrast" value={highContrast} />
         <ToggleRow label="Step-free routes" onChange={(value) => { updatePreferences({ stepFree: value }); onFeedback('Step-free preference saved'); }} testID="toggle-step-free" value={preferences.stepFree} />
       </Card>
-      <Text style={profile.note} testID="step-free-note">Station access comes from the MTA and can change when an elevator is out. Every bus and ferry is step-free. Google&apos;s transit planner doesn&apos;t report step-free access, so trips are checked against the MTA&apos;s and each agency&apos;s station lists: one using a station without access is marked and listed last.</Text>
+      <Text style={profile.note} testID="step-free-note">Station access comes from the MTA and can change when an elevator is out. Every bus and ferry is step-free. Google&apos;s transit planner doesn&apos;t report step-free access, so trips are checked against the MTA&apos;s and each agency&apos;s station lists: one using a station without access is marked with a red slashed wheelchair and listed last.</Text>
     </>
   );
 }
@@ -371,7 +581,7 @@ export function AccessibilitySettings({ onFeedback }: PageProps) {
 // ---------------------------------------------------------------------------------------------
 // Travel preferences
 
-const modeLabels: Record<TransitMode, string> = { subway: 'Subway', bus: 'Bus', rail: 'Rail', ferry: 'Ferry' };
+const modeLabels: Record<TransitMode, string> = { subway: 'Subway', bus: 'Bus', rail: 'Commuter rail', ferry: 'Ferry' };
 
 const FARE_TYPE_LABELS: Record<FareType, string> = { full: 'Full fare', reduced: 'Reduced fare', student: 'K-12 student', college: 'College student', fairFares: 'Fair Fares' };
 
@@ -379,11 +589,51 @@ export function walkLimitLabel(minutes: number | null) {
   return minutes === null ? 'No limit' : `${minutes} min`;
 }
 
+export function walkOnlyLabel(minutes: number | null) {
+  return minutes === null ? 'Off' : `Up to ${minutes} min`;
+}
+
+const UNIT_LABELS: Record<Units, string> = { us: 'Miles and feet', metric: 'Kilometers and meters' };
+
+/** Which agencies' lines lead Nearby: a switch between the rider's ranking and closest first, and the ranking itself. */
+function NearbyOrder({ onFeedback }: PageProps) {
+  const { profile } = useStyles();
+  const { colors } = useTheme();
+  const { preferences, updatePreferences } = useUserPreferences();
+  const { units } = preferences;
+  const { agencyOrder, ranked } = preferences.nearby;
+  const changed = agencyOrder.some((agency, index) => agency !== DEFAULT_AGENCY_ORDER[index]);
+  return (
+    <>
+      <Text style={profile.sectionLabel}>Nearby order</Text>
+      <Card>
+        <ToggleRow label="Rank agencies" onChange={(value) => { updatePreferences({ nearby: { ranked: value } }); onFeedback(value ? 'Nearby follows your ranking' : 'Nearby shows the closest lines first'); }} testID="toggle-rank-agencies" value={ranked} />
+        {ranked ? (
+          <ReorderList
+            icon={(agency) => <Icon color={colors.mutedInk} name={transitModeForAgency(agency)} size={20} />}
+            items={agencyOrder}
+            onReorder={(next, moved) => {
+              updatePreferences({ nearby: { agencyOrder: next } });
+              onFeedback(`${moved} is now number ${next.indexOf(moved) + 1}`);
+            }}
+            testPrefix="agency"
+          />
+        ) : null}
+        {ranked && changed ? <SettingRow label="Reset order" onPress={() => { updatePreferences({ nearby: { agencyOrder: [...DEFAULT_AGENCY_ORDER] } }); onFeedback('Agency order reset'); }} testID="agency-order-reset" /> : null}
+      </Card>
+      <Text style={profile.note} testID="agency-order-note">{ranked
+        ? `Lines within about a 10-minute walk, or ${units === 'metric' ? '3 km' : '2 miles'} for commuter rail, show in this order. Hold the lines on the right to drag an agency. Farther lines follow, closest first. Your Favorite Lines always lead.`
+        : 'The closest lines show first. Your Favorite Lines always lead.'}</Text>
+    </>
+  );
+}
+
 export function TravelSettings({ onFeedback }: PageProps) {
   const { page, profile } = useStyles();
   const { preferences, updatePreferences } = useUserPreferences();
   const { travel } = preferences;
   const [pickingLimit, setPickingLimit] = useState(false);
+  const [pickingWalkOnly, setPickingWalkOnly] = useState(false);
   const toggleMode = (mode: TransitMode) => {
     const enabled = travel.modes.includes(mode);
     if (enabled && travel.modes.length === 1) {
@@ -437,9 +687,45 @@ export function TravelSettings({ onFeedback }: PageProps) {
             })}
           </View>
         ) : null}
+        <SettingRow detail={travel.allowWalking ? walkOnlyLabel(travel.walkOnlyMaxMinutes) : 'Off while walking is off'} label="Walk the whole way" onPress={travel.allowWalking ? () => setPickingWalkOnly((open) => !open) : undefined} testID="walk-only-limit" />
+        {pickingWalkOnly && travel.allowWalking ? (
+          <View style={[profile.choices, page.limitChoices]} testID="walk-only-picker">
+            {WALK_ONLY_OPTIONS.map((minutes) => {
+              const selected = travel.walkOnlyMaxMinutes === minutes;
+              const label = minutes === null ? 'Off' : `${minutes} min`;
+              return (
+                <PressableScale
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  key={label}
+                  onPress={() => {
+                    updatePreferences({ travel: { walkOnlyMaxMinutes: minutes } });
+                    setPickingWalkOnly(false);
+                    onFeedback(minutes === null ? 'Walking the whole way turned off' : `Walking the whole way shown up to ${label}`);
+                  }}
+                  style={[profile.choice, selected && profile.choiceSelected]}
+                  testID={`walk-only-${minutes ?? 'off'}`}
+                >
+                  <Text style={[profile.choiceText, selected && profile.choiceTextSelected]}>{label}</Text>
+                </PressableScale>
+              );
+            })}
+          </View>
+        ) : null}
       </Card>
-      <Text style={profile.note}>Trips that walk longer than your limit are hidden when another trip fits.</Text>
-      <Text style={profile.sectionLabel}>FARES</Text>
+      <Text style={profile.note}>Trips that walk longer than your limit are hidden when another trip fits.{" Walking the whole way shows with your trips when it's within its own limit."}</Text>
+      <NearbyOrder onFeedback={onFeedback} />
+      <Text style={profile.sectionLabel}>Units</Text>
+      <Card>
+        <ChoiceRow
+          label="Distances"
+          onSelect={(label) => { updatePreferences({ units: label === UNIT_LABELS.metric ? 'metric' : 'us' }); onFeedback(label === UNIT_LABELS.metric ? 'Distances show in kilometers' : 'Distances show in miles'); }}
+          options={Object.values(UNIT_LABELS)}
+          selected={UNIT_LABELS[preferences.units]}
+          testPrefix="units"
+        />
+      </Card>
+      <Text style={profile.sectionLabel}>Fares</Text>
       <Card>
         <ChoiceRow
           label="Fare type"
@@ -478,9 +764,9 @@ function useLocationPermission() {
 }
 
 const permissionDetail: Record<PermissionState['status'], string> = {
-  granted: 'Allowed · centers maps and plans trips from where you are',
-  denied: 'Not allowed · tap to change it in settings',
-  undetermined: 'Not asked yet · tap to allow',
+  granted: 'Allowed. Maps and trips start from where you are',
+  denied: 'Not allowed. Tap to change it in settings',
+  undetermined: 'Not asked yet. Tap to allow',
   unknown: 'Unavailable on this device',
 };
 
@@ -496,6 +782,24 @@ export function PrivacySettings({ onFeedback }: PageProps) {
   const [password, setPassword] = useState('');
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
+  const googleReauth = useGoogleReauth();
+  // A rider who joined only with Apple or Google has no password; they confirm with that instead.
+  const confirmsWithProvider = Boolean(user && !user.isAnonymous && !hasPassword(user));
+  const confirmsWithApple = confirmsWithProvider && Boolean(user && hasAppleSignIn(user));
+  const confirmsWithGoogle = confirmsWithProvider && !confirmsWithApple;
+  const canSubmitDelete = confirmsWithApple || (confirmsWithGoogle ? googleReauth.available : Boolean(password));
+  const [confirmingClearSearches, setConfirmingClearSearches] = useState(false);
+
+  const clearSearches = async () => {
+    setConfirmingClearSearches(false);
+    if (!user) return;
+    try {
+      const cleared = await clearSearchHistory(user.uid);
+      onFeedback(cleared > 0 ? 'Search history cleared' : 'No search history to clear');
+    } catch {
+      onFeedback('Your search history could not be cleared. Check your connection and try again.');
+    }
+  };
 
   const changeLocation = async () => {
     if (permission.status === 'undetermined' || (permission.status === 'denied' && permission.canAskAgain && Platform.OS !== 'web')) {
@@ -534,15 +838,23 @@ export function PrivacySettings({ onFeedback }: PageProps) {
     setDeleting(true);
     setDeleteError('');
     try {
-      await deleteAccount(user, password);
+      if (confirmsWithApple) await deleteAccountAfter(user, reauthenticateWithAppleForDeletion);
+      else if (confirmsWithGoogle) await deleteAccountAfter(user, googleReauth.reauthenticate);
+      else await deleteAccount(user, password);
       // Deleting the Auth user signs out, which leaves Settings for the sign-in screen.
     } catch (error) {
       const problem = deleteAccountProblem(error);
+      if (problem === 'cancelled') {
+        setDeleting(false);
+        return;
+      }
       setDeleteError(problem === 'wrong-password'
         ? 'That password is incorrect.'
-        : problem === 'too-many-attempts'
-          ? 'Too many attempts. Try again later.'
-          : 'Your account could not be deleted. Check your connection and try again.');
+        : problem === 'wrong-account'
+          ? `That ${confirmsWithApple ? 'Apple' : 'Google'} account isn't the one you signed in with.`
+          : problem === 'too-many-attempts'
+            ? 'Too many attempts. Try again later.'
+            : 'Your account could not be deleted. Check your connection and try again.');
       setDeleting(false);
     }
   };
@@ -550,8 +862,9 @@ export function PrivacySettings({ onFeedback }: PageProps) {
   return (
     <>
       <Card>
+        <SettingRow detail="pathly.web.app/privacy" label="Privacy policy" onPress={() => void openLink(PRIVACY_POLICY_URL, onFeedback)} testID="privacy-policy" />
         <SettingRow detail={permissionDetail[permission.status]} label="Location access" onPress={permission.status === 'unknown' ? undefined : () => void changeLocation()} testID="privacy-location" />
-        <ToggleRow label="Share usage analytics" onChange={(value) => { updatePreferences({ analytics: value }); onFeedback('Analytics preference saved'); }} testID="toggle-analytics" value={preferences.analytics} />
+        {user ? <SettingRow detail="Removes your recent searches. Favorites and trips stay." label="Clear search history" onPress={() => setConfirmingClearSearches(true)} testID="privacy-clear-searches" /> : null}
         {user?.isAnonymous ? null : <>
         <ToggleRow label="Share my rides" onChange={(value) => { updatePreferences({ shareRides: value }); onFeedback(value ? 'Ride sharing on' : 'Ride sharing off'); }} testID="toggle-share-rides" value={preferences.shareRides} />
         <SettingRow detail={exporting ? 'Preparing your data…' : undefined} label="Download your data" onPress={() => void download()} testID="privacy-download" />
@@ -562,8 +875,10 @@ export function PrivacySettings({ onFeedback }: PageProps) {
       {deleteOpen ? (
         <View style={page.dangerCard} testID="delete-account-panel">
           <Text style={page.dangerTitle}>Delete your account</Text>
-          <Text style={page.dangerBody}>This removes your favorites, searches, recent trips, and sign-in. Enter your password to continue.</Text>
-          <TextInput
+          <Text style={page.dangerBody}>{confirmsWithProvider
+            ? `This removes your favorites, searches, recent trips, and sign-in. You'll confirm with ${confirmsWithApple ? 'Apple' : 'Google'} to continue.`
+            : 'This removes your favorites, searches, recent trips, and sign-in. Enter your password to continue.'}</Text>
+          {confirmsWithProvider ? null : <TextInput
             accessibilityLabel="Password"
             autoCapitalize="none"
             autoComplete="current-password"
@@ -575,9 +890,9 @@ export function PrivacySettings({ onFeedback }: PageProps) {
             testID="delete-account-password"
             textContentType="password"
             value={password}
-          />
+          />}
           {deleteError ? <Text accessibilityLiveRegion="polite" style={page.error} testID="delete-account-error">{deleteError}</Text> : null}
-          <PressableScale accessibilityRole="button" accessibilityState={{ disabled: !password || deleting }} disabled={!password || deleting} onPress={() => setConfirmingDelete(true)} style={[page.dangerButton, (!password || deleting) && page.disabled]} testID="delete-account-submit">
+          <PressableScale accessibilityRole="button" accessibilityState={{ disabled: !canSubmitDelete || deleting }} disabled={!canSubmitDelete || deleting} onPress={() => setConfirmingDelete(true)} style={[page.dangerButton, (!canSubmitDelete || deleting) && page.disabled]} testID="delete-account-submit">
             <Text style={page.dangerButtonText}>{deleting ? 'Deleting…' : 'Delete account'}</Text>
           </PressableScale>
         </View>
@@ -592,6 +907,16 @@ export function PrivacySettings({ onFeedback }: PageProps) {
         title="Delete account?"
         visible={confirmingDelete}
       />
+      <ConfirmDialog
+        body="Your recent searches will be removed from this account on every device. Favorites and recent trips stay."
+        confirmLabel="Clear"
+        destructive={true}
+        onCancel={() => setConfirmingClearSearches(false)}
+        onConfirm={() => void clearSearches()}
+        testID="clear-searches-dialog"
+        title="Clear search history?"
+        visible={confirmingClearSearches}
+      />
     </>
   );
 }
@@ -599,6 +924,15 @@ export function PrivacySettings({ onFeedback }: PageProps) {
 // ---------------------------------------------------------------------------------------------
 // Help & About
 
+
+/** Opens a web page, saying where it is when it can't open. */
+export async function openLink(url: string, onFeedback: (message: string) => void): Promise<void> {
+  try {
+    await Linking.openURL(url);
+  } catch {
+    onFeedback(`See ${url}`);
+  }
+}
 
 /** Opens an email to support (or the issue tracker), saying where to write when that can't open. */
 export async function contactSupport(onFeedback: (message: string) => void): Promise<void> {
@@ -611,30 +945,46 @@ export async function contactSupport(onFeedback: (message: string) => void): Pro
 }
 
 const FAQ: readonly { q: string; a: string }[] = [
-  { q: 'Where does Pathly work?', a: 'Pathly plans trips and shows live times for transit around New York and Long Island, including the LIRR, MTA subway and buses, NICE and Suffolk County buses, and NYC Ferry.' },
+  { q: 'Where does Pathly work?', a: 'Pathly plans trips and shows live times for transit around New York, Long Island and New Jersey, including the LIRR, Metro-North, MTA subway and buses, NICE and Suffolk County buses, NYC Ferry, and PATH.' },
   { q: 'Where do arrival times come from?', a: 'Live times come from each agency’s real-time feed when one is available, marked with a live signal. Otherwise Pathly shows the published timetable.' },
-  { q: 'How are trips planned?', a: 'Trips come from Google’s transit planner. Your travel preferences set the modes, sorting, and walking used for each new search.' },
-  { q: 'How do I save a place?', a: 'Tap the star on a trip, or go to Settings > Favorites to set Home, Work, and other places.' },
+  { q: 'How are trips planned?', a: 'Pathly plans trips itself from the transit agencies’ schedules and live data. Your travel preferences set the modes, sorting, and walking used for each new search.' },
+  { q: 'How do I add a favorite?', a: 'Tap the star on a trip, or go to Settings > Favorites to set Home, Work, and other places.' },
   { q: 'Why can’t Pathly find my location?', a: 'Check Settings > Privacy > Location access. Without it, Pathly centers on Stony Brook and you can search for a starting point.' },
-];
-
-const PRIVACY: readonly string[] = [
-  'Account: Pathly stores your email address and display name with Firebase Authentication to sign you in.',
-  'Trip history: your recent searches, recent destinations, and favorites are stored in your account in Cloud Firestore so they follow you across devices.',
-  'Ride reports: when you tap how a ride is going, your location is checked once to confirm you are on board and is not saved. Other riders see the report and a count for 20 minutes, never who sent it.',
-  'Location: your location is used to show nearby transit and to plan trips from where you are. It is sent to Pathly’s servers and Google only for those requests, and it is not stored in your account.',
-  'On this device: display settings, travel and notification preferences, a short cache of nearby times, and an in-progress trip are kept on your device.',
-  'Your choices: you can download your data or delete your account at any time in Settings > Privacy.',
 ];
 
 const TERMS: readonly string[] = [
   'Pathly is a prototype trip planner provided as is, without warranty.',
-  'Schedules, live times, fares, and trip plans come from transit agencies and Google and can be late, incomplete, or wrong. Check official agency sources for critical travel.',
+  'Schedules, live times, fares, and trip plans come from transit agencies’ data and can be late, incomplete, or wrong. Check official agency sources for critical travel.',
   'Don’t use Pathly while driving or in ways that put you or others at risk.',
-  'Map and trip data are provided by Google and subject to Google’s terms.',
+  'Place search results come from Google and are subject to Google’s terms.',
 ];
 
-export const OSM_COPYRIGHT_URL = 'https://www.openstreetmap.org/copyright';
+/**
+ * Where the map, its labels, and Pathly's data come from. OpenStreetMap's license (ODbL) asks for its
+ * credit on the map too (MapCredit); the renderer's (BSD) and font's (SIL OFL) ask for their notices
+ * somewhere in the app; the government sources are public domain and credited as their publishers ask.
+ */
+const CREDITS: readonly { id: string; label: string; detail: string; url?: string }[] = [
+  { id: 'osm', label: 'Streets, footpaths, lakes, transit ways, and walking routes © OpenStreetMap contributors', detail: 'Open Database License', url: 'https://www.openstreetmap.org/copyright' },
+  { id: 'census', label: 'Map data: U.S. Census Bureau', detail: 'TIGER/Line water, parks, railroads, and places; population estimates', url: 'https://www.census.gov/geographies/mapping-files/time-series/geo/tiger-line-file.html' },
+  { id: 'usgs', label: 'Place names: U.S. Geological Survey', detail: 'Geographic Names Information System', url: 'https://www.usgs.gov/us-board-on-geographic-names/domestic-names' },
+  { id: 'usgs-trails', label: 'Trails: U.S. Geological Survey', detail: 'National Digital Trails', url: 'https://www.usgs.gov/national-digital-trails' },
+  { id: 'nyc', label: 'Buildings and plazas: City of New York', detail: 'NYC Open Data building footprints and planimetric plazas', url: 'https://opendata.cityofnewyork.us' },
+  { id: 'fema', label: 'Buildings outside NYC: FEMA', detail: 'USA Structures, from the USGS National Map', url: 'https://gis-fema.hub.arcgis.com/pages/usa-structures' },
+  { id: 'wikidata', label: 'Landmarks: Wikidata', detail: 'Public domain (CC0)', url: 'https://www.wikidata.org' },
+  { id: 'natural-earth', label: 'Made with Natural Earth', detail: 'Coastlines and cities around the region', url: 'https://www.naturalearthdata.com' },
+  {
+    id: 'maplibre',
+    label: 'Map display: MapLibre',
+    detail: '© MapLibre contributors, © Mapbox · BSD license',
+    url: Platform.OS === 'web' ? 'https://github.com/maplibre/maplibre-gl-js/blob/main/LICENSE.txt' : 'https://github.com/maplibre/maplibre-native/blob/main/LICENSE.md',
+  },
+  { id: 'nunito', label: 'Map labels: Nunito', detail: '© The Nunito Project Authors · SIL Open Font License', url: 'https://github.com/googlefonts/nunito' },
+  { id: 'transit', label: 'Schedules and live times', detail: 'MTA, NICE, Suffolk County Transit, NYC Ferry, and NYC DOT' },
+  { id: 'google', label: 'Place search: Google', detail: 'Google Places', url: 'https://maps.google.com/help/terms_maps/' },
+];
+/** The full policy, with account deletion, as Google Play links to it (mobile/public/privacy). */
+export const PRIVACY_POLICY_URL = 'https://pathly.web.app/privacy';
 
 /** The FAQ page, answers showing. */
 export function FaqSettings() {
@@ -642,36 +992,37 @@ export function FaqSettings() {
   return <Card><View style={page.doc} testID="faq-content">{FAQ.map((item) => <View key={item.q} style={page.docItem}><Text style={page.docHeading}>{item.q}</Text><Text style={page.docBody}>{item.a}</Text></View>)}</View></Card>;
 }
 
-type LegalDoc = 'privacy' | 'terms';
-
 /** About's policies and credits. */
 export function LegalSettings({ onFeedback }: PageProps) {
-  const { page } = useStyles();
-  const [open, setOpen] = useState<LegalDoc | null>(null);
-  const toggle = (doc: LegalDoc) => setOpen((current) => (current === doc ? null : doc));
-  const openOsmCopyright = async () => {
-    try {
-      await Linking.openURL(OSM_COPYRIGHT_URL);
-    } catch {
-      onFeedback(`See ${OSM_COPYRIGHT_URL}`);
-    }
-  };
+  const { page, profile } = useStyles();
+  const [termsOpen, setTermsOpen] = useState(false);
   return (
-    <Card>
-      <SettingRow label="Privacy policy" onPress={() => toggle('privacy')} testID="about-privacy" />
-      {open === 'privacy' ? <View style={page.doc} testID="about-privacy-content">{PRIVACY.map((line) => <Text key={line} style={[page.docBody, page.docItem]}>{line}</Text>)}</View> : null}
-      <SettingRow label="Terms of use" onPress={() => toggle('terms')} testID="about-terms" />
-      {open === 'terms' ? <View style={page.doc} testID="about-terms-content">{TERMS.map((line) => <Text key={line} style={[page.docBody, page.docItem]}>{line}</Text>)}</View> : null}
-      {/* Nearby's walking distances come from OpenStreetMap, whose license (ODbL) requires this credit. */}
-      <SettingRow label="Map data © OpenStreetMap" onPress={() => void openOsmCopyright()} testID="about-osm" />
-    </Card>
+    <>
+      <Card>
+        {/* The whole policy, the same page Google Play links to, rather than a shorter copy in the app. */}
+        <SettingRow detail="pathly.web.app/privacy" label="Privacy policy" onPress={() => void openLink(PRIVACY_POLICY_URL, onFeedback)} testID="about-privacy" />
+        <SettingRow label="Terms of use" onPress={() => setTermsOpen((open) => !open)} testID="about-terms" />
+        {termsOpen ? <View style={page.doc} testID="about-terms-content">{TERMS.map((line) => <Text key={line} style={[page.docBody, page.docItem]}>{line}</Text>)}</View> : null}
+      </Card>
+      <Text style={profile.sectionLabel}>Credits</Text>
+      <Card>
+        {CREDITS.map((credit) => (
+          <SettingRow
+            detail={credit.detail}
+            key={credit.id}
+            label={credit.label}
+            onPress={credit.url ? () => void openLink(credit.url!, onFeedback) : undefined}
+            testID={`about-credit-${credit.id}`}
+          />
+        ))}
+      </Card>
+    </>
   );
 }
 
 const createStyles = (colors: Palette) => StyleSheet.create({
   sheetViewport: { flex: 1, justifyContent: 'flex-end' },
-  sheetBackdrop: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.scrim },
-  sheet: { width: '100%', maxWidth: 540, maxHeight: '80%', alignSelf: 'center', gap: 6, paddingHorizontal: 18, paddingTop: 18, paddingBottom: 30, borderTopLeftRadius: radii.sheet, borderTopRightRadius: radii.sheet, backgroundColor: colors.surface },
+  sheet: { width: '100%', maxWidth: 540, maxHeight: '80%', alignSelf: 'center', gap: 6, paddingHorizontal: 18, paddingTop: 18, paddingBottom: 30, backgroundColor: colors.surface },
   sheetTitle: { color: colors.ink, ...typography.sectionHeading, fontSize: 18 },
   sheetInput: { marginTop: 8 },
   sheetResults: { flexGrow: 0, minHeight: 60 },
@@ -681,6 +1032,13 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   lineTitle: { color: colors.ink, fontFamily: fontFamilies.bold, fontSize: 15 },
   lineSubtitle: { color: colors.mutedInk, fontFamily: fontFamilies.semibold, fontSize: 12 },
   lineEmpty: { color: colors.mutedInk, fontFamily: fontFamilies.semibold, fontSize: 13, paddingVertical: 6 },
+  favoriteHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  removeButton: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, borderRadius: radii.pill, backgroundColor: colors.background },
+  removeText: { color: colors.red, fontFamily: fontFamilies.bold, fontSize: 13 },
+  alertsLabel: { marginTop: 12, color: colors.mutedInk, ...typography.label },
+  addLineRow: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 11, paddingHorizontal: 15 },
+  addLineIcon: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: colors.primary },
+  addLineText: { color: colors.primary, ...typography.bodyStrong, fontSize: 15 },
   editBlock: { padding: 15, gap: 10, borderBottomWidth: 1, borderBottomColor: colors.border },
   input: { minHeight: 46, paddingHorizontal: 13, borderWidth: 1, borderColor: colors.border, borderRadius: radii.control, color: colors.ink, backgroundColor: colors.background, ...typography.body, fontSize: 15 },
   buttonRow: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8 },

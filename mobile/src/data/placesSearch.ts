@@ -23,8 +23,6 @@ export type SearchPlace = {
   distanceMeters?: number;
 };
 
-const METERS_PER_MILE = 1609.344;
-
 /** How far a result is, straight line, from where the rider is searching around; null when unknown. */
 export function placeDistanceMeters(place: SearchPlace, near: { latitude: number; longitude: number } | null | undefined): number | null {
   if (place.location && near) {
@@ -35,13 +33,6 @@ export function placeDistanceMeters(place: SearchPlace, near: { latitude: number
     return 2 * 6_371_000 * Math.asin(Math.sqrt(a));
   }
   return place.distanceMeters ?? null;
-}
-
-/** "0.3 mi", "4.2 mi", "18 mi": enough to tell the right Main St from one across the island. */
-export function formatDistanceAway(meters: number): string {
-  const miles = meters / METERS_PER_MILE;
-  if (miles < 0.1) return '<0.1 mi';
-  return miles < 10 ? `${miles.toFixed(1)} mi` : `${Math.round(miles)} mi`;
 }
 
 /** A Google suggestion's kind from its place types: the first transit type it has, else a plain place. */
@@ -78,8 +69,27 @@ export function addressAfterName(title: string, address: string): string {
   return parts.join(', ');
 }
 
+/**
+ * The rest of an address shown under a heading that already names its street, as trip details'
+ * arrival does: "123 William St, New York, NY" under "123 William Street" reads "New York, NY".
+ * Also drops a first part that only adds or loses the house number ("William St" over
+ * "123 William St"). Empty when nothing is left to add.
+ */
+export function addressAfterHeading(heading: string, address: string): string {
+  const rest = addressAfterName(heading, address);
+  const parts = rest.split(',').map((part) => part.trim()).filter(Boolean);
+  const title = addressKey(heading);
+  const first = parts[0] ? addressKey(parts[0]) : '';
+  const sameStreet = title !== '' && first !== '' && (first === title || first.endsWith(` ${title}`) || title.endsWith(` ${first}`));
+  if (sameStreet) parts.shift();
+  return parts.join(', ');
+}
+
 const PLACES_BASE_URL = 'https://places.googleapis.com/v1';
 const DETAILS_FIELD_MASK = 'id,displayName,formattedAddress,location';
+// Pathly is in English. Without a language, Google names some places in another one
+// ("World Trade Center (estação PATH)").
+const LANGUAGE = 'en';
 
 export class PlacesRequestError extends Error {
   constructor(readonly status: number) {
@@ -133,18 +143,76 @@ type AutocompleteOptions = {
   origin?: { latitude: number; longitude: number } | null;
 };
 
+const NEARBY_FIELD_MASK = 'places.id,places.displayName,places.formattedAddress,places.location,places.types';
+const NEARBY_RESULTS = 5;
+const NEARBY_RADIUS_METERS = 50_000;
+
+const inServiceArea = ({ latitude, longitude }: { latitude: number; longitude: number }) => (
+  latitude >= SERVICE_AREA_BOUNDS.south && latitude <= SERVICE_AREA_BOUNDS.north
+  && longitude >= SERVICE_AREA_BOUNDS.west && longitude <= SERVICE_AREA_BOUNDS.east
+);
+
+type TextSearchResponse = {
+  places?: (PlaceDetailsResponse & { types?: string[] })[];
+};
+
+/** The closest places matching `input`. Only Text Search can rank by distance; Autocomplete can't. */
+async function searchNearestPlaces(input: string, origin: { latitude: number; longitude: number }, signal?: AbortSignal): Promise<SearchPlace[]> {
+  const response = await fetch(`${PLACES_BASE_URL}/places:searchText`, {
+    method: 'POST',
+    headers: headers(getPlacesApiKey(), NEARBY_FIELD_MASK),
+    body: JSON.stringify({
+      textQuery: input,
+      languageCode: LANGUAGE,
+      pageSize: NEARBY_RESULTS,
+      rankPreference: 'DISTANCE',
+      locationBias: { circle: { center: { latitude: origin.latitude, longitude: origin.longitude }, radius: NEARBY_RADIUS_METERS } },
+    }),
+    signal,
+  });
+  if (!response.ok) throw new PlacesRequestError(response.status);
+
+  const data = (await response.json()) as TextSearchResponse;
+  return (data.places ?? []).flatMap((place) => {
+    if (!place.location || !inServiceArea(place.location)) return [];
+    return [{
+      id: place.id,
+      title: place.displayName?.text ?? place.formattedAddress ?? '',
+      subtitle: place.formattedAddress ?? '',
+      location: place.location,
+      kind: placeKindForTypes(place.types),
+      source: 'google' as const,
+    }];
+  });
+}
+
 /**
  * Place suggestions for `input`, restricted to the Pathly service area (NYC, Nassau, Suffolk):
  * Pathly can't route outside its network, so out-of-area places are never offered.
  * Widening SERVICE_AREA_BOUNDS widens search along with the map.
+ *
+ * Autocomplete ranks by how well a place matches, not how close it is, so with the rider's location
+ * the closest matches come first, then the best matches in the rest of the area. A failed nearby
+ * search just leaves those out.
  */
-export async function autocompletePlaces({ input, sessionToken, signal, origin }: AutocompleteOptions): Promise<SearchPlace[]> {
+export async function autocompletePlaces(options: AutocompleteOptions): Promise<SearchPlace[]> {
+  const { input, origin, signal } = options;
+  const [closest, anywhere] = await Promise.all([
+    origin && inServiceArea(origin) ? searchNearestPlaces(input, origin, signal).catch(() => []) : [],
+    requestSuggestions(options),
+  ]);
+  const closestIds = new Set(closest.map((place) => place.id));
+  return [...closest, ...anywhere.filter((place) => !closestIds.has(place.id))];
+}
+
+async function requestSuggestions({ input, sessionToken, signal, origin }: AutocompleteOptions): Promise<SearchPlace[]> {
   const response = await fetch(`${PLACES_BASE_URL}/places:autocomplete`, {
     method: 'POST',
     headers: headers(getPlacesApiKey()),
     body: JSON.stringify({
       input,
       sessionToken,
+      languageCode: LANGUAGE,
       ...(origin ? { origin: { latitude: origin.latitude, longitude: origin.longitude } } : {}),
       includedRegionCodes: ['us'],
       locationRestriction: {
@@ -188,7 +256,7 @@ type PlaceDetailsOptions = {
 
 /** Resolves a suggestion to its display name, address, and coordinates; ends the billing session. */
 export async function fetchPlaceDetails({ placeId, sessionToken, signal }: PlaceDetailsOptions): Promise<SearchPlace> {
-  const url = `${PLACES_BASE_URL}/places/${encodeURIComponent(placeId)}?sessionToken=${encodeURIComponent(sessionToken)}`;
+  const url = `${PLACES_BASE_URL}/places/${encodeURIComponent(placeId)}?sessionToken=${encodeURIComponent(sessionToken)}&languageCode=${LANGUAGE}`;
   const response = await fetch(url, { headers: headers(getPlacesApiKey(), DETAILS_FIELD_MASK), signal });
   if (!response.ok) throw new PlacesRequestError(response.status);
 

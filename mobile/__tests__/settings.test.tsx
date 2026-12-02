@@ -1,23 +1,28 @@
 import { act, fireEvent, render, renderHook, waitFor } from '@testing-library/react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { deleteUser, EmailAuthProvider, reauthenticateWithCredential, sendPasswordResetEmail, updateProfile } from 'firebase/auth';
-import { doc, getDoc, getDocs, collection } from 'firebase/firestore';
+import { doc, getDoc, getDocs, collection, setDoc } from 'firebase/firestore';
 import * as Location from 'expo-location';
 import type { ReactNode } from 'react';
-import { Linking, Share, StyleSheet } from 'react-native';
+import { BackHandler, Linking, Share, StyleSheet } from 'react-native';
 import mockSafeAreaContext from 'react-native-safe-area-context/jest/mock';
 
 import { AuthProvider } from '../src/auth/AuthContext';
 import { ProfileView } from '../src/components/ProfileView';
 import type { Itinerary } from '../src/data/tripPlanning';
-import { filterItinerariesByWalk } from '../src/data/tripPlanning';
+import { filterItinerariesByWalk, filterWalkOnlyItineraries } from '../src/data/tripPlanning';
 import { resetLineIndexForTests } from '../src/data/lineIndex';
 import { recordSearch, saveLocation } from '../src/data/userData';
 import { DEFAULT_PREFERENCES, parsePreferences, preferencesKey, UserPreferencesProvider } from '../src/data/userPreferences';
+import { pathlyMapStyle } from '../src/map/mapStyle';
 import { AppSettingsProvider, DISPLAY_SETTINGS_KEY, scaleTypography, useAppSettings } from '../src/theme/AppSettings';
 import { highContrastDarkColors, highContrastLightColors, lightColors } from '../src/theme/colors';
 
 jest.mock('react-native-safe-area-context', () => mockSafeAreaContext);
+
+// Settings' Google re-confirm (googleReauth.test.ts covers the hook itself).
+const mockGoogleReauth = { available: true, reauthenticate: jest.fn((_user: unknown) => Promise.resolve()) };
+jest.mock('../src/auth/googleReauth', () => ({ useGoogleReauth: () => mockGoogleReauth }));
 
 const UID = 'test-uid';
 const place = { id: 'places/sbu', title: 'Stony Brook University', subtitle: '100 Nicolls Rd, Stony Brook, NY', location: { latitude: 40.91, longitude: -73.12 } };
@@ -46,6 +51,25 @@ describe('Settings', () => {
   afterEach(() => {
     jest.clearAllMocks();
     jest.restoreAllMocks();
+  });
+
+  it("steps back one page at a time with Android's back gesture", async () => {
+    const handlers: Parameters<typeof BackHandler.addEventListener>[1][] = [];
+    jest.spyOn(BackHandler, 'addEventListener').mockImplementation((_event, handler) => {
+      handlers.push(handler);
+      return { remove: () => handlers.splice(handlers.indexOf(handler), 1) };
+    });
+    const onBack = jest.fn();
+    const screen = render(<Providers><ProfileView onBack={onBack} /></Providers>);
+    const pressBack = () => act(() => { handlers.at(-1)?.({} as never); });
+
+    await openPage(screen, 'privacy');
+    expect(screen.getByTestId('settings-privacy')).toBeTruthy();
+    pressBack();
+    expect(screen.getByTestId('profile-back')).toBeTruthy();
+    expect(onBack).not.toHaveBeenCalled();
+    pressBack();
+    expect(onBack).toHaveBeenCalledTimes(1);
   });
 
   describe('Account details', () => {
@@ -89,13 +113,22 @@ describe('Settings', () => {
 
       const again = renderSettings();
       await openPage(again, 'notifications');
-      await waitFor(() => expect(again.getByTestId('toggle-service-alerts').props.value).toBe(false));
+      await waitFor(() => expect(again.getByTestId('toggle-service-alerts').props.accessibilityState.checked).toBe(false));
       // Turning notifications off hides the individual kinds.
       fireEvent(again.getByTestId('toggle-notifications'), 'valueChange', false);
       expect(again.queryByTestId('toggle-service-alerts')).toBeNull();
     });
 
-    it('searches for a line in a popup and adds it with alerts on, unstarred', async () => {
+    it('turns the feedback & support popups off and on', async () => {
+      const screen = renderSettings();
+      await openPage(screen, 'notifications');
+      expect(screen.getByTestId('toggle-support-prompts').props.accessibilityState.checked).toBe(true);
+      fireEvent(screen.getByTestId('toggle-support-prompts'), 'valueChange', false);
+      await waitFor(async () => expect(JSON.parse((await AsyncStorage.getItem(preferencesKey(UID)))!).supportPrompts).toBe(false));
+      expect(screen.getByTestId('toggle-support-prompts').props.accessibilityState.checked).toBe(false);
+    });
+
+    it('searches for a line in a popup and adds it to Favorite Lines, starred with alerts on', async () => {
       resetLineIndexForTests([
         { agencyId: 'suffolk', agencyDisplayName: 'Suffolk County Transit', routeId: '51', shortName: '51', routeName: 'Patchogue RR to Port Jefferson', color: '#C43D4B' },
         { agencyId: 'lirr', agencyDisplayName: 'LIRR', routeId: '10', shortName: 'Port Jefferson Branch', routeName: 'Port Jefferson Branch', color: '#006EC7' },
@@ -110,9 +143,37 @@ describe('Settings', () => {
         fireEvent.press(screen.getByTestId('notifications-add-line-lirr-10'));
       });
       const saved = (await getDocs(collection({} as never, 'users', UID, 'savedRoutes'))).docs.map((entry) => entry.data());
-      expect(saved).toContainEqual(expect.objectContaining({ routeId: '10', agencyId: 'lirr', alerts: 'all', favorite: false }));
-      expect(screen.getByText('PJ alerts: All times')).toBeTruthy();
+      expect(saved).toContainEqual(expect.objectContaining({ routeId: '10', agencyId: 'lirr', alerts: 'all', favorite: true }));
+      expect(screen.getByText(/PJ added to Favorite Lines, alerts: All times/)).toBeTruthy();
+      expect(screen.getByText(/Push notifications are not ready on this device/)).toBeTruthy();
       resetLineIndexForTests();
+    });
+
+    it('lists Favorite Lines with their badges, and removes one after a confirm', async () => {
+      await setDoc(doc({} as never, 'users', UID, 'savedRoutes', 'suffolk:51'), {
+        agencyId: 'suffolk', routeId: '51', agencyName: 'Suffolk County Transit', routeName: 'Patchogue RR to Port Jefferson', shortName: '51', color: '#C43D4B',
+        favorite: true, alerts: 'all', direction0: null, direction1: null, dateSaved: 1,
+      });
+      const screen = renderSettings();
+      await openPage(screen, 'notifications');
+      expect(screen.getByText('Favorite lines')).toBeTruthy();
+      expect(screen.queryByText('SAVED LINES')).toBeNull();
+      const row = await screen.findByTestId('favorite-line-suffolk:51');
+      expect(row).toHaveTextContent(/Patchogue RR to Port Jefferson/);
+      expect(screen.getByTestId('notifications-add-line')).toHaveTextContent(/Add a favorite line/);
+
+      // Cancelling keeps it.
+      fireEvent.press(screen.getByTestId('favorite-line-remove-suffolk:51'));
+      expect(screen.getByText('Remove 51 from Favorite Lines?')).toBeTruthy();
+      fireEvent.press(screen.getByTestId('notifications-remove-line-confirm-cancel'));
+      expect((await getDocs(collection({} as never, 'users', UID, 'savedRoutes'))).docs).toHaveLength(1);
+
+      fireEvent.press(screen.getByTestId('favorite-line-remove-suffolk:51'));
+      await act(async () => {
+        fireEvent.press(screen.getByTestId('notifications-remove-line-confirm-confirm'));
+      });
+      expect((await getDocs(collection({} as never, 'users', UID, 'savedRoutes'))).docs).toHaveLength(0);
+      expect(screen.getByText('51 removed from Favorite Lines')).toBeTruthy();
     });
   });
 
@@ -141,11 +202,27 @@ describe('Settings', () => {
       act(() => result.current.setAppearance('dark'));
       expect(result.current.colors).toBe(highContrastDarkColors);
       act(() => result.current.setReducedMotion(true));
-      await waitFor(async () => expect(JSON.parse((await AsyncStorage.getItem(DISPLAY_SETTINGS_KEY))!)).toEqual({ appearance: 'dark', reducedMotion: true, pathlingMotion: true, easyMode: false, textSize: 'default', highContrast: true, mapDotColor: 'default', destinationPin: { color: 'red' } }));
+      await waitFor(async () => expect(JSON.parse((await AsyncStorage.getItem(DISPLAY_SETTINGS_KEY))!)).toEqual({ appearance: 'dark', reducedMotion: true, pathlingMotion: true, easyMode: false, textSize: 'default', highContrast: true, mapDotColor: 'default', mapTheme: 'default', transitIcons: 'all', destinationPin: { color: 'red' }, leftHanded: false }));
 
       const reloaded = renderHook(() => useAppSettings(), { wrapper: ({ children }) => <AppSettingsProvider>{children}</AppSettingsProvider> });
       await waitFor(() => expect(reloaded.result.current.colors).toBe(highContrastDarkColors));
       expect(reloaded.result.current.reducedMotion).toBe(true);
+    });
+
+    it('hides bus stops, or every transit icon, on the map and remembers the choice', async () => {
+      const screen = renderSettings();
+      await openPage(screen, 'appearance');
+      expect(screen.getByTestId('transit-icons-all-stops').props.accessibilityState).toEqual({ selected: true });
+      fireEvent.press(screen.getByTestId('transit-icons-stations-only'));
+      expect(screen.getByTestId('transit-icons-stations-only').props.accessibilityState).toEqual({ selected: true });
+      await waitFor(async () => expect(JSON.parse((await AsyncStorage.getItem(DISPLAY_SETTINGS_KEY))!)).toMatchObject({ transitIcons: 'stations' }));
+      screen.unmount();
+
+      const visibility = (choice: 'all' | 'stations' | 'none', id: string) =>
+        (pathlyMapStyle(false, 'default', choice).layers.find((layer) => layer.id === id)?.layout as { visibility?: string } | undefined)?.visibility ?? 'visible';
+      expect([visibility('all', 'station-bus-icon'), visibility('all', 'station-icon')]).toEqual(['visible', 'visible']);
+      expect([visibility('stations', 'station-bus-icon'), visibility('stations', 'station-icon')]).toEqual(['none', 'visible']);
+      expect([visibility('none', 'station-bus-icon'), visibility('none', 'station-icon')]).toEqual(['none', 'none']);
     });
 
     it('keeps text styles unchanged at the default size and ignores bad saved entries', async () => {
@@ -163,7 +240,7 @@ describe('Settings', () => {
       const screen = renderSettings();
       await openPage(screen, 'accessibility');
       fireEvent(screen.getByTestId('toggle-step-free'), 'valueChange', true);
-      expect(screen.getByTestId('step-free-note')).toHaveTextContent(/marked and listed last/);
+      expect(screen.getByTestId('step-free-note')).toHaveTextContent(/marked with a red slashed wheelchair and listed last/);
       await waitFor(async () => expect(JSON.parse((await AsyncStorage.getItem(preferencesKey(UID)))!).stepFree).toBe(true));
     });
   });
@@ -186,11 +263,18 @@ describe('Settings', () => {
     });
 
     it('hides trips over the walking limit unless none fit', () => {
-      const trip = (id: string, walkSeconds: number) => ({ id, steps: [{ kind: 'walk', durationSeconds: walkSeconds, distanceMeters: 0, toName: '', path: [] }] }) as unknown as Itinerary;
+      const walk = (walkSeconds: number) => ({ kind: 'walk', durationSeconds: walkSeconds, distanceMeters: 0, toName: '', path: [] });
+      const trip = (id: string, walkSeconds: number) => ({ id, steps: [walk(walkSeconds), { kind: 'transit', mode: 'bus' }] }) as unknown as Itinerary;
       const trips = [trip('short', 300), trip('long', 1500)];
       expect(filterItinerariesByWalk(trips, null)).toBeNull();
       expect(filterItinerariesByWalk(trips, 10)?.map((item) => item.id)).toEqual(['short']);
       expect(filterItinerariesByWalk(trips, 2)).toBeNull();
+      // Walking the whole way has its own cap, so this limit keeps it.
+      const walkOnly = { id: 'walk', durationSeconds: 1500, steps: [walk(1500)] } as unknown as Itinerary;
+      expect(filterItinerariesByWalk([...trips, walkOnly], 10)?.map((item) => item.id)).toEqual(['short', 'walk']);
+      expect(filterWalkOnlyItineraries([...trips, walkOnly], 40).map((item) => item.id)).toEqual(['short', 'long', 'walk']);
+      expect(filterWalkOnlyItineraries([...trips, walkOnly], 20).map((item) => item.id)).toEqual(['short', 'long']);
+      expect(filterWalkOnlyItineraries([...trips, walkOnly], null).map((item) => item.id)).toEqual(['short', 'long']);
     });
 
     it('reads only well-formed saved preferences', () => {
@@ -225,11 +309,29 @@ describe('Settings', () => {
       expect(openSettings).toHaveBeenCalled();
     });
 
-    it('saves the analytics choice', async () => {
+    it('clears search history after confirming, keeping saved places', async () => {
+      await recordSearch(UID, place);
+      await saveLocation(UID, place, 'Destination');
       const screen = renderSettings();
       await openPage(screen, 'privacy');
-      fireEvent(screen.getByTestId('toggle-analytics'), 'valueChange', true);
-      await waitFor(async () => expect(JSON.parse((await AsyncStorage.getItem(preferencesKey(UID)))!).analytics).toBe(true));
+      fireEvent.press(screen.getByTestId('privacy-clear-searches'));
+      expect((await getDocs(collection({} as never, 'users', UID, 'searches'))).docs).toHaveLength(1);
+      await act(async () => {
+        fireEvent.press(screen.getByTestId('clear-searches-dialog-confirm'));
+      });
+      expect((await getDocs(collection({} as never, 'users', UID, 'searches'))).docs).toEqual([]);
+      expect((await getDocs(collection({} as never, 'users', UID, 'savedLocations'))).docs).toHaveLength(1);
+      expect(screen.getByText('Search history cleared')).toBeTruthy();
+    });
+
+    it('leaves search history alone when the confirm is canceled', async () => {
+      await recordSearch(UID, place);
+      const screen = renderSettings();
+      await openPage(screen, 'privacy');
+      fireEvent.press(screen.getByTestId('privacy-clear-searches'));
+      fireEvent.press(screen.getByTestId('clear-searches-dialog-cancel'));
+      await act(async () => undefined);
+      expect((await getDocs(collection({} as never, 'users', UID, 'searches'))).docs).toHaveLength(1);
     });
 
     it("exports the rider's searches, recent destinations, and saved places as JSON", async () => {
@@ -253,7 +355,7 @@ describe('Settings', () => {
     it('re-authenticates, then deletes Firestore data and the Auth user after confirming', async () => {
       await recordSearch(UID, place);
       await saveLocation(UID, place, 'Destination');
-      await AsyncStorage.setItem(preferencesKey(UID), JSON.stringify({ analytics: true }));
+      await AsyncStorage.setItem(preferencesKey(UID), JSON.stringify({ stepFree: true }));
       const screen = renderSettings();
       await openPage(screen, 'privacy');
       fireEvent.press(screen.getByTestId('privacy-delete'));
@@ -295,6 +397,68 @@ describe('Settings', () => {
     });
   });
 
+  describe('Deleting an account made with Google', () => {
+    const asGoogleRider = () => {
+      (globalThis as unknown as { __mockAuthUser: { providerData: unknown[] } }).__mockAuthUser.providerData = [{ providerId: 'google.com' }];
+    };
+
+    it('confirms with Google instead of a password, then deletes everything', async () => {
+      // Google Play requires every rider who can make an account to be able to delete it.
+      asGoogleRider();
+      await saveLocation(UID, place, 'Destination');
+      const screen = renderSettings();
+      await openPage(screen, 'privacy');
+      fireEvent.press(screen.getByTestId('privacy-delete'));
+      expect(screen.queryByTestId('delete-account-password')).toBeNull();
+      expect(screen.getByText(/confirm with Google/)).toBeTruthy();
+      expect(screen.getByTestId('delete-account-submit').props.accessibilityState).toMatchObject({ disabled: false });
+
+      fireEvent.press(screen.getByTestId('delete-account-submit'));
+      expect(mockGoogleReauth.reauthenticate).not.toHaveBeenCalled();
+      await act(async () => {
+        fireEvent.press(screen.getByTestId('delete-account-dialog-confirm'));
+      });
+
+      expect(mockGoogleReauth.reauthenticate).toHaveBeenCalledWith(expect.objectContaining({ uid: UID }));
+      expect(EmailAuthProvider.credential).not.toHaveBeenCalled();
+      expect(deleteUser).toHaveBeenCalledWith(expect.objectContaining({ uid: UID }));
+      expect((await getDocs(collection({} as never, 'users', UID, 'savedLocations'))).docs).toEqual([]);
+    });
+
+    it('keeps everything, quietly, when the rider backs out of Google', async () => {
+      asGoogleRider();
+      await saveLocation(UID, place, 'Destination');
+      mockGoogleReauth.reauthenticate.mockRejectedValueOnce(Object.assign(new Error('cancelled'), { code: 'auth/user-cancelled' }));
+      const screen = renderSettings();
+      await openPage(screen, 'privacy');
+      fireEvent.press(screen.getByTestId('privacy-delete'));
+      fireEvent.press(screen.getByTestId('delete-account-submit'));
+      await act(async () => {
+        fireEvent.press(screen.getByTestId('delete-account-dialog-confirm'));
+      });
+
+      expect(screen.queryByTestId('delete-account-error')).toBeNull();
+      expect(screen.getByTestId('delete-account-submit').props.accessibilityState).toMatchObject({ disabled: false });
+      expect(deleteUser).not.toHaveBeenCalled();
+      expect((await getDocs(collection({} as never, 'users', UID, 'savedLocations'))).docs).toHaveLength(1);
+    });
+
+    it('says so when a different Google account is picked', async () => {
+      asGoogleRider();
+      mockGoogleReauth.reauthenticate.mockRejectedValueOnce(Object.assign(new Error('mismatch'), { code: 'auth/user-mismatch' }));
+      const screen = renderSettings();
+      await openPage(screen, 'privacy');
+      fireEvent.press(screen.getByTestId('privacy-delete'));
+      fireEvent.press(screen.getByTestId('delete-account-submit'));
+      await act(async () => {
+        fireEvent.press(screen.getByTestId('delete-account-dialog-confirm'));
+      });
+
+      expect(screen.getByTestId('delete-account-error')).toHaveTextContent("That Google account isn't the one you signed in with.");
+      expect(deleteUser).not.toHaveBeenCalled();
+    });
+  });
+
   describe('Help & About', () => {
     it('shows the FAQ on its own page', async () => {
       const screen = renderSettings();
@@ -302,25 +466,55 @@ describe('Settings', () => {
       expect(screen.getByTestId('faq-content')).toHaveTextContent(/Where does Pathly work\?/);
     });
 
-    it('keeps privacy and terms in About, one open at a time', async () => {
-      const screen = renderSettings();
-      await openPage(screen, 'about');
-      fireEvent.press(screen.getByTestId('about-privacy'));
-      expect(screen.getByTestId('about-privacy-content')).toHaveTextContent(/Cloud Firestore/);
-      fireEvent.press(screen.getByTestId('about-terms'));
-      expect(screen.queryByTestId('about-privacy-content')).toBeNull();
-      expect(screen.getByTestId('about-terms-content')).toHaveTextContent(/provided as is/);
-    });
-
-    it('credits OpenStreetMap for walking distances and links to its copyright page', async () => {
+    it('opens the full privacy policy from About and Privacy, and shows the terms in About', async () => {
       const openURL = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
       const screen = renderSettings();
       await openPage(screen, 'about');
-      expect(screen.getByText('Map data © OpenStreetMap')).toBeTruthy();
+      fireEvent.press(screen.getByTestId('about-privacy'));
+      await waitFor(() => expect(openURL).toHaveBeenCalledWith('https://pathly.web.app/privacy'));
+      fireEvent.press(screen.getByTestId('about-terms'));
+      expect(screen.getByTestId('about-terms-content')).toHaveTextContent(/provided as is/);
+
+      const privacy = renderSettings();
+      await openPage(privacy, 'privacy');
+      fireEvent.press(privacy.getByTestId('privacy-policy'));
+      await waitFor(() => expect(openURL).toHaveBeenCalledTimes(2));
+      openURL.mockRestore();
+    });
+
+    it('credits OpenStreetMap for streets, footpaths, lakes, transit ways, and walking routes, in About and on the map', async () => {
+      const openURL = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+      const screen = renderSettings();
+      await openPage(screen, 'about');
+      expect(screen.getByText('Streets, footpaths, lakes, transit ways, and walking routes © OpenStreetMap contributors')).toBeTruthy();
       await act(async () => {
-        fireEvent.press(screen.getByTestId('about-osm'));
+        fireEvent.press(screen.getByTestId('about-credit-osm'));
       });
       expect(openURL).toHaveBeenCalledWith('https://www.openstreetmap.org/copyright');
+      openURL.mockRestore();
+      expect(screen.queryByText(/Microsoft/)).toBeNull();
+      for (const label of ['Trails: U.S. Geological Survey', 'Buildings outside NYC: FEMA', 'Buildings and plazas: City of New York', 'Landmarks: Wikidata']) {
+        expect(screen.getByText(label)).toBeTruthy();
+      }
+      // The map's own source declares the credit too (MapCredit shows it on every map).
+      for (const isDark of [false, true]) {
+        for (const source of Object.values(pathlyMapStyle(isDark, 'default', 'all').sources)) expect((source as { attribution?: string }).attribution).toBe('© OpenStreetMap contributors');
+      }
+    });
+
+    it('credits the map’s data, renderer, and font sources, each linking to its source or license', async () => {
+      const openURL = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+      const screen = renderSettings();
+      await openPage(screen, 'about');
+      for (const label of ['Map data: U.S. Census Bureau', 'Place names: U.S. Geological Survey', 'Buildings and plazas: City of New York', 'Made with Natural Earth', 'Map display: MapLibre', 'Map labels: Nunito', 'Place search: Google']) {
+        expect(screen.getByText(label)).toBeTruthy();
+      }
+      expect(screen.getByText('© MapLibre contributors, © Mapbox · BSD license')).toBeTruthy();
+      await act(async () => {
+        fireEvent.press(screen.getByTestId('about-credit-census'));
+      });
+      expect(openURL).toHaveBeenCalledWith('https://www.census.gov/geographies/mapping-files/time-series/geo/tiger-line-file.html');
+      openURL.mockRestore();
     });
   });
 });

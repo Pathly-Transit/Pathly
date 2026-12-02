@@ -1,14 +1,19 @@
 import { stopRevealZoom } from './stopDeclutter';
+import { entranceLabel, legEntrances } from './stationEntrances';
 import { subwayEntrancesAt } from './subwayEntrances';
 import { formatTripClock, type Itinerary, type LatLng, type TransitStep, type TripStep } from './tripPlanning';
 import { distanceMeters, type NavigationCursor, type NormalizedNavigationPlan } from './enrouteNavigation';
 import type { RouteLiveVehicle } from './transitLive';
+import type { TripAlternateLine } from './tripAlternates';
 import type { TransitMode } from '../components/RouteBadge';
 
 /** A live vehicle on one of a trip's rides, colored and drawn like that ride's line. */
 export type TripVehicle = RouteLiveVehicle & { color: string; mode: TransitMode; lineKey?: string };
 /** A ride's line before the rider boards, drawn faint like Route View's line behind the rider's stop. */
 export type TripApproachLine = { key: string; color: string; path: readonly LatLng[] };
+
+/** `area`: what to keep in view around the point (an entrance's walk and platform), seen from farther. */
+export type TripMapFocus = { point: LatLng; area?: readonly LatLng[]; key: number };
 
 export type TripMapProps = {
   /** The planned trip; omitted while results load, when only the endpoints are shown. */
@@ -19,7 +24,9 @@ export type TripMapProps = {
   /** Pan and zoom by gesture, tap stops for their name and time, and re-frame the trip. */
   interactive?: boolean;
   /** Centers the map on a stop and shows its label; a new `key` repeats it for the same stop. */
-  focusStop?: { point: LatLng; key: number } | null;
+  focusStop?: TripMapFocus | null;
+  /** Incremented when the rider changes their stop: each change eases the map to the whole trip. */
+  frameRequest?: number;
   /** The rider's real position: drawn on the map, and what the location button centers on. */
   userLocation?: LatLng | null;
   /** Last on-route, usable evidence allowed to drive automatic follow-camera movement. */
@@ -38,12 +45,29 @@ export type TripMapProps = {
   onFollowModeChange?: (following: boolean) => void;
   /** The rides' live vehicles (useTripVehicles), drawn like Route View's. */
   vehicles?: readonly TripVehicle[];
+  /** A vehicle tapped, by its trip id; vehicles aren't tappable without it. */
+  onVehiclePress?: (tripId: string) => void;
+  /** Lines a ride could be taken on instead (tripAlternates.ts), drawn faded behind the one taken. */
+  alternateLines?: readonly TripAlternateLine[];
+  /** An alternate line's badge tapped: take it. */
+  onAlternatePress?: (line: TripAlternateLine) => void;
   /** Each ride's line leading up to where the rider boards (useTripVehicles). */
   approachLines?: readonly TripApproachLine[];
+  /**
+   * While set, the map opens on this camera and doesn't frame the trip (e.g. back from editing an
+   * endpoint without choosing one, where the rider had panned). Cleared, the trip is framed again.
+   */
+  holdCamera?: TripMapCamera | null;
+  /** Each time the map comes to rest after the rider has moved it (gesture or location button). */
+  onUserCameraChange?: (camera: TripMapCamera) => void;
   testID?: string;
 };
 
-export type TripMapLeg = { path: LatLng[]; walk: boolean; color?: string };
+/** Where an interactive trip map rests: its center and zoom (a region span, from older maps). */
+export type TripMapCamera = { latitude: number; longitude: number; latitudeDelta?: number; longitudeDelta?: number; zoom?: number; bearing?: number };
+
+/** `indoor`: the part of a walk inside a station, between its platform and the entrance or exit taken, drawn thin. */
+export type TripMapLeg = { path: LatLng[]; walk: boolean; color?: string; indoor?: boolean };
 export type TripMapProgressState = 'completed' | 'current' | 'upcoming';
 export type TripMapRenderSegment = TripMapLeg & {
   state: TripMapProgressState;
@@ -87,10 +111,45 @@ function closestPathIndex(path: readonly LatLng[], point: LatLng): number {
   return closest;
 }
 
-/** Completed/current/upcoming route pieces and the immediate route point for follow-camera framing. */
-export function navigationMapProgress(plan: NormalizedNavigationPlan, cursor: NavigationCursor): TripMapProgress {
+/** The rider counts as on the line within this many meters of it (GPS and drawn lines don't match exactly). */
+const RIDER_ON_LINE_METERS = 120;
+
+type PathSpot = { index: number; point: LatLng; along: number; off: number };
+
+/** The spot on `path` nearest `point`: which segment (index → index + 1), how far along the path, and how far off it. */
+export function nearestSpotOnPath(path: readonly LatLng[], point: LatLng): PathSpot | null {
+  if (path.length < 2) return null;
+  const xScale = 111_320 * Math.cos(point.lat * (Math.PI / 180));
+  const x = (p: LatLng) => (p.lng - point.lng) * xScale;
+  const y = (p: LatLng) => (p.lat - point.lat) * 111_320;
+  let best: PathSpot | null = null;
+  let walked = 0;
+  for (let index = 0; index < path.length - 1; index += 1) {
+    const a = path[index]!;
+    const b = path[index + 1]!;
+    const dx = x(b) - x(a);
+    const dy = y(b) - y(a);
+    const length = Math.hypot(dx, dy);
+    const t = length === 0 ? 0 : Math.max(0, Math.min(1, -(x(a) * dx + y(a) * dy) / (length * length)));
+    const off = Math.hypot(x(a) + t * dx, y(a) + t * dy);
+    if (!best || off < best.off) {
+      best = { index, point: { lat: a.lat + t * (b.lat - a.lat), lng: a.lng + t * (b.lng - a.lng) }, along: walked + t * length, off };
+    }
+    walked += length;
+  }
+  return best;
+}
+
+/**
+ * Completed/current/upcoming route pieces and the immediate route point for follow-camera framing.
+ * With the rider's position on the current piece (`rider`), the line turns gray exactly where they
+ * are, and the stops behind them on it count as passed; without it, at the last checkpoint reached.
+ */
+export function navigationMapProgress(plan: NormalizedNavigationPlan, cursor: NavigationCursor, rider: LatLng | null = null): TripMapProgress {
   const segments: TripMapRenderSegment[] = [];
   const currentCheckpoint = plan.checkpoints[cursor.checkpointOrdinal];
+  // Where the rider is along the piece they're on, keyed by that piece's step.
+  const riderAlong = new Map<number, number>();
 
   for (const segment of plan.segments) {
     const base = { walk: segment.kind === 'walk', color: segment.color, stepIndex: segment.stepIndex };
@@ -103,9 +162,18 @@ export function navigationMapProgress(plan: NormalizedNavigationPlan, cursor: Na
       continue;
     }
 
-    const splitIndex = currentCheckpoint ? closestPathIndex(segment.path, currentCheckpoint.point) : 0;
-    const completed = segment.path.slice(0, splitIndex + 1);
-    const current = segment.path.slice(splitIndex);
+    const spot = rider ? nearestSpotOnPath(segment.path, rider) : null;
+    let completed: LatLng[];
+    let current: LatLng[];
+    if (spot && spot.off <= RIDER_ON_LINE_METERS) {
+      riderAlong.set(segment.stepIndex, spot.along);
+      completed = [...segment.path.slice(0, spot.index + 1), spot.point];
+      current = [spot.point, ...segment.path.slice(spot.index + 1)];
+    } else {
+      const splitIndex = currentCheckpoint ? closestPathIndex(segment.path, currentCheckpoint.point) : 0;
+      completed = segment.path.slice(0, splitIndex + 1);
+      current = segment.path.slice(splitIndex);
+    }
     if (completed.length >= 2) segments.push({ ...base, path: completed, state: 'completed' });
     if (current.length >= 2) segments.push({ ...base, path: current, state: 'current' });
   }
@@ -120,16 +188,22 @@ export function navigationMapProgress(plan: NormalizedNavigationPlan, cursor: Na
         : checkpoint.kind === 'transit-stop'
           ? 'via'
           : 'stop';
-    const state: TripMapProgressState = checkpoint.ordinal < cursor.checkpointOrdinal
+    let state: TripMapProgressState = checkpoint.ordinal < cursor.checkpointOrdinal
       ? 'completed'
       : checkpoint.ordinal === cursor.checkpointOrdinal
         ? 'current'
         : 'upcoming';
+    // On the piece the rider is on, a stop behind where they are is passed, and one ahead isn't yet.
+    const along = segment ? riderAlong.get(segment.stepIndex) : undefined;
+    if (segment && along !== undefined) {
+      const stopAlong = nearestSpotOnPath(segment.path, checkpoint.point)?.along;
+      if (stopAlong !== undefined) state = stopAlong <= along ? 'completed' : state === 'completed' ? 'upcoming' : state;
+    }
     return [{
       point: checkpoint.point,
       kind,
       color: segment?.color,
-      label: checkpoint.time ? `${checkpoint.label} · ${formatTripClock(checkpoint.time)}` : checkpoint.label,
+      label: checkpoint.time ? `${checkpoint.label}, ${formatTripClock(checkpoint.time)}` : checkpoint.label,
       leg: checkpoint.transitLegIndex,
       state,
       visible: true,
@@ -165,6 +239,47 @@ function joinEnds(path: readonly LatLng[], from?: LatLng, to?: LatLng): LatLng[]
   return joined;
 }
 
+/** A walk vertex this close (meters) to the entrance taken is where the walk comes through it. */
+const THROUGH_ENTRANCE_METERS = 40;
+
+/**
+ * A walk leaving a station, split where it comes out at the exit taken: the part inside the
+ * station first, then the street part. Unsplit (null) when there's nothing left outside.
+ */
+function splitAtExit(path: readonly LatLng[], exit: LatLng): { indoor: LatLng[]; outdoor: LatLng[] } | null {
+  if (path.length < 2) return null;
+  let nearest = 0;
+  for (let index = 1; index < path.length; index += 1) if (distanceMeters(path[index]!, exit) < distanceMeters(path[nearest]!, exit)) nearest = index;
+  const through = distanceMeters(path[nearest]!, exit) <= THROUGH_ENTRANCE_METERS;
+  // Through it: the walk's own way to it is inside. Past it: straight from the platform to it.
+  const indoor = through && nearest > 0 ? [...path.slice(0, nearest), exit] : [path[0]!, exit];
+  const outdoor = [exit, ...path.slice(through ? nearest + 1 : Math.max(1, nearest))];
+  return outdoor.length >= 2 ? { indoor, outdoor } : null;
+}
+
+/** A walk's legs: in a station (from an exit, to an entrance) drawn thin, the street part as usual. */
+function walkLegs(path: LatLng[], exit?: LatLng, enter?: LatLng): TripMapLeg[] {
+  let start: LatLng[] = [];
+  let street = path;
+  let end: LatLng[] = [];
+  if (exit) {
+    const split = splitAtExit(street, exit);
+    if (split) ({ indoor: start, outdoor: street } = split);
+  }
+  if (enter) {
+    const split = splitAtExit([...street].reverse(), enter);
+    if (split) {
+      end = split.indoor.reverse();
+      street = split.outdoor.reverse();
+    }
+  }
+  return [
+    ...(start.length >= 2 ? [{ path: start, walk: true, indoor: true }] : []),
+    { path: street, walk: true },
+    ...(end.length >= 2 ? [{ path: end, walk: true, indoor: true }] : []),
+  ];
+}
+
 const isCurbStop = (step: TripStep | undefined): step is TransitStep => step?.kind === 'transit' && step.mode !== 'subway' && step.mode !== 'rail';
 
 export function tripMapPoints(itinerary: Itinerary | null | undefined, origin?: LatLng | null, destination?: LatLng | null) {
@@ -181,7 +296,11 @@ export function tripMapPoints(itinerary: Itinerary | null | undefined, origin?: 
       // only one point in a station with many ways in.
       const before = steps[index - 1];
       const after = steps[index + 1];
-      legs.push({ path: joinEnds(step.path, isCurbStop(before) ? before.to.location : undefined, isCurbStop(after) ? after.from.location : undefined), walk: true });
+      const path = joinEnds(step.path, isCurbStop(before) ? before.to.location : undefined, isCurbStop(after) ? after.from.location : undefined);
+      // Out through the exit Trip Details names, and in through its entrance: inside the station, thin.
+      const exit = before?.kind === 'transit' ? legEntrances(steps, index - 1).exit : undefined;
+      const enter = after?.kind === 'transit' ? legEntrances(steps, index + 1).enter : undefined;
+      legs.push(...walkLegs(path, exit ? { lat: exit.lat, lng: exit.lon } : undefined, enter ? { lat: enter.lat, lng: enter.lon } : undefined));
     } else {
       // A ride's line is snapped to the road; it's run on to its stops' dots so it ends on them.
       legs.push({ path: joinEnds(step.path, step.from.location, step.to.location), walk: false, color: step.line.color });
@@ -189,14 +308,20 @@ export function tripMapPoints(itinerary: Itinerary | null | undefined, origin?: 
       const leg = transitIndex;
       transitIndex += 1;
       stops.push(
-        { point: step.from.location, kind: 'stop', color, leg, label: `${step.from.name} · ${formatTripClock(step.from.time)}` },
-        ...(step.stops ?? []).map((stop): TripMapStop => ({ point: stop.location, kind: 'via', color, leg, label: `${stop.name} · ${formatTripClock(stop.time)}` })),
-        { point: step.to.location, kind: 'stop', color, leg, label: `${step.to.name} · ${formatTripClock(step.to.time)}` },
+        { point: step.from.location, kind: 'stop', color, leg, label: `${step.from.name}, ${formatTripClock(step.from.time)}` },
+        ...(step.stops ?? []).map((stop): TripMapStop => ({ point: stop.location, kind: 'via', color, leg, label: `${stop.name}, ${formatTripClock(stop.time)}` })),
+        { point: step.to.location, kind: 'stop', color, leg, label: `${step.to.name}, ${formatTripClock(step.to.time)}` },
       );
-      if (step.mode === 'subway') {
-        // A transfer's two legs can share a station, whose entrances are drawn once.
-        for (const entrance of [...subwayEntrancesAt(step.from.location), ...subwayEntrancesAt(step.to.location)]) {
-          entrances.set(`${entrance.point.lat},${entrance.point.lng},${entrance.label}`, { point: entrance.point, kind: 'entrance', color, label: entrance.label });
+      // The stations' own entrances as the backend matched them (subway and PATH), else, for a subway
+      // ride it didn't match, the open data's nearest station's. A transfer's two legs can share a
+      // station, whose entrances are drawn once.
+      const ends = [[step.boardEntrances, step.from.location], [step.alightEntrances, step.to.location]] as const;
+      for (const [served, at] of ends) {
+        const shown = served
+          ? served.map((entrance) => ({ point: { lat: entrance.lat, lng: entrance.lon }, label: entranceLabel(entrance) }))
+          : step.mode === 'subway' ? subwayEntrancesAt(at) : [];
+        for (const entrance of shown) {
+          entrances.set(`${entrance.point.lat},${entrance.point.lng}`, { point: entrance.point, kind: 'entrance', color, label: entrance.label });
         }
       }
     }

@@ -1,7 +1,11 @@
 import { logger } from 'firebase-functions';
+import type { transit_realtime } from 'gtfs-realtime-bindings';
 
+import { estimatedPosition, platformDirection } from './estimatedPositions';
 import { agencyConfig, type AgencyId } from './gtfsAgencies';
-import { fetchFeedEntities } from './gtfsRealtime';
+import { getRouteGeometry } from './gtfsDiscovery';
+import type { RouteGeometry } from './gtfsGeometry';
+import { fetchRealtimeFeed, sourceFreshness, timestampMilliseconds } from './gtfsRealtime';
 import { loadAgencyStaticData } from './gtfsStaticData';
 
 export type GtfsStopStatus = {
@@ -10,6 +14,7 @@ export type GtfsStopStatus = {
   lat: number;
   lon: number;
   sequence: number;
+  sequenceKnown?: boolean;
   scheduledTime: string | null;
   delaySeconds: number | null;
 };
@@ -20,6 +25,12 @@ export type GtfsTripStatus = {
   /** This trip's real LIRR peak/off-peak classification (trips.txt), resolved by trip_id — null for agencies without one, or if this live trip_id has no static match. */
   peakOffpeak: boolean | null;
   stops: GtfsStopStatus[];
+  serviceDate?: string;
+  startTime?: string;
+  observedAt?: number | null;
+  expiresAt?: number | null;
+  freshness?: 'fresh' | 'stale' | 'unknown';
+  scheduleRelationship?: number;
 };
 
 export type GtfsVehicleStatus = {
@@ -31,6 +42,8 @@ export type GtfsVehicleStatus = {
   stopId: string | null;
   /** When this position was measured (epoch seconds), or null if the feed omitted it. */
   timestamp: number | null;
+  /** The position is worked out from the stop the feed names, not measured (the subway has no GPS). */
+  estimated?: true;
 };
 
 export type GtfsRouteStatus = {
@@ -64,7 +77,7 @@ function liveFeedRequests(agencyId: AgencyId, routeId: string) {
  * names/coordinates resolved via that agency's static GTFS data, delays from its real-time
  * feed) — the same logic regardless of agency; only the feed request(s) and static data
  * directory differ, both read from gtfsAgencies.ts. Most agencies publish one feed that
- * already bundles trip updates and vehicle positions together (LIRR, subway); Swiftly-hosted
+ * already bundles trip updates and vehicle positions together (LIRR, Metro-North, subway); Swiftly-hosted
  * agencies (NICE Bus, Suffolk County Transit) split those into two feeds instead, fetched in
  * parallel and merged here — downstream code still just sees one flat entity list either way.
  * Some agencies' realtime vehicle entities carry route_id directly on the trip descriptor (NYC
@@ -81,12 +94,15 @@ export async function getRouteStatus(agencyId: AgencyId, routeId: string): Promi
   // the route then shows its timetable, untracked, as when a feed is down.
   const keyMissing = config.liveFeedSecret !== undefined && !process.env[config.liveFeedSecret];
   const feedRequests = keyMissing ? [] : liveFeedRequests(agencyId, routeId);
-  const entityLists = await Promise.all(feedRequests.map((request) => fetchFeedEntities(request.url, request.headers)));
-  const entities = entityLists.flat();
+  const feeds = await Promise.all(feedRequests.map((request) => fetchRealtimeFeed(request.url, request.headers)));
+  const entities = feeds.flatMap((feed) => feed.entities.map((entity) => ({ entity, feed })));
   const trips: GtfsTripStatus[] = [];
   const vehicles: GtfsVehicleStatus[] = [];
+  // Trains that say only which stop they're at or heading to.
+  const stopReports: transit_realtime.VehiclePosition[] = [];
 
-  for (const entity of entities) {
+  for (const { entity, feed } of entities) {
+    if (entity.isDeleted || feed.differential) continue;
     const tripUpdate = entity.tripUpdate;
     const updateTripMeta = tripUpdate ? tripsById.get(tripUpdate.trip.tripId ?? '') : undefined;
     // NYC Ferry leaves route_id empty on trip updates; its trip_ids match trips.txt, which knows.
@@ -97,31 +113,43 @@ export async function getRouteStatus(agencyId: AgencyId, routeId: string): Promi
       const stops: GtfsStopStatus[] = (tripUpdate.stopTimeUpdate ?? []).map((update) => {
         const stopId = update.stopId ?? '';
         const stop = stopsById.get(stopId);
-        const event = update.arrival ?? update.departure;
-        const time = event?.time != null ? Number(event.time) : null;
+        const event = update.scheduleRelationship === 1 || update.scheduleRelationship === 2 ? undefined : update.arrival ?? update.departure;
+        const time = timestampMilliseconds(event?.time);
         return {
           stopId,
           stopName: stop?.name ?? stopId,
           lat: stop?.lat ?? 0,
           lon: stop?.lon ?? 0,
           sequence: update.stopSequence ?? 0,
-          scheduledTime: time != null ? new Date(time * 1000).toISOString() : null,
-          delaySeconds: event?.delay ?? null,
+          ...(Object.hasOwn(update, 'stopSequence') && Number.isSafeInteger(update.stopSequence) && (update.stopSequence ?? -1) >= 0 ? { sequenceKnown: true } : {}),
+          scheduledTime: time !== null && Number.isFinite(new Date(time).getTime()) ? new Date(time).toISOString() : null,
+          delaySeconds: event && Object.hasOwn(event, 'delay') ? event.delay ?? null : null,
         };
       });
 
+      const freshness = sourceFreshness(feed.observedAt, timestampMilliseconds(tripUpdate.timestamp));
       trips.push({
         tripId,
         directionId: tripUpdate.trip.directionId ?? tripMeta?.directionId ?? 0,
         peakOffpeak: tripMeta?.peakOffpeak ?? null,
         stops,
+        ...(tripUpdate.trip.startDate ? { serviceDate: tripUpdate.trip.startDate } : {}),
+        ...(tripUpdate.trip.startTime ? { startTime: tripUpdate.trip.startTime } : {}),
+        observedAt: freshness.observedAt,
+        expiresAt: freshness.expiresAt,
+        freshness: freshness.state,
+        ...(Object.hasOwn(tripUpdate.trip, 'scheduleRelationship') ? { scheduleRelationship: tripUpdate.trip.scheduleRelationship ?? 0 } : {}),
       });
       continue;
     }
 
     const vehicle = entity.vehicle;
     const vehicleTripId = vehicle?.trip?.tripId;
-    if (!vehicle?.position || !vehicleTripId) continue;
+    if (!vehicle || !vehicleTripId) continue;
+    if (!vehicle.position) {
+      if (config.positionsFromStops && vehicle.stopId && vehicle.trip?.routeId === routeId) stopReports.push(vehicle);
+      continue;
+    }
     const vehicleTripMeta = tripsById.get(vehicleTripId);
     // `||`, not `??`: protobufjs reports an absent route_id as "" (LIRR omits it on vehicles),
     // which `??` would keep, filtering out every LIRR train.
@@ -143,5 +171,34 @@ export async function getRouteStatus(agencyId: AgencyId, routeId: string): Promi
     });
   }
 
+  if (stopReports.length > 0) vehicles.push(...await vehiclesAtStops(agencyId, routeId, stopReports, trips));
   return { routeId, routeName: route.name, trips, vehicles };
+}
+
+/** Trains placed by the stop each reports (estimatedPositions.ts), in the direction of its platform. */
+async function vehiclesAtStops(agencyId: AgencyId, routeId: string, reports: readonly transit_realtime.VehiclePosition[], trips: readonly GtfsTripStatus[]): Promise<GtfsVehicleStatus[]> {
+  const { stopsById } = loadAgencyStaticData(agencyId);
+  const geometryOf = (directionId: 0 | 1): Promise<RouteGeometry | null> => getRouteGeometry(agencyId, routeId, directionId).catch(() => null);
+  const geometry = await Promise.all([geometryOf(0), geometryOf(1)]);
+  const tripsByRun = new Map(trips.map((trip) => [`${trip.tripId}@${trip.serviceDate ?? ''}`, trip]));
+  const nowMs = Date.now();
+  return reports.flatMap((vehicle): GtfsVehicleStatus[] => {
+    const tripId = vehicle.trip!.tripId!;
+    const stopId = vehicle.stopId!;
+    const stop = stopsById.get(stopId);
+    const directionId = platformDirection(stopId);
+    if (!stop || directionId === null) return [];
+    const arrival = tripsByRun.get(`${tripId}@${vehicle.trip!.startDate ?? ''}`)?.stops.find((update) => update.stopId === stopId)?.scheduledTime;
+    const at = estimatedPosition({ stopId, status: vehicle.currentStatus, stop, arrivesAt: arrival ? Date.parse(arrival) : null }, geometry[directionId] ?? null, nowMs);
+    return [{
+      tripId,
+      directionId,
+      lat: at.lat,
+      lon: at.lon,
+      currentStatus: vehicle.currentStatus ?? null,
+      stopId,
+      timestamp: vehicle.timestamp != null ? Number(String(vehicle.timestamp)) : null,
+      estimated: true,
+    }];
+  });
 }

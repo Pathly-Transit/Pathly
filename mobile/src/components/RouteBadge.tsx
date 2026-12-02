@@ -1,15 +1,22 @@
 import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { SvgXml } from 'react-native-svg';
 
 import { useRouteColor } from '../data/routeColors';
+import { subwayExpressLine } from '../data/subwayExpress';
 import { useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
 import { fontFamilies } from '../theme/typography';
+import { PATH_MARK } from './agencyLogoSvgs';
 
 export type TransitMode = 'subway' | 'bus' | 'rail' | 'ferry';
 
+/** PATH, by Pathly's name for it or Google's ("Port Authority Trans-Hudson"). */
+export const isPath = (agency: string) => /^path$|port authority trans[\s-]*hudson/i.test(agency.trim());
+
 export function transitModeForAgency(agency: string): TransitMode {
-  if (agency === 'MTA Subway') return 'subway';
-  if (agency === 'LIRR') return 'rail';
+  // PATH rides like the subway.
+  if (agency === 'MTA Subway' || isPath(agency)) return 'subway';
+  if (agency === 'LIRR' || /metro[\s-]*north|\bmnr\b/i.test(agency)) return 'rail';
   if (agency === 'NYC Ferry' || agency === 'Staten Island Ferry') return 'ferry';
   return 'bus';
 }
@@ -34,6 +41,14 @@ const LIRR_BRANCH_CODES: Record<string, string> = {
   Ronkonkoma: 'RK',
   'West Hempstead': 'WH',
 };
+const METRO_NORTH_BRANCH_CODES: Record<string, string> = {
+  Danbury: 'DB',
+  Harlem: 'HM',
+  Hudson: 'HD',
+  'New Canaan': 'NC',
+  'New Haven': 'NH',
+  Waterbury: 'WB',
+};
 
 // Single-word route codes up to this long are shown whole (`SIM3C`, `BxM10`, `SIM10`): cutting
 // one down to initials would name a different route.
@@ -47,19 +62,14 @@ const MAX_ROUTE_CODE = 7;
 export function badgeLabel(route: { agency: string; shortName: string }): string {
   // Select Bus Service is signed the MTA's way: `M15+`, not `M15-SBS`.
   if (/-SBS$/i.test(route.shortName)) return `${route.shortName.replace(/-SBS$/i, '')}+`;
-  if (route.shortName.length <= MAX_BADGE_LABEL) return route.shortName;
-  if (!/\s/.test(route.shortName) && route.shortName.length <= MAX_ROUTE_CODE) return route.shortName;
+  // PATH's line codes (NWK-WTC, JSQ-HOB-33) are what its signs say; shortened they'd name nothing.
+  if (isPath(route.agency)) return route.shortName;
   const name = route.shortName.replace(/\s+(Branch|Line|Service)$/i, '').trim();
   if (route.agency === 'LIRR' && LIRR_BRANCH_CODES[name]) return LIRR_BRANCH_CODES[name];
+  if (/metro[\s-]*north|\bmnr\b/i.test(route.agency) && METRO_NORTH_BRANCH_CODES[name]) return METRO_NORTH_BRANCH_CODES[name];
+  if (route.shortName.length <= MAX_BADGE_LABEL) return route.shortName;
+  if (!/\s/.test(route.shortName) && route.shortName.length <= MAX_ROUTE_CODE) return route.shortName;
   return name.split(/\s+/).map((word) => word[0]?.toUpperCase() ?? '').join('').slice(0, MAX_BADGE_LABEL);
-}
-
-/**
- * The MTA's peak-direction express variants (`6X`, `7X`, `FX`): the same line, signed as its
- * letter in a diamond rather than a circle. Returns the line it runs as, or null.
- */
-export function subwayExpressLine(shortName: string): string | null {
-  return /^[0-9A-Z]X$/.test(shortName) ? shortName[0]! : null;
 }
 
 const sizes = {
@@ -78,12 +88,26 @@ type RouteBadgeProps = {
   /** The vehicle mode, when the agency name alone can't tell (e.g. a planned trip's Google agency). */
   mode?: TransitMode;
   shortName: string;
+  /** Floats over a map: a soft shadow in the sign's own shape. */
+  raised?: boolean;
   size?: keyof typeof sizes;
   /** Label color on the badge; white by default. */
   textColor?: string;
   style?: StyleProp<ViewStyle>;
   testID?: string;
 };
+
+const [, , PATH_MARK_WIDTH, PATH_MARK_HEIGHT] = (/viewBox="([^"]+)"/.exec(PATH_MARK)?.[1] ?? '0 0 108 75').split(' ').map(Number) as [number, number, number, number];
+
+/**
+ * PATH's P (the two arrows of its logo) `height` tall, all in `color`. A night or weekend line
+ * that shares another's color (JSQ-HOB-33 is as orange as JSQ-33) is told apart by where it goes
+ * ("33rd Street via Hoboken"), the way its signs and riders tell it apart, not by its P.
+ */
+export function PathMark({ color, height }: { color: string; height: number }) {
+  const width = Math.round((height * PATH_MARK_WIDTH) / PATH_MARK_HEIGHT);
+  return <SvgXml height={height} width={width} xml={PATH_MARK.replace(/#0095D3/g, color)} />;
+}
 
 /** Whether a `#RRGGBB` color is light enough that white text on it is hard to read. */
 function isLightColor(color: string): boolean {
@@ -93,11 +117,23 @@ function isLightColor(color: string): boolean {
   return 0.299 * r! + 0.587 * g! + 0.114 * b! > 0.6;
 }
 
+/**
+ * The express sign's diamond, behind its letter: a square turned 45°, as wide as the line's circle.
+ * `raised` gives the diamond itself a shadow (one on the box around it would show as a square).
+ */
+export function ExpressDiamond({ color, raised = false, size }: { color: string; raised?: boolean; size: number }) {
+  const styles = useThemedStyles(createStyles);
+  const side = Math.round(size / Math.SQRT2);
+  const inset = (size - side) / 2;
+  return <View style={[{ position: 'absolute', top: inset, left: inset, width: side, height: side, borderRadius: 2, backgroundColor: color, transform: [{ rotate: '45deg' }] }, raised && styles.raisedDiamond]} testID="express-diamond" />;
+}
+
 export function RouteBadge({
   agency,
   alert = false,
   color,
   mode: modeOverride,
+  raised = false,
   shortName,
   size = 'medium',
   style,
@@ -118,9 +154,19 @@ export function RouteBadge({
     </View>
   ) : null;
 
+  // PATH's lines are signed with its P, in the line's color. Riders name a PATH train by where it
+  // goes, which the text beside the badge says, so the badge reads only "PATH train".
+  if (isPath(agency)) {
+    const width = Math.round((metrics.height * PATH_MARK_WIDTH) / PATH_MARK_HEIGHT);
+    return (
+      <View accessibilityLabel={`PATH train${alertLabel}`} accessible={true} style={[styles.badge, { width, height: metrics.height }, style]} testID={testID}>
+        <PathMark color={routeColor} height={metrics.height} />
+        {alertDot}
+      </View>
+    );
+  }
+
   if (expressLine) {
-    // A square turned 45° fills the same box as the line's circle; the letter stays upright.
-    const side = Math.round(metrics.height / Math.SQRT2);
     return (
       <View
         accessibilityLabel={`${expressLine} express ${modeLabels[mode]}${alertLabel}`}
@@ -128,7 +174,7 @@ export function RouteBadge({
         style={[styles.badge, { width: metrics.height, height: metrics.height }, style]}
         testID={testID}
       >
-        <View style={[styles.diamond, { width: side, height: side, backgroundColor: routeColor }]} />
+        <ExpressDiamond color={routeColor} raised={raised} size={metrics.height} />
         <Text style={[styles.text, { fontSize: metrics.fontSize }, labelColor ? { color: labelColor } : null]}>{expressLine}</Text>
         {alertDot}
       </View>
@@ -145,6 +191,7 @@ export function RouteBadge({
         mode === 'subway' && { width: metrics.height, borderRadius: metrics.height / 2 },
         // Only subway lines get the MTA's round sign; buses, trains and ferries share one text badge.
         mode !== 'subway' && { paddingHorizontal: metrics.padding, borderRadius: Math.round(metrics.height * 0.4) },
+        raised && styles.raised,
         style,
       ]}
       testID={testID}
@@ -163,6 +210,9 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     gap: 3,
     flexShrink: 0,
   },
+  raised: { shadowColor: colors.shadow, shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.16, shadowRadius: 8, elevation: 4 },
+  // The shadow turns with the diamond, so this points it straight down.
+  raisedDiamond: { shadowColor: colors.shadow, shadowOffset: { width: 2.1, height: 2.1 }, shadowOpacity: 0.16, shadowRadius: 8, elevation: 4 },
   alertDot: {
     position: 'absolute',
     top: -4,
@@ -174,7 +224,6 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     backgroundColor: colors.alertYellow,
   },
   alertMark: { color: colors.onAlertYellow, fontFamily: fontFamilies.extraBold, includeFontPadding: false },
-  diamond: { position: 'absolute', borderRadius: 2, transform: [{ rotate: '45deg' }] },
   text: {
     color: colors.white,
     fontFamily: fontFamilies.extraBold,

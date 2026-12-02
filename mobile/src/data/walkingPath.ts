@@ -2,14 +2,18 @@ import { useEffect, useState } from 'react';
 
 import type { Coordinates } from '../hooks/useCurrentLocation';
 import { callable } from '../lib/firebase';
+import { whenWarm } from './backendWarmup';
 import type { LiveSource } from './transit';
 
 export type WalkPoint = { lat: number; lon: number };
 
 const getWalkingPathCallable = callable<
-  { agencyId: string; stopId: string; lat: number; lon: number },
+  { agencyId: string; stopId: string; lat: number; lon: number; stopLat?: number; stopLon?: number },
   { walk?: { meters: number; path: WalkPoint[] } | null }
 >('getWalkingPath', (response) => ({ points: response.walk?.path.length ?? 0 }));
+
+/** Where a stop is, when known: sent along so the backend draws the walk without looking the stop up. */
+export type StopPoint = { lat: number; lon: number };
 
 /**
  * The walk along the streets from the rider to a stop (the backend's walkingGraph.ts — the same
@@ -17,9 +21,21 @@ const getWalkingPathCallable = callable<
  * of walking range, an older backend without this call, or any failure. Never throws; the map
  * just shows no walk.
  */
-export async function fetchWalkingPath(agencyId: LiveSource['agencyId'], stopId: string, location: Coordinates): Promise<readonly WalkPoint[] | null> {
+export async function fetchWalkingPath(
+  agencyId: LiveSource['agencyId'],
+  stopId: string,
+  location: Coordinates,
+  stopPoint?: StopPoint,
+): Promise<readonly WalkPoint[] | null> {
   try {
-    const { data } = await getWalkingPathCallable({ agencyId, stopId, lat: location.latitude, lon: location.longitude });
+    await whenWarm('getWalkingPath');
+    const { data } = await getWalkingPathCallable({
+      agencyId,
+      stopId,
+      lat: location.latitude,
+      lon: location.longitude,
+      ...(stopPoint ? { stopLat: stopPoint.lat, stopLon: stopPoint.lon } : {}),
+    });
     const path = data?.walk?.path;
     return Array.isArray(path) && path.length > 1 ? path : null;
   } catch {
@@ -36,14 +52,19 @@ const stepped = (degrees: number) => Math.round(degrees / LOCATION_STEP_DEGREES)
  * ~20 m. Null until it loads, and cleared at once when the stop changes so a stale walk never
  * points at the wrong stop.
  */
-export function useWalkingPath(agencyId: LiveSource['agencyId'] | undefined, stopId: string | undefined, location: Coordinates | undefined): readonly WalkPoint[] | null {
+export function useWalkingPath(
+  agencyId: LiveSource['agencyId'] | undefined,
+  stopId: string | undefined,
+  location: Coordinates | undefined,
+  stopPoint?: StopPoint,
+): readonly WalkPoint[] | null {
   const [walk, setWalk] = useState<{ stopId: string; path: readonly WalkPoint[] } | null>(null);
   const latStep = location ? stepped(location.latitude) : null;
   const lonStep = location ? stepped(location.longitude) : null;
   useEffect(() => {
     if (!agencyId || !stopId || !location) return undefined;
     let cancelled = false;
-    void fetchWalkingPath(agencyId, stopId, location).then((path) => {
+    void fetchWalkingPath(agencyId, stopId, location, stopPoint).then((path) => {
       if (!cancelled) setWalk(path ? { stopId, path } : null);
     });
     return () => {
@@ -57,7 +78,7 @@ export function useWalkingPath(agencyId: LiveSource['agencyId'] | undefined, sto
 /** An everyday walking pace, about 4.8 km/h (what trip planners like Google assume). */
 const WALK_METERS_PER_MINUTE = 80;
 
-/** Minutes to walk a street path (from the OpenStreetMap walking graph), rounded up; at least 1. */
+/** Minutes to walk a street path (from the backend's walking graph), rounded up; at least 1. */
 export function walkingMinutes(path: readonly WalkPoint[]): number | null {
   if (path.length < 2) return null;
   let meters = 0;

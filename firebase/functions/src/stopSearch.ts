@@ -1,5 +1,6 @@
 import { haversineMeters } from './geo';
 import { AGENCY_CONFIGS, type AgencyId } from './gtfsAgencies';
+import { readStopSearchIndexObject, saveStopSearchIndexObject } from './gtfsSnapshots';
 import { availableAgencyIds, loadAgencyStaticData, loadGlobalStopRouteIndex, type GtfsRoute } from './gtfsStaticData';
 import { displayRouteColor } from './routeColors';
 
@@ -27,9 +28,11 @@ const COMPLEX_RADIUS_METERS = 300;
 const MIN_QUERY_LENGTH = 2;
 
 const AGENCY_MODES: Record<AgencyId, StopSuggestion['mode']> = {
-  lirr: 'rail', subway: 'subway', nice: 'bus', suffolk: 'bus',
+  lirr: 'rail', metronorth: 'rail', subway: 'subway', nice: 'bus', suffolk: 'bus',
   bx: 'bus', bk: 'bus', mn: 'bus', qn: 'bus', si: 'bus', busco: 'bus',
   nycferry: 'ferry', siferry: 'ferry',
+  // PATH is signed like the subway.
+  path: 'subway',
 };
 
 const WORD_FORMS: Record<string, string> = { street: 'st', avenue: 'av', ave: 'av', road: 'rd', boulevard: 'blvd', place: 'pl', parkway: 'pkwy', square: 'sq', station: 'sta' };
@@ -48,6 +51,9 @@ export function normalizeStopName(name: string): string {
 
 const routeOrder = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
 const routeLabel = (route: GtfsRoute) => route.shortName || route.name;
+
+/** To about 10 cm: an averaged coordinate's other digits only make the saved index bigger. */
+const roundDegrees = (value: number) => Math.round(value * 1e6) / 1e6;
 
 function buildAgencyIndex(agencyId: AgencyId, routeIndex: Map<string, Set<string>>): IndexedStop[] {
   const { routesById, stopsById } = loadAgencyStaticData(agencyId);
@@ -99,7 +105,7 @@ function buildAgencyIndex(agencyId: AgencyId, routeIndex: Map<string, Set<string
       name: station.name,
       agencyLabel: config.displayName,
       mode: AGENCY_MODES[agencyId],
-      location: { lat, lng },
+      location: { lat: roundDegrees(lat), lng: roundDegrees(lng) },
       routes,
       normalized,
       tokens: normalized.split(' '),
@@ -108,11 +114,130 @@ function buildAgencyIndex(agencyId: AgencyId, routeIndex: Map<string, Set<string
   return entries;
 }
 
+// ---------------------------------------------------------------------------------------------
+// The saved index: what buildAgencyIndex makes of every agency, written by the daily refresh, so a
+// cold instance answers a search from one small file.
+
+/** Bumped whenever the file's format or what's built into it changes; older files are then ignored. */
+export const STOP_SEARCH_INDEX_FORMAT = 1;
+/** How long an instance keeps the saved index before reading it again (it changes once a day). */
+const SAVED_INDEX_RECHECK_MS = 60 * 60_000;
+/** ...and how soon it looks again after a read that failed. */
+const SAVED_INDEX_RETRY_MS = 5 * 60_000;
+
+type EncodedStop = [key: string, name: string, lat: number, lng: number, routes: number[]];
+type EncodedAgency = { routes: [shortName: string, color: string][]; stops: EncodedStop[] };
+type EncodedIndex = { format: number; builtAt: string; agencies: Partial<Record<AgencyId, EncodedAgency>> };
+
+const ALL_AGENCY_IDS = Object.keys(AGENCY_CONFIGS) as AgencyId[];
+
+function encodeAgency(agencyId: AgencyId, entries: readonly IndexedStop[]): EncodedAgency {
+  const routes: EncodedAgency['routes'] = [];
+  const refs = new Map<string, number>();
+  const routeRef = ({ shortName, color }: StopSuggestion['routes'][number]) => {
+    const id = JSON.stringify([shortName, color]);
+    let ref = refs.get(id);
+    if (ref === undefined) {
+      ref = routes.push([shortName, color]) - 1;
+      refs.set(id, ref);
+    }
+    return ref;
+  };
+  const stops = entries.map(({ id, name, location, routes: served }): EncodedStop =>
+    [id.slice(agencyId.length + 1), name, location.lat, location.lng, served.map(routeRef)]);
+  return { routes, stops };
+}
+
+function decodeAgency(agencyId: AgencyId, { routes, stops }: EncodedAgency): IndexedStop[] {
+  const agencyLabel = AGENCY_CONFIGS[agencyId].displayName;
+  const mode = AGENCY_MODES[agencyId];
+  return stops.map(([key, name, lat, lng, served]) => {
+    const normalized = normalizeStopName(name);
+    return {
+      id: `${agencyId}:${key}`,
+      name,
+      agencyLabel,
+      mode,
+      location: { lat, lng },
+      routes: served.map((ref) => ({ shortName: routes[ref]![0], color: routes[ref]![1] })),
+      normalized,
+      tokens: normalized.split(' '),
+    };
+  });
+}
+
+function parseSavedIndex(text: string | null): EncodedIndex | null {
+  if (!text) return null;
+  try {
+    const parsed = JSON.parse(text) as EncodedIndex;
+    return parsed.format === STOP_SEARCH_INDEX_FORMAT && parsed.agencies && Object.keys(parsed.agencies).length > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** In the configured order, which is also how the timetables are indexed, so ties resolve the same. */
+function decodeIndex({ agencies }: EncodedIndex): IndexedStop[] {
+  return ALL_AGENCY_IDS.flatMap((agencyId) => {
+    const agency = agencies[agencyId];
+    return agency ? decodeAgency(agencyId, agency) : [];
+  });
+}
+
+/**
+ * Builds and saves the search index from this instance's loaded timetables (the daily refresh,
+ * after preparing them). An agency that can't be read tonight keeps its stops from the last index.
+ */
+export async function saveStopSearchIndex(): Promise<{ stops: number; bytes: number }> {
+  const agencies: EncodedIndex['agencies'] = {};
+  for (const agencyId of availableAgencyIds()) {
+    agencies[agencyId] = encodeAgency(agencyId, buildAgencyIndex(agencyId, await loadGlobalStopRouteIndex(agencyId)));
+  }
+  const missing = ALL_AGENCY_IDS.filter((agencyId) => !agencies[agencyId]?.stops.length);
+  if (missing.length > 0) {
+    const previous = parseSavedIndex(await readStopSearchIndexObject())?.agencies;
+    for (const agencyId of missing) {
+      const last = previous?.[agencyId];
+      if (last) agencies[agencyId] = last;
+    }
+  }
+  const stops = Object.values(agencies).reduce((sum, agency) => sum + agency.stops.length, 0);
+  if (stops === 0) throw new Error('no stops to save');
+  const body = JSON.stringify({ format: STOP_SEARCH_INDEX_FORMAT, builtAt: new Date().toISOString(), agencies } satisfies EncodedIndex);
+  await saveStopSearchIndexObject(body);
+  return { stops, bytes: Buffer.byteLength(body) };
+}
+
+let savedEntries: IndexedStop[] | null = null;
+let savedCheckAfterMs = 0;
+let savedReading: Promise<void> | undefined;
+
+async function readSavedEntries(nowMs: number): Promise<void> {
+  const saved = parseSavedIndex(await readStopSearchIndexObject());
+  if (saved) savedEntries = decodeIndex(saved);
+  savedCheckAfterMs = nowMs + (saved ? SAVED_INDEX_RECHECK_MS : SAVED_INDEX_RETRY_MS);
+}
+
+/**
+ * Readies this instance to search: from the saved index, else from the timetables, which
+ * `prepareTimetables` downloads. A failed re-read keeps the index the instance already has.
+ */
+export async function prepareStopSearch(prepareTimetables: () => Promise<void>, nowMs = Date.now()): Promise<void> {
+  if (nowMs >= savedCheckAfterMs) {
+    savedReading ??= readSavedEntries(nowMs).finally(() => {
+      savedReading = undefined;
+    });
+    await savedReading;
+  }
+  if (!savedEntries) await prepareTimetables();
+}
+
 let indexPromise: Promise<IndexedStop[]> | undefined;
 let indexedAgencies = '';
 
-/** Every readable agency's searchable stops, built on first use and again when that set changes. */
+/** Every agency's searchable stops: the saved index, else built from the readable timetables on first use and again when that set changes. */
 function stopIndex(): Promise<IndexedStop[]> {
+  if (savedEntries) return Promise.resolve(savedEntries);
   const agencies = availableAgencyIds();
   if (agencies.join(',') !== indexedAgencies) {
     indexPromise = undefined;
@@ -182,13 +307,19 @@ export async function lookupStations(stations: readonly StationLookup[], near?: 
       return candidate === wanted || candidate.startsWith(`${wanted} `) || wanted.startsWith(`${candidate} `);
     });
     if (matches.length === 0) return null;
-    const exact = matches.filter((entry) => comparable(entry.name) === wanted);
-    const pool = exact.length > 0 ? exact : matches;
+    // A name that says whose station it is ("World Trade Center PATH") means that agency's, not
+    // the subway station of the same name next door.
+    const spoken = ` ${normalizeStopName(name)} `;
+    const named = matches.filter((entry) => spoken.includes(` ${normalizeStopName(entry.agencyLabel)} `));
+    const candidates = named.length > 0 ? named : matches;
+    const exact = candidates.filter((entry) => comparable(entry.name) === wanted);
+    const pool = exact.length > 0 ? exact : candidates;
     const meters = (entry: IndexedStop) => (near ? haversineMeters(near.lat, near.lng, entry.location.lat, entry.location.lng) : 0);
     const { normalized: _normalized, tokens: _tokens, ...best } = [...pool].sort((a, b) => meters(a) - meters(b))[0]!;
     // A station complex can be several timetable stations side by side (Grand Central's 4/5/6, 7,
-    // and shuttle): Google's one station gets all their lines.
-    const sameComplex = matches.filter((entry) => entry.mode === best.mode
+    // and shuttle): Google's one station gets all their lines. Only one agency's, though: the row
+    // carries one agency, so PATH's lines beside the subway's E would be drawn as subway bullets.
+    const sameComplex = matches.filter((entry) => entry.mode === best.mode && entry.agencyLabel === best.agencyLabel
       && haversineMeters(entry.location.lat, entry.location.lng, best.location.lat, best.location.lng) <= COMPLEX_RADIUS_METERS);
     const routes = new Map(best.routes.map((route) => [route.shortName, route]));
     for (const entry of sameComplex) for (const route of entry.routes) if (!routes.has(route.shortName)) routes.set(route.shortName, route);
@@ -200,4 +331,7 @@ export async function lookupStations(stations: readonly StationLookup[], near?: 
 export function resetStopSearchForTests(): void {
   indexPromise = undefined;
   indexedAgencies = '';
+  savedEntries = null;
+  savedCheckAfterMs = 0;
+  savedReading = undefined;
 }

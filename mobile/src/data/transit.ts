@@ -23,8 +23,13 @@ export type TransitDirection = {
   stopId?: string;
   /** Straight-line meters from the rider to `stopId`, when the backend reported it. */
   distanceMeters?: number;
+  /** Where `stopId` is, when the backend reported it (set and cleared together with `stopId`), so its walk is drawn without a lookup. */
+  stopLat?: number;
+  stopLon?: number;
   /** Stops this direction still serves after `stopId` (0 at the end of the line), when known. */
   stopsAhead?: number;
+  /** The way this direction runs end to end, in degrees clockwise from north, when the backend said. */
+  heading?: number;
   /** True when this route has a `liveSource` but real data hasn't loaded (or failed to) — `minutes`/`live` are stale placeholders in that case and shouldn't be shown; UI should show a loading/unavailable state instead. Absent for routes with no `liveSource` (always-static, `minutes` is legitimate illustrative data). */
   unavailable?: boolean;
 };
@@ -58,6 +63,84 @@ export function preferredDirectionIndex(directions: readonly TransitDirection[])
   return null;
 }
 
+type Compass = 'north' | 'south' | 'east' | 'west';
+const compassOf = (direction: string): Compass | null => {
+  const match = /\b(north|south|east|west)bound\b|^(uptown|downtown)\b/i.exec(direction);
+  const word = (match?.[1] ?? match?.[2])?.toLowerCase();
+  return word === 'uptown' ? 'north' : word === 'downtown' ? 'south' : (word as Compass | undefined) ?? null;
+};
+
+// Subway platforms end in N or S, which is how the MTA signs them: N is uptown. That side goes left
+// everywhere it's also the north or west side of the map, which is nearly the whole system (the 1
+// in Manhattan, the L, the 4 along Eastern Parkway). These few run the other way.
+/** Lines whose N direction runs east their whole length: to Flushing, and to Jamaica. */
+const EASTBOUND_NORTH_LINES = new Set(['7', '7X', 'J', 'Z']);
+/** Queens Boulevard and Archer Av stations, where the E, F, M and R's N direction runs east to Jamaica or Forest Hills. */
+const QUEENS_BOULEVARD_STOP = /^(?:G(?:0[5-9]|1\d|2[01])|F0[1-7]|B04)[NS]$/;
+const QUEENS_BOULEVARD_LINES = new Set(['E', 'F', 'FX', 'M', 'R']);
+
+/** Whether a subway line's directions at these platforms are right-to-left of the map; null when they aren't subway platforms. */
+function isSubwayReversed(routeId: string, directions: readonly TransitDirection[]): boolean | null {
+  const [first, second] = directions;
+  const side = /[NS]$/.exec(first?.stopId ?? '')?.[0];
+  const other = /[NS]$/.exec(second?.stopId ?? '')?.[0];
+  if (!side && !other) return null;
+  const firstIsNorth = side ? side === 'N' : other === 'S';
+  const northRunsEast = EASTBOUND_NORTH_LINES.has(routeId)
+    || (QUEENS_BOULEVARD_LINES.has(routeId) && QUEENS_BOULEVARD_STOP.test(first?.stopId ?? second?.stopId ?? ''));
+  return firstIsNorth === northRunsEast;
+}
+
+/**
+ * Turned this far, the compass puts Manhattan's avenues (29 degrees east of north) and the lines
+ * beyond them (to New Haven) with north, and Long Island's lines with east.
+ */
+const GRID_DEGREES = 15;
+
+/** Whether a heading is one that goes on the left: up the map, or to its west. */
+function headsLeft(heading: number): boolean {
+  const turned = ((heading - GRID_DEGREES + 45) % 360 + 360) % 360;
+  // 0-90 north, 90-180 east, 180-270 south, 270-360 west.
+  return turned < 90 || turned >= 270;
+}
+
+/**
+ * Whether a two-way route's directions are in the wrong order: by their compass names, else by the
+ * subway platforms they leave from, else by the way they run. Riders read west as
+ * left and east as right, like a map; and north comes first, like reading a map top-down.
+ */
+function isCompassReversed(directions: readonly TransitDirection[], liveSource: LiveSource | undefined): boolean {
+  const [first, second] = directions;
+  if (!first || !second) return false;
+  const [firstCompass, secondCompass] = [compassOf(first.direction), compassOf(second.direction)];
+  if (!firstCompass || !secondCompass) {
+    const subway = liveSource?.agencyId === 'subway' ? isSubwayReversed(liveSource.routeId, directions) : null;
+    if (subway !== null) return subway;
+    const heading = first.heading ?? (second.heading === undefined ? undefined : second.heading + 180);
+    return heading !== undefined && !headsLeft(heading);
+  }
+  const pair = `${firstCompass}-${secondCompass}`;
+  return pair === 'east-west' || pair === 'south-north';
+}
+
+/**
+ * `route` with its westbound or uptown direction first (left) and its eastbound or downtown one
+ * second (right), where that's known. Everything tied to a `directions`
+ * index moves with it: which one is GTFS direction 1, which way `stops` is authored, and each
+ * direction's predictions.
+ */
+export function compassOrdered<T extends RouteDetail>(route: T): T {
+  if (!isCompassReversed(route.directions, route.liveSource)) return route;
+  const [first, second] = route.directions as readonly [TransitDirection, TransitDirection];
+  return {
+    ...route,
+    directions: [second, first],
+    ...(route.liveSource ? { liveSource: { ...route.liveSource, direction1Index: route.liveSource.direction1Index === 0 ? 1 : 0 } } : {}),
+    ...(route.stops ? { stopsDirectionIndex: (route.stopsDirectionIndex ?? 0) === 0 ? 1 : 0 } : {}),
+    ...(route.reversePredictions ? { predictions: route.reversePredictions, reversePredictions: route.predictions } : {}),
+  };
+}
+
 export type RoutePrediction = {
   live: boolean;
   minutes: number;
@@ -67,7 +150,41 @@ export type RoutePrediction = {
   delayMinutes?: number | null;
   /** Where this trip ends, when known: some of a direction's trips stop short of its usual terminal. */
   headsign?: string | null;
+  /** Exact producer/timetable identity retained for Route View GO; absent means schedule-only. */
+  tripId?: string; serviceDate?: string; startTime?: string; stopId?: string; stopSequence?: number; directionId?: number;
+  departureTime?: string;
+  /** Minutes from this departure's stop to each one after it, by stop id; absent when not known. */
+  stopMinutes?: Readonly<Record<string, number>>;
 };
+
+/**
+ * Minutes from the first of `stops` to each, for one departure: its own times where known, else the
+ * line's usual minutes apart (`offsetMinutes`), which are one sample trip's.
+ */
+export function rideMinutes(stops: readonly { stopId?: string; offsetMinutes: number }[], stopMinutes?: Readonly<Record<string, number>>): number[] {
+  const minutes: number[] = [];
+  stops.forEach((stop, index) => {
+    if (index === 0) {
+      minutes.push(0);
+      return;
+    }
+    const own = stop.stopId === undefined ? undefined : stopMinutes?.[stop.stopId];
+    const before = minutes[index - 1]!;
+    minutes.push(own === undefined ? before + Math.max(0, stop.offsetMinutes - stops[index - 1]!.offsetMinutes) : Math.max(before, own));
+  });
+  return minutes;
+}
+
+/**
+ * Which of `stops` (the first is where it leaves from) a departure calls at: an express passes some,
+ * and a branch's train never reaches others. All of them when its stops aren't known.
+ */
+export function makesStops(stops: readonly { stopId?: string }[], stopMinutes?: Readonly<Record<string, number>>): boolean[] {
+  const calls = stops.map((stop, index) => index === 0 || (stop.stopId !== undefined && stopMinutes?.[stop.stopId] !== undefined));
+  const matched = calls.filter(Boolean).length - 1;
+  // Few of its stops are in the list at all: the ids aren't the list's, so they say nothing.
+  return stopMinutes && matched > 0 && matched >= Object.keys(stopMinutes).length / 2 ? calls : stops.map(() => true);
+}
 
 /**
  * A departure's own end stop, when it isn't the direction's usual one (an S76 ending at Clove Rd
@@ -96,6 +213,8 @@ export type ServiceAlert = {
   /** Disrupts service now, so it's shown in warning yellow; otherwise neutral. */
   warning?: boolean;
   upcoming?: boolean;
+  /** When the agency posted or last updated it (ms); null or absent when the feed doesn't say. */
+  postedAt?: number | null;
 };
 
 export function minuteLabel(minutes: number): string {
@@ -154,7 +273,7 @@ export type RouteStop = {
  */
 export type LiveSource = {
   /** Mirrors the backend's AgencyId (firebase/functions/src/gtfsAgencies.ts). */
-  agencyId: 'lirr' | 'subway' | 'nice' | 'suffolk' | 'bx' | 'bk' | 'mn' | 'qn' | 'si' | 'busco' | 'nycferry' | 'siferry';
+  agencyId: 'lirr' | 'metronorth' | 'subway' | 'nice' | 'suffolk' | 'bx' | 'bk' | 'mn' | 'qn' | 'si' | 'busco' | 'nycferry' | 'siferry' | 'path';
   routeId: string;
   direction1StopId: string;
   direction0StopId: string;
@@ -206,7 +325,7 @@ export type RouteDetail = {
   stopsDirectionIndex?: 0 | 1;
 };
 
-export const routes: readonly RouteDetail[] = [
+const catalogRoutes: readonly RouteDetail[] = [
   {
     // Internal key only (used for pins/favorites/tests) — the real branch is Port
     // Jefferson, not Ronkonkoma; see firebase/functions/static_data/lirr/routes.txt.
@@ -442,6 +561,9 @@ export const routes: readonly RouteDetail[] = [
     alert: 'No delays reported on this route.',
   },
 ] as const;
+
+/** The catalog, with compass-named directions in map order (west before east, north before south). */
+export const routes: readonly RouteDetail[] = catalogRoutes.map(compassOrdered);
 
 export const routeById = Object.fromEntries(
   routes.map((route) => [route.id, route]),

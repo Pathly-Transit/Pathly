@@ -1,0 +1,6 @@
+service_id,date,exception_type
+26D-AllLines-Weekday-16,20261126,2
+26D-AllLines-Weekday-16,20261127,2
+26D-AllLines-Weekday-16,20261225,2
+26D-NoLine-Weekday-02,20261126,2
+26D-NoLine-Weekday-02,20261127,2

@@ -1,11 +1,11 @@
-import { formatTripClock, lineBadge, type Itinerary, type TransitStep } from './tripPlanning';
+import { formatTripClock, lineInText, type Itinerary, type TransitStep } from './tripPlanning';
 
 /**
  * What the backend's live check (firebase/functions/src/tripLive.ts) found about a leg, as short
- * notes for the trip screens: live times, a cancelled trip or skipped stop, and a connection into
- * the leg that's tight or already missed.
+ * notes for the trip screens: live times, and a cancelled trip or skipped stop. Connections into
+ * the leg, tight or likely missed, get no note.
  */
-export type TripLegNoteKind = 'live' | 'late' | 'cancelled' | 'skips-stop' | 'missed' | 'tight';
+export type TripLegNoteKind = 'live' | 'late' | 'cancelled' | 'skips-stop';
 export type TripLegNote = { kind: TripLegNoteKind; text: string; tone: 'live' | 'warning' | 'danger' };
 
 /** Within this of the plan, a live leg reads as on time. */
@@ -24,15 +24,10 @@ export function legNotes(step: TransitStep): TripLegNote[] {
     notes.push({ kind: 'skips-stop', text: 'Skipping your stop', tone: 'danger' });
   } else if (live?.status === 'tracked') {
     const delay = live.delaySeconds ?? 0;
-    const leaves = live.departs ? ` · leaves ${formatTripClock(live.departs)}` : '';
-    if (Math.abs(delay) < ON_TIME_SECONDS) notes.push({ kind: 'live', text: 'Live · on time', tone: 'live' });
-    else notes.push({ kind: delay > 0 ? 'late' : 'live', text: `Live · ${minutesText(delay)} ${delay > 0 ? 'late' : 'early'}${leaves}`, tone: delay >= LATE_WARNING_SECONDS ? 'warning' : 'live' });
-  }
-  if (step.connection?.status === 'missed') {
-    notes.push({ kind: 'missed', text: 'Likely to miss this connection', tone: 'danger' });
-  } else if (step.connection?.status === 'tight') {
-    const spare = Math.round(step.connection.spareSeconds / 60);
-    notes.push({ kind: 'tight', text: spare >= 1 ? `Tight connection · ${spare} min to spare` : 'Tight connection', tone: 'warning' });
+    const atArrival = live.delayAt === 'arrival';
+    const leaves = !atArrival && live.departs ? `, leaves ${formatTripClock(live.departs)}` : '';
+    if (Math.abs(delay) < ON_TIME_SECONDS) notes.push({ kind: 'live', text: atArrival ? 'Live: arrival on time' : 'Live: on time', tone: 'live' });
+    else notes.push({ kind: delay > 0 ? 'late' : 'live', text: `Live: ${atArrival ? 'arrival ' : ''}${minutesText(delay)} ${delay > 0 ? 'late' : 'early'}${leaves}`, tone: delay >= LATE_WARNING_SECONDS ? 'warning' : 'live' });
   }
   return notes;
 }
@@ -48,14 +43,12 @@ export function itineraryNote(itinerary: Itinerary): TripLegNote | null {
   const found = legs.flatMap((step, index) => legNotes(step).map((note) => ({ note, step, index })));
   const [worst] = found.sort((a, b) => TONE_RANK[a.note.tone] - TONE_RANK[b.note.tone] || a.index - b.index);
   if (!worst || (worst.note.tone === 'live' && worst.index > 0)) return null;
-  const line = lineBadge(worst.step);
+  const line = lineInText(worst.step);
   const { note, step } = worst;
   const delay = step.live?.delaySeconds ?? 0;
   const text = {
     cancelled: `${line} is cancelled`,
     'skips-stop': `${line} is skipping your stop`,
-    missed: `Likely to miss the ${line}`,
-    tight: `Tight connection to the ${line}`,
     late: `${line} running ${minutesText(delay)} late`,
     live: Math.abs(delay) < ON_TIME_SECONDS ? `${line} on time` : `${line} ${minutesText(delay)} early`,
   }[note.kind];

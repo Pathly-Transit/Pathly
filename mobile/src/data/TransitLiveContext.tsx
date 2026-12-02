@@ -1,6 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 
+import { useAppActive } from '../hooks/useAppActive';
 import type { Coordinates } from '../hooks/useCurrentLocation';
+import { auth } from '../lib/firebase';
 import { LIVE_CACHE_KEY, readCache, writeCache } from './deviceCache';
 import { fetchNearestRouteStop, type NearestRouteStop } from './nearestRouteStop';
 import { routes, type LiveSource, type RouteDetail } from './transit';
@@ -35,10 +37,14 @@ const TransitLiveContext = createContext<ReadonlyMap<string, RouteLiveStatus>>(n
  */
 async function loadRoute(route: RouteDetail, at: Coordinates): Promise<RouteLiveStatus> {
   const source = route.liveSource!;
+  const owner = auth?.currentUser?.uid ?? null;
+  const current = () => (auth?.currentUser?.uid ?? null) === owner;
   try {
     const data = await fetchRouteLiveData(source, at);
+    if (!current()) return { status: 'error' };
     if (data.nearestStop !== undefined) return { status: 'loaded', data, nearestStop: data.nearestStop };
     const nearestStop = await fetchNearestRouteStop(source, at);
+    if (!current()) return { status: 'error' };
     // Each direction overrides independently — they're never assumed to share a station.
     const effectiveSource: LiveSource = {
       ...source,
@@ -118,6 +124,7 @@ export function TransitLiveProvider({
   }
 
   // The latest active routes and location, for the poll timer to read without restarting.
+  const appActive = useAppActive();
   const latest = useRef({ activeRoutes, location });
   useEffect(() => {
     latest.current = { activeRoutes, location };
@@ -168,8 +175,10 @@ export function TransitLiveProvider({
   // agency's cards. The backend resolves each route's nearest stop in the same call. Without
   // batching (an older backend), each route gets its own request instead.
   const fetchRoutes = useCallback((routesToFetch: readonly RouteDetail[], at: Coordinates) => {
+    const owner = auth?.currentUser?.uid ?? null;
+    const current = () => mounted.current && (auth?.currentUser?.uid ?? null) === owner;
     const apply = (route: RouteDetail, result: RouteLiveStatus) => {
-      if (!mounted.current) return;
+      if (!current()) return;
       setLiveStatus((current) => {
         // A route that has loaded before keeps its last good value through one failed poll.
         if (result.status === 'error' && current.get(route.id)?.status === 'loaded') return current;
@@ -205,6 +214,7 @@ export function TransitLiveProvider({
       const chunkAt = pointFor(chunk[0]!);
       void fetchRoutesLiveData(chunk.map((route) => route.liveSource!), chunkAt).then(
         (results) => chunk.forEach((route, index) => {
+          if (!current()) return;
           const data = results[index];
           if (!data) apply(route, { status: 'error' });
           // A backend answering without in-call nearest stops: that route takes the per-route path.
@@ -212,6 +222,7 @@ export function TransitLiveProvider({
           else apply(route, { status: 'loaded', data, nearestStop: data.nearestStop });
         }),
         (error: unknown) => {
+          if (!current()) return;
           if (error instanceof BatchUnavailableError) {
             batchUnavailable.current = true;
             fetchEach(chunk);
@@ -223,13 +234,15 @@ export function TransitLiveProvider({
     }
   }, []);
 
-  // Every active route, now (the rider's location changed) and then on the poll interval.
+  // Every active route, now (the rider's location changed, or the app came back to the
+  // foreground) and then on the poll interval — paused while the app is in the background.
   useEffect(() => {
+    if (!appActive) return undefined;
     fetchRoutes(latest.current.activeRoutes, latest.current.location);
     const interval = setInterval(() => fetchRoutes(latest.current.activeRoutes, latest.current.location), POLL_INTERVAL_MS);
     return () => clearInterval(interval);
     // Keyed on the coordinate primitives, not the `location` object (new every GPS update).
-  }, [location.latitude, location.longitude, fetchRoutes]);
+  }, [appActive, location.latitude, location.longitude, fetchRoutes]);
 
   useEffect(() => {
     const listener = () => fetchRoutes(latest.current.activeRoutes, latest.current.location);

@@ -1,12 +1,10 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
-import { createUserWithEmailAndPassword, sendEmailVerification, signInAnonymously } from 'firebase/auth';
+import { createUserWithEmailAndPassword, sendEmailVerification, sendPasswordResetEmail, signInAnonymously } from 'firebase/auth';
+import { StyleSheet } from 'react-native';
 import type { User } from 'firebase/auth';
 
 import { needsEmailConfirmation, setSignUpDraft, signUpWithEmail } from '../src/auth/authService';
 import { AuthScreen } from '../src/components/AuthScreen';
-import { SetPlacesPrompt } from '../src/components/SetPlacesPrompt';
-import { isNewAccount } from '../src/hooks/useNewAccountPlacesPrompt';
-import type { SavedLocation } from '../src/data/userData';
 
 const asUser = (fields: Record<string, unknown>) => fields as unknown as User;
 const passwordUser = (fields: Record<string, unknown> = {}) => asUser({
@@ -61,7 +59,40 @@ describe('sign-up form', () => {
   });
 });
 
+describe('forgot password', () => {
+  it('asks for the email first', async () => {
+    render(<AuthScreen />);
+    fireEvent.press(screen.getByTestId('auth-forgot-password'));
+    await screen.findByText('Enter your email above, then tap Forgot password.');
+    expect(sendPasswordResetEmail).not.toHaveBeenCalled();
+  });
+
+  it('emails a reset link to the address typed, without saying whether an account exists', async () => {
+    render(<AuthScreen />);
+    fireEvent.changeText(screen.getByTestId('auth-email'), '  rider@example.com ');
+    fireEvent.press(screen.getByTestId('auth-forgot-password'));
+    await waitFor(() => expect(sendPasswordResetEmail).toHaveBeenCalledWith(expect.anything(), 'rider@example.com'));
+    expect(await screen.findByTestId('auth-notice')).toHaveTextContent(/If there's an account for rider@example\.com, a link to reset its password is on its way/);
+  });
+
+  it('only shows on sign-in', () => {
+    render(<AuthScreen />);
+    expect(screen.getByTestId('auth-forgot-password')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('auth-switch-mode'));
+    expect(screen.queryByTestId('auth-forgot-password')).toBeNull();
+  });
+});
+
 describe('guest mode', () => {
+  it('is a full button like the other ways in, not a small link', () => {
+    render(<AuthScreen />);
+    const guest = StyleSheet.flatten(screen.getByTestId('auth-guest').props.style);
+    // A bordered, full-size button, not a bare text link.
+    expect(guest.borderWidth).toBeGreaterThan(0);
+    expect(guest.minHeight).toBeGreaterThanOrEqual(44);
+    expect(screen.getByTestId('auth-guest')).toHaveTextContent(/Continue as guest/);
+  });
+
   it('starts an anonymous session', async () => {
     render(<AuthScreen />);
     fireEvent.press(screen.getByTestId('auth-guest'));
@@ -91,34 +122,5 @@ describe('email confirmation', () => {
     expect(needsEmailConfirmation(passwordUser({ isAnonymous: true, providerData: [] }))).toBe(false);
     expect(needsEmailConfirmation(passwordUser({ providerData: [{ providerId: 'google.com' }] }))).toBe(false);
     expect(needsEmailConfirmation(passwordUser({ metadata: { creationTime: '2026-05-01T00:00:00Z' } }))).toBe(false);
-  });
-});
-
-describe('places prompt', () => {
-  const now = Date.parse('2026-11-03T00:00:00Z');
-
-  it('is for new accounts, not older ones or guests', () => {
-    expect(isNewAccount(passwordUser(), now)).toBe(true);
-    expect(isNewAccount(passwordUser({ metadata: { creationTime: '2026-09-01T00:00:00Z' } }), now)).toBe(false);
-    expect(isNewAccount(passwordUser({ isAnonymous: true }), now)).toBe(false);
-    expect(isNewAccount(null, now)).toBe(false);
-  });
-
-  it('offers home, work and school, and can be skipped', () => {
-    const onSet = jest.fn();
-    const onDone = jest.fn();
-    render(<SetPlacesPrompt onDone={onDone} onSet={onSet} places={[]} />);
-    fireEvent.press(screen.getByTestId('set-places-school'));
-    expect(onSet).toHaveBeenCalledWith('School');
-    expect(screen.getByTestId('set-places-done')).toHaveTextContent('Skip for now');
-    fireEvent.press(screen.getByTestId('set-places-done'));
-    expect(onDone).toHaveBeenCalled();
-  });
-
-  it('shows what is already set', () => {
-    const home = { address: { label: 'Home', name: '12 Elm St', placeId: 'p' } } as unknown as SavedLocation;
-    render(<SetPlacesPrompt onDone={jest.fn()} onSet={jest.fn()} places={[home]} />);
-    expect(screen.getByTestId('set-places-home')).toHaveTextContent(/12 Elm St/);
-    expect(screen.getByTestId('set-places-done')).toHaveTextContent('Done');
   });
 });

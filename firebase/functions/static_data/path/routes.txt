@@ -1,0 +1,6 @@
+route_id,route_short_name,route_long_name,route_desc,route_type,route_url,route_color,route_text_color
+1024,PATH,Journal Square - 33rd Street (via Hoboken),,1,,FF9900,000000
+859,PATH,Hoboken - 33rd Street,,1,,4D92FB,000000
+860,PATH,Hoboken - World Trade Center,,1,,65C100,000000
+862,PATH,Newark - World Trade Center,,1,,D93A30,FFFFFF
+861,PATH,Journal Square - 33rd Street,,1,,FF9900,000000

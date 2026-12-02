@@ -1,14 +1,25 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Animated, Platform, StyleSheet, useWindowDimensions, View, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollViewInstance, type StyleProp, type ViewStyle } from 'react-native';
+import { Animated, Platform, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollViewInstance, type StyleProp, type ViewStyle } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { useThumbSide } from '../hooks/useThumbSide';
+import { useTouchScroll } from '../hooks/useTouchScroll';
+import { useViewportSize } from '../hooks/useViewportSize';
 import { useAppSettings, useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
+import { creditBesideButton, MapCredit } from '../map/MapCredit';
+import { MapSheetInsetContext, useScrollSheetInset } from '../map/mapSheetInset';
+import { MapBearingContext, useMapBearingStore } from '../map/mapBearing';
+import { MapCompassButton } from './MapCompassButton';
+import { MAP_CONTROL_SIZE } from './MapControlButton';
+import { mapPageMapHeight } from './mapSheetLayout';
 import { SHEET_AT_REST_TOLERANCE, SheetHandle } from './SheetHandle';
 
 const CONTROL_ROW_HEIGHT = 48;
 const ACTION_HEIGHT = 60;
 const ACTION_GAP = 16;
+/** Map buttons moved to the top line up under the top-right controls (their rows' 14 pt inset). */
+const TOP_BUTTONS_INSET = 14;
 
 type DetailMapPageProps = {
   action?: ReactNode;
@@ -24,6 +35,8 @@ type DetailMapPageProps = {
   controlsScrollWithMap?: boolean;
   /** True: the sheet is only as tall as its content (reaching the screen's bottom at least), instead of always a full screen. */
   fitContent?: boolean;
+  /** A fixed footer below the scroll viewport; it owns the bottom safe-area inset. */
+  footer?: ReactNode;
   /** Shows the home screen's grip on the sheet: tapping it expands or collapses the sheet. */
   handle?: { accessibilityHint: string; accessibilityLabel: string; testID: string };
   /**
@@ -34,10 +47,17 @@ type DetailMapPageProps = {
   map: ReactNode;
   /** Buttons on the map just above the sheet, moving with it as it scrolls (and above the action, if any). */
   mapButtons?: ReactNode;
+  /**
+   * Puts `mapButtons` at the top of the map instead, this far below the safe area (just under the
+   * top row of controls), so they stay clear of a GO action riding the sheet's edge.
+   */
+  mapButtonsTop?: number;
   /** Anything else placed on the map (positioned by the page), moving with the sheet like `mapButtons`. */
   mapOverlay?: ReactNode;
   mapHeight: number;
   mapTestID: string;
+  /** Each change scrolls the sheet back to rest, so the map shows what was just asked for on it. */
+  revealMapRequest?: number;
   scrollTestID: string;
   /** Fades in a bar behind fixed controls once the sheet reaches the top. */
   showHeader?: boolean;
@@ -59,27 +79,35 @@ export function DetailMapPage({
   controlsHeight = CONTROL_ROW_HEIGHT,
   controlsScrollWithMap = false,
   fitContent = false,
+  footer,
   handle,
   interactiveMap = false,
   map,
   mapButtons,
+  mapButtonsTop,
   mapOverlay,
-  mapHeight,
+  mapHeight: requestedMapHeight,
   mapTestID,
+  revealMapRequest = 0,
   scrollTestID,
   showHeader = true,
   testID,
 }: DetailMapPageProps) {
   const styles = useThemedStyles(createStyles);
-  // iOS Safari won't scroll a scroller that has `pointer-events: none`, even from a child that takes
-  // touches. So on web an interactive map rides inside the scroller, stuck to its top, and the sheet
-  // scrolls over it just the same; the map's own gesture handling keeps its touches.
-  const stickyMap = interactiveMap && Platform.OS === 'web';
-  const { height } = useWindowDimensions();
+  // A scroller that lets touches through to a map behind it can't scroll itself: Android's never
+  // takes the drag, and iOS Safari's ignores it. So an interactive map rides inside the scroller,
+  // stuck to its top, and the sheet scrolls over it just the same; the map keeps its own drags.
+  const stickyMap = interactiveMap;
+  const { height: windowHeight } = useViewportSize();
+  const [bodyHeight, setBodyHeight] = useState<number | null>(null);
+  const height = footer ? (bodyHeight ?? windowHeight) : windowHeight;
+  const mapHeight = footer ? Math.min(requestedMapHeight, mapPageMapHeight(height)) : requestedMapHeight;
   const insets = useSafeAreaInsets();
   const { reducedMotionActive } = useAppSettings();
+  const thumb = useThumbSide();
   const [scrollY] = useState(() => new Animated.Value(0));
   const scrollRef = useRef<ScrollViewInstance>(null);
+  useTouchScroll(scrollRef);
   const scrollOffset = useRef(0);
   useEffect(() => {
     const id = scrollY.addListener(({ value }) => {
@@ -93,21 +121,37 @@ export function DetailMapPage({
     scrollOffset.current = event.nativeEvent.contentOffset.y;
   };
   // Expanded = the sheet's top edge just below the status bar, as on the home screen.
+  // A sheet that fits its content scrolls less than that, so expanding stops at its end.
+  const scrollSize = useRef({ content: 0, viewport: 0 });
+  const maxScroll = () => {
+    const { content, viewport } = scrollSize.current;
+    return content > 0 && viewport > 0 ? Math.max(0, content - viewport) : Infinity;
+  };
   const toggleExpanded = () => {
-    const target = scrollOffset.current <= SHEET_AT_REST_TOLERANCE ? Math.max(0, mapHeight - insets.top) : 0;
+    const target = scrollOffset.current <= SHEET_AT_REST_TOLERANCE ? Math.min(maxScroll(), Math.max(0, mapHeight - insets.top)) : 0;
     scrollOffset.current = target;
     scrollRef.current?.scrollTo({ y: target, animated: !reducedMotionActive });
   };
-  const restingTop = mapHeight - ACTION_HEIGHT - ACTION_GAP;
+  useEffect(() => {
+    if (revealMapRequest === 0) return;
+    scrollOffset.current = 0;
+    scrollRef.current?.scrollTo({ y: 0, animated: !reducedMotionActive });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the request only
+  }, [revealMapRequest]);
+  // The map stays its full size; the sheet scrolled over it only pads it (mapSheetInset.ts).
+  const mapBearing = useMapBearingStore();
+  const sheetInset = useScrollSheetInset(scrollY, mapHeight);
+  const sheetMap = <MapSheetInsetContext.Provider value={sheetInset}>{map}</MapSheetInsetContext.Provider>;
+  const restingTop = mapHeight - ACTION_HEIGHT - ACTION_GAP - thumb.mapBottomClearance;
   // With the controls gone (scrolled away with the map), the action takes their row.
   const stickyTop = Math.min(restingTop, insets.top + 8 + (controlsScrollWithMap ? 0 : controlsHeight + 12));
-  const actionTop = actionSticks
-    ? scrollY.interpolate({
-      inputRange: [0, Math.max(1, restingTop - stickyTop)],
-      outputRange: [restingTop, stickyTop],
-      extrapolate: 'clamp',
-    })
-    : Animated.subtract(restingTop, scrollY);
+  // Only a sticking action floats over the page; one that scrolls away rides in the page itself,
+  // moving exactly like the map's other buttons instead of trailing an animated copy of the scroll.
+  const actionTop = scrollY.interpolate({
+    inputRange: [0, Math.max(1, restingTop - stickyTop)],
+    outputRange: [restingTop, stickyTop],
+    extrapolate: 'clamp',
+  });
   const headerHeight = insets.top + 8 + controlsHeight + 8;
   const headerFadeEnd = Math.max(1, mapHeight - headerHeight);
   const headerOpacity = scrollY.interpolate({
@@ -117,61 +161,97 @@ export function DetailMapPage({
   });
 
   return (
+    <MapBearingContext.Provider value={mapBearing}>
     <View style={styles.viewport}>
       <View style={styles.screen} testID={testID}>
-        {stickyMap ? null : (
-          <Animated.View pointerEvents={interactiveMap ? 'auto' : 'none'} style={[styles.map, { height: mapHeight }]} testID={mapTestID}>
-            {map}
-          </Animated.View>
-        )}
-        <Animated.ScrollView
-          bounces={false}
-          contentContainerStyle={interactiveMap && !stickyMap ? styles.passThrough : undefined}
-          onMomentumScrollEnd={recordScrollEnd}
-          onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
-            useNativeDriver: Platform.OS !== 'web',
-          })}
-          onScrollEndDrag={recordScrollEnd}
-          overScrollMode="never"
-          pointerEvents={interactiveMap && !stickyMap ? 'box-none' : 'auto'}
-          ref={scrollRef}
-          scrollEventThrottle={16}
-          showsVerticalScrollIndicator={false}
-          style={styles.scroll}
-          testID={scrollTestID}
+        <View
+          onLayout={footer ? ({ nativeEvent }) => setBodyHeight(Math.ceil(nativeEvent.layout.height)) : undefined}
+          style={styles.body}
         >
-          {stickyMap ? <View style={[styles.stickyMap, { height: mapHeight }]} testID={mapTestID}>{map}</View> : null}
-          <View pointerEvents="box-none" style={[{ height: mapHeight }, stickyMap && { marginTop: -mapHeight, zIndex: 1 }]} testID={`${scrollTestID}-map-window`}>
-            {controlsScrollWithMap ? (
-              <View pointerEvents="box-none" style={{ paddingTop: insets.top }}>
-                {controls}
-              </View>
-            ) : null}
-            {mapOverlay}
-            {mapButtons ? <View pointerEvents="box-none" style={[styles.mapButtons, { bottom: action ? ACTION_HEIGHT + ACTION_GAP + 10 : 14 }]}>{mapButtons}</View> : null}
-          </View>
-          <SafeAreaView edges={['bottom']} style={[styles.sheet, { minHeight: fitContent ? Math.max(0, height - mapHeight) : height }, stickyMap && styles.sheetOverStickyMap, contentStyle, handle && styles.sheetWithHandle]} testID={contentTestID}>
-            {handle ? <SheetHandle {...handle} onPress={toggleExpanded} /> : null}
-            {children}
-          </SafeAreaView>
-        </Animated.ScrollView>
+          {stickyMap ? null : (
+            <Animated.View pointerEvents={interactiveMap ? 'auto' : 'none'} style={[styles.map, { height: mapHeight }]} testID={mapTestID}>
+              {sheetMap}
+            </Animated.View>
+          )}
+          <Animated.ScrollView
+            bounces={false}
+            contentContainerStyle={interactiveMap && !stickyMap ? styles.passThrough : undefined}
+            onContentSizeChange={(_, contentHeight) => {
+              scrollSize.current.content = contentHeight;
+            }}
+            onLayout={({ nativeEvent }) => {
+              scrollSize.current.viewport = nativeEvent.layout.height;
+            }}
+            onMomentumScrollEnd={recordScrollEnd}
+            onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], {
+              useNativeDriver: Platform.OS !== 'web',
+            })}
+            onScrollEndDrag={recordScrollEnd}
+            overScrollMode="never"
+            pointerEvents={interactiveMap && !stickyMap ? 'box-none' : 'auto'}
+            ref={scrollRef}
+            scrollEventThrottle={16}
+            showsVerticalScrollIndicator={false}
+            // Web pins the map with CSS `sticky`; native pins it as the scroller's sticky header.
+            stickyHeaderIndices={stickyMap && Platform.OS !== 'web' ? [0] : undefined}
+            style={styles.scroll}
+            testID={scrollTestID}
+          >
+            {stickyMap ? <View style={[styles.stickyMap, { height: mapHeight }]} testID={mapTestID}>{sheetMap}</View> : null}
+            <View pointerEvents="box-none" style={[{ height: mapHeight }, stickyMap && { marginTop: -mapHeight, zIndex: 11 }]} testID={`${scrollTestID}-map-window`}>
+              {controlsScrollWithMap ? (
+                <View pointerEvents="box-none" style={{ paddingTop: insets.top }}>
+                  {controls}
+                </View>
+              ) : null}
+              {mapOverlay}
+              {/* The map's credit rides here with the map buttons (not inside the map), so it moves
+                  with the sheet exactly as they do: level with the location button, or the GO action. */}
+              <MapCredit bottomInset={action ? creditBesideButton(ACTION_GAP + thumb.mapBottomClearance, ACTION_HEIGHT) : creditBesideButton(14 + thumb.mapBottomClearance, MAP_CONTROL_SIZE)} />
+              {action && !actionSticks ? <View pointerEvents="box-none" style={[styles.action, thumb.anchor(18), { top: restingTop }]}>{action}</View> : null}
+              {mapButtons ? (
+                <View
+                  pointerEvents="box-none"
+                  style={[
+                    styles.mapButtons,
+                    // The compass comes and goes on the far side of the others, so they never move: beside
+                    // a column under the top controls (GO is below it), above a lone button by the sheet.
+                    mapButtonsTop != null
+                      ? { right: TOP_BUTTONS_INSET, top: insets.top + mapButtonsTop, alignItems: 'flex-start', flexDirection: 'row-reverse' }
+                      : { ...thumb.anchor(16), bottom: (action ? ACTION_HEIGHT + ACTION_GAP + 10 : 14) + thumb.mapBottomClearance, alignItems: thumb.leftHanded ? 'flex-start' : 'flex-end', flexDirection: 'column-reverse' },
+                  ]}
+                  testID={`${scrollTestID}-map-buttons`}
+                >
+                  <View pointerEvents="box-none" style={[styles.mapButtonRow, mapButtonsTop == null && { flexDirection: thumb.row }]}>{mapButtons}</View>
+                  <MapCompassButton />
+                </View>
+              ) : null}
+            </View>
+            <SafeAreaView edges={footer ? [] : ['bottom']} style={[styles.sheet, { minHeight: fitContent ? Math.max(0, height - mapHeight) : height }, stickyMap && styles.sheetOverStickyMap, contentStyle, handle && styles.sheetWithHandle]} testID={contentTestID}>
+              {handle ? <SheetHandle {...handle} onPress={toggleExpanded} /> : null}
+              {children}
+            </SafeAreaView>
+          </Animated.ScrollView>
 
-        {/* With the controls gone with the map, there's nothing for the bar to back. */}
-        {showHeader && !controlsScrollWithMap ? <Animated.View pointerEvents="none" style={[styles.header, { height: headerHeight, opacity: headerOpacity }]} testID={`${testID}-header`} /> : null}
+          {/* With the controls gone with the map, there's nothing for the bar to back. */}
+          {showHeader && !controlsScrollWithMap ? <Animated.View pointerEvents="none" style={[styles.header, { height: headerHeight, opacity: headerOpacity }]} testID={`${testID}-header`} /> : null}
 
-        {controlsScrollWithMap ? null : (
-          <SafeAreaView edges={['top']} pointerEvents="box-none" style={styles.controls}>
-            {controls}
-          </SafeAreaView>
-        )}
+          {controlsScrollWithMap ? null : (
+            <SafeAreaView edges={['top']} pointerEvents="box-none" style={styles.controls}>
+              {controls}
+            </SafeAreaView>
+          )}
 
-        {action ? (
-          <Animated.View pointerEvents="box-none" style={[styles.action, { transform: [{ translateY: actionTop }] }]}>
-            {action}
-          </Animated.View>
-        ) : null}
+          {action && actionSticks ? (
+            <Animated.View pointerEvents="box-none" style={[styles.action, thumb.anchor(18), { transform: [{ translateY: actionTop }] }]}>
+              {action}
+            </Animated.View>
+          ) : null}
+        </View>
+        {footer}
       </View>
     </View>
+    </MapBearingContext.Provider>
   );
 }
 
@@ -181,11 +261,14 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   },
   viewport: { flex: 1, alignItems: 'center', backgroundColor: colors.background },
   screen: { width: '100%', maxWidth: 540, flex: 1, overflow: 'hidden', backgroundColor: colors.canvas },
+  body: { flex: 1, overflow: 'hidden' },
   map: { position: 'absolute', top: 0, right: 0, left: 0, overflow: 'hidden', backgroundColor: colors.blueSoft },
   // `sticky` is web-only, which React Native's types don't allow for.
-  stickyMap: { position: 'sticky', top: 0, overflow: 'hidden', backgroundColor: colors.blueSoft } as unknown as ViewStyle,
-  sheetOverStickyMap: { zIndex: 2 },
-  mapButtons: { position: 'absolute', right: 16, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  stickyMap: { ...(Platform.OS === 'web' ? { position: 'sticky', top: 0 } : null), overflow: 'hidden', backgroundColor: colors.blueSoft } as unknown as ViewStyle,
+  // Above a native sticky header, which React Native draws at zIndex 10.
+  sheetOverStickyMap: { zIndex: 12 },
+  mapButtons: { position: 'absolute', gap: 10 },
+  mapButtonRow: { alignItems: 'center', gap: 10 },
   scroll: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 3, backgroundColor: 'transparent' },
   sheet: {
     backgroundColor: colors.surface,
@@ -213,5 +296,5 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     elevation: 6,
   },
   controls: { position: 'absolute', top: 0, right: 0, left: 0, zIndex: 10, elevation: 7 },
-  action: { position: 'absolute', top: 0, right: 18, zIndex: 12, elevation: 14 },
+  action: { position: 'absolute', top: 0, zIndex: 12, elevation: 14 },
 });

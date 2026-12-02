@@ -2,8 +2,8 @@
 import { isRideReportKind, type VehicleReport } from './rideReports';
 import { normalizeBeanAvatar, type BeanAvatarConfig } from '../avatars/beanAvatar';
 import type { Coordinates } from '../hooks/useCurrentLocation';
-import { callable } from '../lib/firebase';
-import type { NearestRouteStop } from './nearestRouteStop';
+import { auth, callable } from '../lib/firebase';
+import { directionStop, type NearestDirectionResponse, type NearestRouteStop } from './nearestRouteStop';
 import type { LiveSource, ServiceAlert } from './transit';
 
 export type RouteLiveVehicle = {
@@ -14,6 +14,8 @@ export type RouteLiveVehicle = {
   lon: number;
   /** When the vehicle's GPS position was measured (epoch ms); null if the backend didn't say. */
   updatedAt: number | null;
+  /** Placed by the stop it reports, not measured: subway trains have no GPS. */
+  estimated?: boolean;
   /** What riders on it say right now (rideReports.ts), most-reported first. */
   reports?: readonly VehicleReport[];
   /** Pathly riders sharing this ride (rideSessions.ts); when set, lat/lon/updatedAt are theirs. */
@@ -36,18 +38,32 @@ export type DirectionPrediction = {
   delayMinutes?: number | null;
   /** Where this trip ends (its headsign or last stop); absent from functions deployed before it was added. */
   headsign?: string | null;
+  tripId?: string; serviceDate?: string; startTime?: string; stopId?: string; stopSequence?: number; directionId?: number;
+  departureTime?: string;
+  stopMinutes?: Readonly<Record<string, number>>;
 };
 
+type DirectionPredictionResponse = Omit<DirectionPrediction, 'stopMinutes'> & { rideTimes?: number };
 type StopPredictions = {
-  towardDirection1: readonly DirectionPrediction[];
-  towardDirection0: readonly DirectionPrediction[];
+  towardDirection1: readonly DirectionPredictionResponse[];
+  towardDirection0: readonly DirectionPredictionResponse[];
+  /** Minutes to each later stop, shared by departures running alike; absent from functions deployed before it was added. */
+  rideTimes?: readonly Readonly<Record<string, number>>[];
 };
+
+/** Each departure with its own ride times, which the response lists once. */
+function withStopMinutes(predictions: readonly DirectionPredictionResponse[], rideTimes: StopPredictions['rideTimes']): DirectionPrediction[] {
+  return predictions.map(({ rideTimes: index, ...prediction }) => {
+    const stopMinutes = index === undefined ? undefined : rideTimes?.[index];
+    return stopMinutes ? { ...prediction, stopMinutes } : prediction;
+  });
+}
 
 type RouteLiveStatusResponse = {
   routeId: string;
   routeName: string;
   /** `timestamp` is epoch seconds; absent from functions deployed before it was added. */
-  vehicles: { tripId: string; directionId: number; lat: number; lon: number; timestamp?: number | null; riders?: VehicleRidersResponse; reports?: { kind: string; count: number }[] }[];
+  vehicles: { tripId: string; directionId: number; lat: number; lon: number; timestamp?: number | null; estimated?: boolean; riders?: VehicleRidersResponse; reports?: { kind: string; count: number }[] }[];
   stopPredictions: StopPredictions;
   /** Absent from functions deployed before service alerts were added. */
   alerts?: ServiceAlert[];
@@ -76,8 +92,8 @@ export type RouteLiveData = {
 
 type NearestStopResponse = {
   distanceMeters: number;
-  direction1: { stopId: string; name: string } | null;
-  direction0: { stopId: string; name: string } | null;
+  direction1: NearestDirectionResponse;
+  direction0: NearestDirectionResponse;
 } | null;
 
 const getRouteLiveStatus = callable<
@@ -85,19 +101,55 @@ const getRouteLiveStatus = callable<
   RouteLiveStatusResponse & { nearestStop?: NearestStopResponse }
 >('getRouteLiveStatus');
 
+const LIVE_READ_FRESH_MS = 1_000;
+const MAX_LIVE_READS = 32;
+type LiveRead = { promise: Promise<RouteLiveData>; fetchedAt?: number };
+const liveReads = new Map<string, LiveRead>();
+let liveReadOwner: string | null | undefined;
+
+/** Test/session reset; late requests cannot repopulate the cleared cache. */
+export function clearRouteLiveReads(): void {
+  liveReads.clear();
+  liveReadOwner = undefined;
+}
+
 /**
- * Upcoming departures (both directions) and live vehicle positions for one route on any
- * configured agency (LIRR, NYC Subway, ...) — one function for every agency rather than one
- * per agency, since the backend already unifies them behind a single callable. For agencies
- * where one stop_id serves a station regardless of direction, `source.direction1StopId` and
- * `.direction0StopId` are the same value.
+ * Upcoming departures and vehicles. Identical map/sharing reads share an in-flight request and
+ * a one-second fresh result; every 15-second poll still fetches current data. Direction stop IDs
+ * and exact rider coordinates remain part of the key, along with the current account scope.
  */
-export async function fetchRouteLiveData(source: LiveSource, location?: Coordinates): Promise<RouteLiveData> {
-  const { data } = await getRouteLiveStatus({
+export function fetchRouteLiveData(source: LiveSource, location?: Coordinates): Promise<RouteLiveData> {
+  const owner = auth?.currentUser?.uid ?? null;
+  if (owner !== liveReadOwner) {
+    liveReads.clear();
+    liveReadOwner = owner;
+  }
+  const request = {
     ...routeRequest(source),
     ...(location ? { lat: location.latitude, lon: location.longitude } : {}),
-  });
-  return toRouteLiveData(data);
+  };
+  // Responses include account-specific rider overlays and stop/location-specific predictions.
+  // Share only identical reads; never approximate coordinates or reuse another owner's result.
+  const key = JSON.stringify(request);
+  const cached = liveReads.get(key);
+  const age = cached?.fetchedAt === undefined ? null : Date.now() - cached.fetchedAt;
+  if (cached && (age === null || (age >= 0 && age < LIVE_READ_FRESH_MS))) return cached.promise;
+  const read: LiveRead = {
+    promise: getRouteLiveStatus(request).then(({ data }) => {
+      if ((auth?.currentUser?.uid ?? null) !== owner) throw new Error('Live status account changed');
+      if (data.routeId !== request.routeId) throw new Error('Live status did not match the requested route');
+      const result = toRouteLiveData(data);
+      if (liveReadOwner === owner && liveReads.get(key) === read) read.fetchedAt = result.fetchedAt;
+      return result;
+    }).catch((error) => {
+      if (liveReads.get(key) === read) liveReads.delete(key);
+      throw error;
+    }),
+  };
+  liveReads.delete(key);
+  liveReads.set(key, read);
+  while (liveReads.size > MAX_LIVE_READS) liveReads.delete(liveReads.keys().next().value!);
+  return read.promise;
 }
 
 type RouteRequest = { agencyId: string; routeId: string; direction1StopId: string; direction0StopId: string };
@@ -128,16 +180,20 @@ export class BatchUnavailableError extends Error {}
  * data, or null if that route alone failed.
  */
 export async function fetchRoutesLiveData(sources: readonly LiveSource[], location?: Coordinates): Promise<(RouteLiveData | null)[]> {
+  const owner = auth?.currentUser?.uid ?? null;
+  const routes = sources.map(routeRequest);
   try {
     const { data } = await getRoutesLiveStatus({
-      routes: sources.map(routeRequest),
+      routes,
       ...(location ? { lat: location.latitude, lon: location.longitude } : {}),
     });
-    return sources.map((_, index) => {
+    if ((auth?.currentUser?.uid ?? null) !== owner) throw new Error('Live status account changed');
+    return routes.map((route, index) => {
       const result = data.results[index];
-      return result?.ok ? toRouteLiveData(result.data) : null;
+      return result?.ok && result.data.routeId === route.routeId ? toRouteLiveData(result.data) : null;
     });
   } catch (error) {
+    if ((auth?.currentUser?.uid ?? null) !== owner) throw new Error('Live status account changed');
     // A backend deployed before batching has no such function.
     if ((error as { code?: string } | null)?.code === 'functions/not-found') throw new BatchUnavailableError();
     throw error;
@@ -154,15 +210,15 @@ function toRouteLiveData(data: RouteLiveStatusResponse & { nearestStop?: Nearest
         nearestStop: nearest
           ? {
             distanceMeters: nearest.distanceMeters,
-            direction1: nearest.direction1 ? { stopId: nearest.direction1.stopId, name: nearest.direction1.name } : null,
-            direction0: nearest.direction0 ? { stopId: nearest.direction0.stopId, name: nearest.direction0.name } : null,
+            direction1: directionStop(nearest.direction1),
+            direction0: directionStop(nearest.direction0),
           }
           : null,
       }
       : {}),
     predictions: {
-      towardDirection1: data.stopPredictions.towardDirection1,
-      towardDirection0: data.stopPredictions.towardDirection0,
+      towardDirection1: withStopMinutes(data.stopPredictions.towardDirection1, data.stopPredictions.rideTimes),
+      towardDirection0: withStopMinutes(data.stopPredictions.towardDirection0, data.stopPredictions.rideTimes),
     },
     alerts: data.alerts ?? [],
     vehicles: data.vehicles.map((vehicle) => ({
@@ -171,6 +227,7 @@ function toRouteLiveData(data: RouteLiveStatusResponse & { nearestStop?: Nearest
       lat: vehicle.lat,
       lon: vehicle.lon,
       updatedAt: vehicle.timestamp != null ? vehicle.timestamp * 1000 : null,
+      ...(vehicle.estimated ? { estimated: true } : {}),
       ...(vehicle.reports ? { reports: vehicle.reports.filter((report): report is VehicleReport => isRideReportKind(report.kind)) } : {}),
       ...(vehicle.riders ? {
         riders: {

@@ -16,7 +16,7 @@ const mockOutlook = jest.fn();
 jest.mock('../src/data/serviceOutlook', () => ({ useServiceOutlook: () => mockOutlook() }));
 
 const liveRoute: RouteDetail = { ...routeById.s1, alert: 'No delays reported on this route.' };
-const thanksgiving = { kind: 'outlook', icon: 'calendar', label: 'Thanksgiving · Nov 26', shortLabel: 'Nov 26', warning: false, title: 'Thanksgiving is Thursday, Nov 26', detail: 'Many lines run a holiday schedule.' };
+const thanksgiving = { kind: 'outlook', icon: 'calendar', label: 'Thanksgiving, Nov 26', shortLabel: 'Thanksgiving', warning: false, title: 'Thanksgiving is Thursday, Nov 26', detail: 'Many lines run a holiday schedule.' };
 
 describe('Route View outlook pill', () => {
   const renderRoute = (route: RouteDetail) => render(
@@ -36,7 +36,7 @@ describe('Route View outlook pill', () => {
     mockOutlook.mockReturnValue([thanksgiving]);
     const screen = renderRoute(liveRoute);
     const pill = screen.getByTestId('service-outlook');
-    expect(within(pill).getByText('Thanksgiving · Nov 26')).toBeTruthy();
+    expect(within(pill).getByText('Thanksgiving, Nov 26')).toBeTruthy();
     fireEvent.press(pill);
     const sheet = within(screen.getByTestId('service-alerts-list'));
     expect(sheet.getByText('Coming up')).toBeTruthy();
@@ -44,11 +44,25 @@ describe('Route View outlook pill', () => {
     await act(async () => {});
   });
 
-  it('shrinks to the date beside a warning, which stays', async () => {
-    mockOutlook.mockReturnValue([thanksgiving]);
+  it('sits beside a delay in one swipeable row by its name, each pill opening its own details', async () => {
+    mockOutlook.mockReturnValue([thanksgiving, { ...thanksgiving, icon: 'snow', label: 'Snow, Nov 27', shortLabel: 'Snow', title: 'Snow is expected Friday' }]);
     const screen = renderRoute({ ...liveRoute, predictions: [{ minutes: 4, live: true, delayMinutes: 6 }] });
-    expect(within(screen.getByTestId('service-alerts')).getByText('Running late')).toBeTruthy();
-    expect(within(screen.getByTestId('service-outlook')).getByText('Nov 26')).toBeTruthy();
+    const row = screen.getByTestId('route-notices');
+    expect(row.props.horizontal).toBe(true);
+    expect(within(row).getByTestId('service-alerts')).toHaveTextContent(/Running late/);
+    expect(within(row).getByTestId('service-outlook')).toHaveTextContent(/Thanksgiving$/);
+    expect(within(row).getByTestId('service-outlook-1')).toHaveTextContent(/Snow$/);
+    expect(within(row).queryByText(/Nov 26/)).toBeNull();
+    expect(screen.getByTestId('service-outlook').props.accessibilityLabel).toBe('Thanksgiving, Nov 26');
+    fireEvent.press(screen.getByTestId('service-outlook-1'));
+    let sheet = within(screen.getByTestId('service-alerts-list'));
+    expect(sheet.getByText('Snow is expected Friday')).toBeTruthy();
+    expect(sheet.queryByText('Thanksgiving is Thursday, Nov 26')).toBeNull();
+    fireEvent.press(screen.getByTestId('service-alerts-close'));
+    fireEvent.press(screen.getByTestId('service-alerts'));
+    sheet = within(screen.getByTestId('service-alerts-list'));
+    expect(sheet.getByText('Service alert')).toBeTruthy();
+    expect(sheet.queryByText('Snow is expected Friday')).toBeNull();
     await act(async () => {});
   });
 });
@@ -70,9 +84,11 @@ describe('VehicleSheet', () => {
     expect(ridersLabel({ count: 2, avatars: [avatar], you: false, feed })).toBe('2 riders on board');
   });
 
-  it('says where the position comes from', () => {
-    expect(renderSheet({}).getByText(/Location from the agency/)).toBeTruthy();
-    expect(renderSheet({ vehicle: vehicle({ count: 1, avatars: [avatar], you: false, feed }) }).getByText(/Location from riders on board/)).toBeTruthy();
+  it('leads with where it is headed, and no longer says where the position comes from', () => {
+    const screen = renderSheet({});
+    expect(screen.getByTestId('vehicle-sheet-title').props.children).toBe('Penn Station');
+    expect(screen.queryByText(/Location from/)).toBeNull();
+    expect(renderSheet({ vehicle: vehicle({ count: 1, avatars: [avatar], you: false, feed }) }).queryByText(/Location from/)).toBeNull();
   });
 
   it('offers "I’m on this" only with sharing on and the rider nearby', () => {

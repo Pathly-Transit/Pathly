@@ -1,0 +1,166 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+import type { MapLine } from '../data/lineLayers';
+import { MAP_EXPLORATION_BOUNDS } from '../data/serviceArea';
+import { zoomForRegion } from '../data/stopDeclutter';
+import { metersPerPixelAtZoom, savedPinUnderDot, stackSavedPins } from '../data/savedPlacePin';
+import { locationPoint, type SavedLocation } from '../data/userData';
+import type { Coordinates } from '../hooks/useCurrentLocation';
+import { MapCanvas } from '../map/MapCanvas';
+import type { MapCameraChange, MapCanvasRef, MapPoint, MapStop } from '../map/mapTypes';
+import { CURRENT_LOCATION_SIZE } from './CurrentLocationMarker';
+import { MapLineLayers, useMapExtras } from './MapExtras';
+import { RiderLocationMarker } from './RiderLocationMarker';
+import { SavedPlaceMarkers } from './SavedPlaceMarkers';
+import { StopPill } from './StopPill';
+
+/** Where the map opens with no camera to restore: around the rider at street-and-neighborhood scale. */
+const HOME_ZOOM = 14;
+// Far enough out to see the whole region at once, from Montauk to Poughkeepsie.
+const MIN_ZOOM = 6;
+const RECENTER_MS = 400;
+
+/**
+ * Where the home map's camera rests, so it can be restored when the map is rebuilt (returning from
+ * a route). Older resting cameras carried a region span instead of a zoom.
+ */
+export type HomeMapCamera = { latitude: number; longitude: number; latitudeDelta?: number; longitudeDelta?: number; zoom?: number; bearing?: number };
+
+type Padding = { bottom?: number; left?: number; right?: number; top?: number };
+
+const NO_LINES: readonly MapLine[] = [];
+
+type HomeMapProps = {
+  /** Camera to open on instead of the rider's location (e.g. where they had panned before). */
+  initialCamera?: HomeMapCamera | null;
+  location: Coordinates;
+  /** Every time the map comes to rest, wherever it is. */
+  onCameraChange?: (camera: HomeMapCamera) => void;
+  onUserPan?: () => void;
+  /** After the rider pans the map and it comes to rest: the center of the visible (padded) area. */
+  onUserMoveEnd?: (center: Coordinates) => void;
+  /** The parts of the map under the app's own header or sheet: centering and searching use what's left. */
+  padding?: Padding;
+  /** Incremented to center the map on `location`; later GPS updates alone never move the map. */
+  recenterRequest?: number;
+  /** A tap on the map (admin: show its coordinates). */
+  onPress?: (point: Coordinates) => void;
+  /** A long press (or right-click) on the map (admin: choose a mock location). */
+  onLongPress?: (point: Coordinates) => void;
+  /** Saved destinations with valid coordinates, drawn as tappable pins. */
+  savedLocations?: readonly SavedLocation[];
+  /** Transit lines the rider switched on, drawn under everything else; the app's own choice when left out. */
+  lines?: readonly MapLine[];
+  /** A marker tapped: its place, and every place stacked with it there (itself included). */
+  onSavedLocationPress?: (location: SavedLocation, stack: readonly SavedLocation[]) => void;
+  /** A station's or bus stop's icon tapped on the map. */
+  onStopPress?: (stop: MapStop) => void;
+  /** The stop whose name pill shows over the map; tapping the pill calls onOpenStop. */
+  selectedStop?: MapStop | null;
+  onOpenStop?: (stop: MapStop) => void;
+  /** `location` is a real fix (not the service-area fallback), so the rider's dot is drawn there. */
+  locationKnown?: boolean;
+  /** The rider's location is still being found: the map waits a moment to open there. */
+  locating?: boolean;
+  /** `location` is an admin's mock location (always drawn). */
+  simulatedLocation?: boolean;
+  testID?: string;
+};
+
+/** The zoom a restored camera opens at: its own, or (an older camera) its span's. */
+function cameraZoom(camera: HomeMapCamera, widthPx: number): number {
+  if (camera.zoom !== undefined) return camera.zoom;
+  return camera.longitudeDelta ? zoomForRegion(camera.longitudeDelta, widthPx) : HOME_ZOOM;
+}
+
+/** The home map: the rider and their surroundings, the lines they switched on, and their saved places. */
+export function HomeMap({
+  initialCamera,
+  lines: ownLines,
+  location,
+  onCameraChange,
+  onLongPress,
+  onPress,
+  onSavedLocationPress,
+  onOpenStop,
+  onStopPress,
+  onUserMoveEnd,
+  onUserPan,
+  padding,
+  recenterRequest = 0,
+  savedLocations = [],
+  selectedStop = null,
+  locating = false,
+  locationKnown = false,
+  simulatedLocation = false,
+  testID = 'home-map',
+}: HomeMapProps) {
+  const mapRef = useRef<MapCanvasRef>(null);
+  const extras = useMapExtras();
+  const lines = ownLines ?? extras?.lines ?? NO_LINES;
+  const [openedOn] = useState(() => (initialCamera
+    ? { center: { latitude: initialCamera.latitude, longitude: initialCamera.longitude }, zoom: cameraZoom(initialCamera, 390), ...(initialCamera.bearing ? { bearing: initialCamera.bearing } : {}) }
+    : { center: { latitude: location.latitude, longitude: location.longitude }, zoom: HOME_ZOOM }));
+  const [restored] = useState(initialCamera != null);
+  // Followed so saved-place pins can stack once zooming out would make them collide.
+  const [zoom, setZoom] = useState(openedOn.zoom);
+  const [center, setCenter] = useState<MapPoint>(openedOn.center);
+
+  // Re-centers only on a new request (the first GPS fix and the location button), so a rider who
+  // has panned away isn't pulled back by routine GPS updates, and a rebuilt map keeps its camera.
+  const handledRecenterRequest = useRef(recenterRequest);
+  useEffect(() => {
+    if (recenterRequest === handledRecenterRequest.current) return;
+    handledRecenterRequest.current = recenterRequest;
+    mapRef.current?.easeTo({ center: { latitude: location.latitude, longitude: location.longitude }, zoom: Math.max(zoom, HOME_ZOOM), durationMs: RECENTER_MS });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the request only; `location` is read at request time
+  }, [recenterRequest]);
+
+  const onCameraIdle = useCallback(({ bearing, center, zoom: restingZoom, userInteraction }: MapCameraChange) => {
+    setZoom(restingZoom);
+    setCenter(center);
+    onCameraChange?.({ latitude: center.latitude, longitude: center.longitude, zoom: restingZoom, ...(bearing ? { bearing } : {}) });
+    // The center is the visible (padded) area's: where Nearby searches around.
+    if (userInteraction) onUserMoveEnd?.(center);
+  }, [onCameraChange, onUserMoveEnd]);
+
+  const showRider = simulatedLocation || locationKnown;
+  // The saved places' pins where they're drawn at this zoom (stacked as SavedPlaceMarkers stacks them).
+  const savedPins = useMemo(() => {
+    const placed = savedLocations.flatMap((saved) => {
+      const point = locationPoint(saved.address);
+      return point ? [{ saved, point }] : [];
+    });
+    if (placed.length === 0) return [];
+    const stacks = stackSavedPins(placed.map(({ point }) => point), metersPerPixelAtZoom(zoom, placed[0]!.point.latitude));
+    return placed.map(({ saved }, index) => ({ saved, position: stacks[index]!.position }));
+  }, [savedLocations, zoom]);
+  // The dot is drawn over the pins and takes the tap, so a tap on it opens a favorite it covers
+  // (the rider standing at home).
+  const onRiderPress = onSavedLocationPress && savedPins.length > 0 ? () => {
+    const under = savedPinUnderDot(savedPins, location, CURRENT_LOCATION_SIZE, metersPerPixelAtZoom(zoom, location.latitude));
+    if (under) onSavedLocationPress(under.saved, savedPins.filter((pin) => pin.position === under.position).map((pin) => pin.saved));
+  } : undefined;
+
+  return (
+    <MapCanvas
+      initialCamera={openedOn}
+      maxBounds={MAP_EXPLORATION_BOUNDS}
+      minZoom={MIN_ZOOM}
+      onCameraIdle={onCameraIdle}
+      onLongPress={onLongPress}
+      onPress={onPress}
+      onStopPress={onStopPress}
+      onUserGesture={onUserPan}
+      padding={padding}
+      ref={mapRef}
+      settling={locating && !restored}
+      testID={testID}
+    >
+      <MapLineLayers center={center} lines={lines} onStopPress={onStopPress} zoom={zoom} />
+      <SavedPlaceMarkers locations={savedLocations} onPress={onSavedLocationPress} zIndex={1} zoom={zoom} />
+      {selectedStop ? <StopPill key={`${selectedStop.name}@${selectedStop.coordinate.latitude},${selectedStop.coordinate.longitude}`} onPress={() => onOpenStop?.(selectedStop)} stop={selectedStop} /> : null}
+      {showRider ? <RiderLocationMarker coordinate={location} onPress={onRiderPress} testID={simulatedLocation ? 'mock-location-marker' : `${testID}-user-location`} zIndex={5} /> : null}
+    </MapCanvas>
+  );
+}

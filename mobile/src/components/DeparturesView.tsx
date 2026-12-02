@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { directionSign } from '../data/directionSigns';
 import { directionDestination, formatClockTime, type LiveSource, type RouteDetail, type RoutePrediction } from '../data/transit';
 import { fetchStopDepartures } from '../data/transitLive';
 import { ThemedStatusBar, useTheme, useThemedStyles } from '../theme/AppSettings';
@@ -57,6 +58,7 @@ export function DeparturesView({ directionIndex, onBack, route }: DeparturesView
   const sourceKey = source ? `${source.agencyId}:${source.routeId}:${source.direction1StopId}:${source.direction0StopId}:${directionId}` : null;
 
   // Illustrative routes (no live source) list the same departures their tiles show.
+  const sign = directionSign(route.liveSource, direction.stopId);
   const [state, setState] = useState<DeparturesState>(() => (source
     ? { status: 'loading' }
     : { status: 'loaded', departures: predictionsForDirection(route, directionIndex), fetchedAt: new Date() }));
@@ -84,7 +86,8 @@ export function DeparturesView({ directionIndex, onBack, route }: DeparturesView
           <PressableScale accessibilityLabel="Back" accessibilityRole="button" onPress={onBack} style={styles.backButton} testID="departures-back"><Icon name="back" size={26} /></PressableScale>
           <RouteBadge agency={route.agency} color={route.color} shortName={route.shortName} />
           <View style={styles.headerCopy}>
-            <FitText accessibilityRole="header" style={styles.title} testID="departures-destination">{directionDestination(direction.direction)}</FitText>
+            {sign ? <FitText accessibilityRole="header" style={styles.title} testID="departures-sign">{sign}</FitText> : null}
+            <FitText accessibilityRole={sign ? undefined : 'header'} style={sign ? styles.lastStop : styles.title} testID="departures-destination">{directionDestination(direction.direction)}</FitText>
             <Text numberOfLines={1} style={styles.subtitle} testID="departures-stop">{`From ${direction.stopName}`}</Text>
           </View>
         </View>
@@ -117,7 +120,7 @@ export function DeparturesView({ directionIndex, onBack, route }: DeparturesView
                 >
                   <Text style={styles.time}>{time}</Text>
                   <View style={styles.rowEnd}>
-                    {departure.live ? <LiveSignal color={colors.success} /> : <Text style={styles.scheduledPill}>SCHEDULED</Text>}
+                    {departure.live ? <LiveSignal color={colors.success} /> : <Text style={styles.scheduledPill}>Scheduled</Text>}
                     <Text style={[styles.wait, !departure.live && styles.scheduledWait]}>{wait}</Text>
                   </View>
                 </View>
@@ -149,6 +152,7 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   },
   headerCopy: { minWidth: 0, flex: 1 },
   title: { color: colors.ink, ...typography.screenHeading, fontSize: 22 },
+  lastStop: { color: colors.ink, ...typography.bodyStrong, fontSize: 14 },
   subtitle: { marginTop: 2, color: colors.mutedInk, ...typography.metadata },
   message: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10 },
   messageText: { color: colors.mutedInk, ...typography.metadata },
@@ -174,6 +178,7 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     backgroundColor: colors.mutedInk,
     color: colors.surface,
     ...typography.label,
-    fontSize: 8,
+    fontSize: 10,
+    lineHeight: 13,
   },
 });

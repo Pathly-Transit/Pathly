@@ -1,21 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Animated, BackHandler, Platform, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { ActivityIndicator, Animated, BackHandler, Platform, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAuth } from '../auth/AuthContext';
 import { applyRouteLive } from '../data/applyRouteLive';
-import { NEARBY_CACHE_KEY, readCache, writeCache } from '../data/deviceCache';
-import { guidanceForNavigation } from '../data/enrouteNavigation';
-import { describeTransitLine, discoveredRouteToRouteDetail, fetchNearbyTransit, fetchRouteAtStop, filterOutPinnedDuplicates, type DiscoveredRoute } from '../data/nearbyTransit';
+import { NEARBY_CACHE_KEY, NEARBY_ORDER_CACHE_KEY, RIDE_GUIDE_CACHE_KEY, readCache, writeCache } from '../data/deviceCache';
+import { guidanceForNavigation, type TripEndpointReference } from '../data/enrouteNavigation';
+import { isRideGuideTrip, type RideGuideRequest } from '../data/rideGuide';
+import { describeTransitLine, discoveredRouteToRouteDetail, fetchNearbyTransit, fetchRouteAtStop, filterOutPinnedDuplicates, routeDetailAt, steadyNearby, type DiscoveredRoute, type NearbyOrder } from '../data/nearbyTransit';
 import type { IndexedLine } from '../data/lineIndex';
+import { distanceMeters } from '../data/routeDirection';
 import { SERVICE_AREA_FALLBACK } from '../data/serviceArea';
-import type { LineTransfer } from '../data/routeGeometry';
+import { prefetchRouteGeometry, type LineTransfer } from '../data/routeGeometry';
 import { removeSavedRoute, saveRoute, savedRouteFrom, savedRouteToRouteDetail, setRouteAlerts, setRouteFavorite, subscribeToSavedRoutes, type AlertHours, type RouteAlertSetting, type SavedRoute } from '../data/savedRoutes';
 import { registerForRouteAlerts } from '../lib/notifications';
 import { EMPTY_LINE_LAYERS, lineLayerRouteKey, loadMapLines, readLineLayerChoice, writeLineLayerChoice, type LineLayerChoice, type LineLayerRoute, type MapLine } from '../data/lineLayers';
 import type { SearchPlace } from '../data/placesSearch';
 import { TransitLiveProvider, useTransitLive } from '../data/TransitLiveContext';
-import { riderLocation, type Itinerary, type ResumePlanRequest } from '../data/tripPlanning';
+import { riderLocation, type Itinerary, type ResumePlanRequest, type TripMode } from '../data/tripPlanning';
 import {
   findSavedLocation,
   locationToPlace,
@@ -34,47 +36,76 @@ import {
   type RouteDetail,
   type TripTimeChoice,
 } from '../data/transit';
-import { AdminToolsView } from '../debug/AdminToolsView';
+import { AdminToolsView, type PopupPreview } from '../debug/AdminToolsView';
 import { DebugBanner } from '../debug/DebugBanner';
 import { useDebug } from '../debug/DebugContext';
 import { pinnedSpotLabel } from '../debug/presets';
 import { useCurrentLocation, type Coordinates } from '../hooks/useCurrentLocation';
-import { useActiveTrip } from '../hooks/useActiveTrip';
-import { useNewAccountPlacesPrompt } from '../hooks/useNewAccountPlacesPrompt';
+import { useActiveTrip, type ActiveTripCoordinator } from '../hooks/useActiveTrip';
+import { AccountWriteCancelled, useAccountWrites } from '../hooks/useAccountWrites';
 import { discardAccount } from '../data/accountData';
+import { useTripGuidanceAlerts } from '../hooks/useTripGuidanceAlerts';
+import { useBackgroundTripAlerts } from '../hooks/useBackgroundTripAlerts';
 import { useTripRide } from '../hooks/useTripRide';
+import { useTripLiveStatus } from '../hooks/useTripLiveStatus';
+import { useTripDisruptions } from '../hooks/useTripDisruptions';
+import { projectNavigationTiming, projectTripTiming } from '../data/tripTiming';
+import { remainingWalkSeconds } from '../data/tripRecovery';
+import { MapBearingContext, useMapBearingStore } from '../map/mapBearing';
+import { MapCompassButton } from './MapCompassButton';
+import { useMissedDeparture } from '../hooks/useMissedDeparture';
+import { leaveBy } from '../data/leaveWithin';
+import { useAutomaticTripRecovery } from '../hooks/useAutomaticTripRecovery';
+import { tripRunRefKey } from '../data/tripRunRef';
 import { useNow } from '../hooks/useNow';
+import { useThumbSide } from '../hooks/useThumbSide';
+import { useViewportSize } from '../hooks/useViewportSize';
 import { ThemedStatusBar, useThemedStyles } from '../theme/AppSettings';
 import { ScreenTransition } from '../theme/motion';
 import type { Palette } from '../theme/colors';
 import { fontFamilies } from '../theme/typography';
+import { SavedPlacesProvider } from './SavedPlaceMarkers';
 import { ConfirmDialog } from './ConfirmDialog';
 import { CurrentLocationButton } from './CurrentLocationButton';
 import { DeparturesView } from './DeparturesView';
-import { EnrouteNavigationView, EnrouteRecoveryView, type EnrouteLocationState } from './EnrouteNavigationView';
-import { GoogleMapView, type HomeMapCamera } from './GoogleMapView';
+import { EnrouteRecoveryView, TripDemoControls, type EnrouteLocationState } from './EnrouteNavigationView';
+import { PlannedTripDetailView, type LiveTripFollow } from './PlannedTripDetailView';
+import { useHurryUp } from '../hooks/useHurryUp';
+import { RideGuideView } from './RideGuideView';
+import { HomeMap, type HomeMapCamera } from './HomeMap';
 import { LineLayersSheet } from './LineLayersSheet';
+import { MapExtrasProvider, type MapExtras } from './MapExtras';
+import { LineOpeningView } from './LineOpeningView';
 import { LoadingScreen } from './LoadingScreen';
-import { MapControlButton } from './MapControlButton';
+import { MAP_CONTROL_SIZE, MapControlButton } from './MapControlButton';
 import { PressableScale } from './PressableScale';
 import { ProfileView } from './ProfileView';
 import type { RideFix } from '../data/rideDetection';
 import { rideFixFrom, type RideTracking } from '../data/rideTracking';
+import { rankByAgency } from '../data/agencyOrder';
 import { useUserPreferences } from '../data/userPreferences';
 import { MapPickerView } from './MapPickerView';
 import { RouteAlertsPrompt, type RouteAlertsRequest } from './RouteAlertsPrompt';
 import { RouteDetailView, type TappedStop } from './RouteDetailView';
 import { SavedPlaceDetailsSheet } from './SavedPlaceDetailsSheet';
+import { StopRoutesSheet } from './StopRoutesSheet';
+import type { MapStop } from '../map/mapTypes';
+import { Toast, type ToastMessage } from './Toast';
 import { SavePlaceSheet, type SavePlaceRequest } from './SavePlaceSheet';
-import { SetPlacesPrompt } from './SetPlacesPrompt';
+import { OnboardingScreen } from './OnboardingScreen';
 import { ResumeTripCard } from './ResumeTripCard';
 import { CURRENT_LOCATION_LABEL, initialResultsCriteria, RouteResultsView, type ResultsCriteria } from './RouteResultsView';
-import { useNudgePrompt } from '../data/nudgePrompt';
-import { NudgeBanner } from './NudgeBanner';
+import { navigationMapProgress, type TripMapCamera } from '../data/tripMap';
+import { useSupportPopup } from '../data/nudgePrompt';
+import { useSystemNotice } from '../data/systemNotices';
+import { SupportCard } from './SupportCard';
+import { SupportPopup } from './SupportPopup';
+import { SystemNoticeBanner } from './SystemNoticeBanner';
 import { SearchHeader } from './SearchHeader';
 import { SearchView } from './SearchView';
 import { TransitSheet, type TransitTabId } from './TransitSheet';
-import { mapPageMapHeight } from './mapSheetLayout';
+import { MIN_VISIBLE_MAP } from '../map/mapSheetInset';
+import { mapPageMapHeight, SHEET_LOWER_DROP } from './mapSheetLayout';
 import { radii } from '../theme/shape';
 
 // Height reserved for the floating search header at the top of the map.
@@ -82,13 +113,26 @@ const HEADER_INSET = 80;
 // Same footprint as the blue current-location dot (CurrentLocationMarker).
 const SEARCH_CENTER_SIZE = 17;
 const NEARBY_SEARCH_DEBOUNCE_MS = 600;
+// GPS fixes arrive every few seconds (about every second on the web, where the watch's distance
+// filter isn't honored) and drift while the rider stands still. Nearby is searched again only once
+// the point has moved this far: searching on every fix ran into the per-rider rate limit.
+const NEARBY_RESEARCH_METERS = 150;
+const LOCATION_UNAVAILABLE_NOTICE_MS = 1000;
+/** How long a saved Route View ride stays resumable on its page (a ride never runs a day). */
+const RIDE_GUIDE_CACHE_MS = 24 * 60 * 60 * 1000;
+/** Admin tools' sample holiday reminder. */
+const PREVIEW_NOTICE = { id: 'preview', text: 'Thanksgiving Thursday: holiday schedules on most lines', accessibilityLabel: 'Thanksgiving Thursday. Most lines run a holiday or Sunday schedule, with fewer trips.' };
 // A cached nearby list older than a day is more misleading than helpful.
 const NEARBY_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+/** A saved Nearby order older than this is let go: the rider has likely been elsewhere since. */
+const NEARBY_ORDER_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Choosing a place to save: straight away under `label` when set, else named in SavePlaceSheet. */
 // `replacing`: a saved place's edit sheet, waiting on the new address the search picks for it.
 type SavedPlacePick = { label?: 'Home' | 'Work' | 'School'; returnTo: 'home' | 'search' | 'favorites' | 'settings'; replacing?: SavePlaceRequest };
-type ResultsViewState = { name: 'results'; criteria: ResultsCriteria; returnTo: 'search' | 'favorites' | 'home' };
+// `mapCamera`: back from editing an endpoint without choosing one, the map stays where the rider
+// had moved it; any change to the trip (a new endpoint, filters, time) clears it and reframes.
+type ResultsViewState = { name: 'results'; criteria: ResultsCriteria; returnTo: 'search' | 'favorites' | 'home'; mapCamera?: TripMapCamera | null };
 
 type ActiveView =
   | { name: 'home' }
@@ -99,15 +143,22 @@ type ActiveView =
   // `previous`: where Back goes (search, or the route a stop or transfer was tapped on); else Home.
   // `wholeRoute`: the whole line, opened from search rather than at a stop.
   | { name: 'route'; routeId: string; route: RouteDetail; directionIndex?: number; previous?: ActiveView; wholeRoute?: boolean }
+  // A searched line, from the tap until its stops are known and `route` opens.
+  | { name: 'lineOpening'; line: IndexedLine; failed: boolean }
   // "More departures" for one direction of an opened route; back returns to that route and direction.
   | { name: 'departures'; routeId: string; route: RouteDetail; directionIndex: number; previous?: ActiveView; wholeRoute?: boolean }
+  // Route View's GO: one line from the rider's stop, to pick where they get off; back returns to `previous`.
+  | { name: 'rideGuide'; request: RideGuideRequest; previous: ActiveView }
   | ResultsViewState
-  | { name: 'enroute' }
+  // The trip under way, followed on its Trip Details page.
+  | { name: 'activeTrip' }
   | { name: 'profile'; route?: 'places' }
   | { name: 'admin' };
 
 
 const MAX_SAVED_LOCATIONS = 50;
+const NO_SAVED_ROUTES: readonly SavedRoute[] = [];
+const NO_SAVED_LOCATIONS: readonly SavedLocation[] = [];
 
 /** The place a Route Results destination stands for; a swapped-in or demo one is known only by name. */
 function destinationPlaceOf(criteria: ResultsCriteria): SearchPlace {
@@ -125,6 +176,7 @@ type RouteDetailScreenProps = {
   onOpenDepartures: (directionIndex: number) => void;
   onOpenStop: (stop: TappedStop) => void;
   onOpenTransfer: (transfer: LineTransfer, stop: TappedStop) => void;
+  onGo?: (request: RideGuideRequest) => void;
   wholeRoute?: boolean;
   onRefreshLocation: () => void;
   onToggleFavorite: () => void;
@@ -133,24 +185,28 @@ type RouteDetailScreenProps = {
   location: Coordinates;
   locationKnown: boolean;
   locationFix?: RideFix | null;
+  /** The purple explore dot, when the rider panned the home map away: walks start there. */
+  exploreFrom?: Coordinates;
   onTripLine?: boolean;
   tripRide?: RideTracking;
 };
 
 /** Reads live transit data itself — must render under TransitLiveProvider, which HomeScreen itself can't consume. */
-function RouteDetailScreen({ alerts, initialDirectionIndex, isFavorite, location, locationFix, locationKnown, onBack, onOpenDepartures, onOpenStop, onOpenTransfer, onRefreshLocation, onToggleFavorite, onTripLine, route, tripRide, wholeRoute }: RouteDetailScreenProps) {
+function RouteDetailScreen({ alerts, exploreFrom, initialDirectionIndex, isFavorite, location, locationFix, locationKnown, onBack, onGo, onOpenDepartures, onOpenStop, onOpenTransfer, onRefreshLocation, onToggleFavorite, onTripLine, route, tripRide, wholeRoute }: RouteDetailScreenProps) {
   const live = useTransitLive(route.id);
   // Re-applies live data every 30 s so countdowns age and past departures drop between polls.
   const now = useNow(30_000);
   return (
     <RouteDetailView
       alerts={alerts}
+      exploreFrom={exploreFrom}
       initialDirectionIndex={initialDirectionIndex}
       isFavorite={isFavorite}
       location={location}
       locationFix={locationFix}
       locationKnown={locationKnown}
       onBack={onBack}
+      onGo={onGo}
       onOpenDepartures={onOpenDepartures}
       onOpenStop={onOpenStop}
       onOpenTransfer={onOpenTransfer}
@@ -181,19 +237,32 @@ export function HomeScreen() {
   const [tripTime, setTripTime] = useState<TripTimeChoice>({ mode: 'now' });
   const [arrivedDestination, setArrivedDestination] = useState<string | null>(null);
   const [tripStartFailed, setTripStartFailed] = useState(false);
+  // Admin tools: one of the popups, shown on Home on demand.
+  const [popupPreview, setPopupPreview] = useState<PopupPreview | null>(null);
+  // Route View's GO while another trip is under way: asked first, then that ride replaces it without asking again.
+  const [goOverTrip, setGoOverTrip] = useState<Extract<ActiveView, { name: 'rideGuide' }> | null>(null);
+  const [approvedRide, setApprovedRide] = useState<RideGuideRequest | null>(null);
   // A trip's star saves its destination to the account (Firestore), listed under Favorites -> Places.
   const { user } = useAuth();
   // A guest has a session but no account: nothing is saved, as if signed out.
   const uid = user?.isAnonymous ? undefined : user?.uid;
+  const { run: writeAccount, isCurrent: isCurrentAccount } = useAccountWrites(uid);
+  const [actionFeedback, setActionFeedback] = useState<(ToastMessage & { uid: string }) | null>(null);
+  const feedback = useCallback((text: string) => {
+    if (uid && isCurrentAccount()) setActionFeedback({ text, uid, id: Date.now() });
+  }, [isCurrentAccount, uid]);
+  const pendingStars = useRef(new Map<string, { value: boolean }>());
+  const alertIntents = useRef(new Map<string, number>());
   // One "Save" star replaces pin + favorite: saved routes lead Nearby and fill Favorites -> Routes.
   // Real lines are saved to the account (with their alert setting), so they show anywhere and
   // the backend can push their alerts; the demo catalog's illustrative routes stay on this device.
   // Nothing is saved by default.
-  const [accountRoutes, setAccountRoutes] = useState<readonly SavedRoute[]>([]);
+  const [savedRouteState, setSavedRouteState] = useState<{ uid: string; routes: readonly SavedRoute[] } | null>(null);
+  const accountRoutes = savedRouteState && savedRouteState.uid === uid ? savedRouteState.routes : NO_SAVED_ROUTES;
   const [localSavedRouteIds, setLocalSavedRouteIds] = useState<readonly string[]>([]);
   useEffect(() => {
     if (!uid) return undefined;
-    return subscribeToSavedRoutes(uid, setAccountRoutes);
+    return subscribeToSavedRoutes(uid, (routes) => setSavedRouteState({ uid, routes }));
   }, [uid]);
   // Starred lines only; a line kept just for its alerts isn't a favorite.
   const savedRouteIds = useMemo(() => [...accountRoutes.filter((route) => route.favorite).map((route) => route.id), ...localSavedRouteIds], [accountRoutes, localSavedRouteIds]);
@@ -201,11 +270,15 @@ export function HomeScreen() {
   // Right after saving a line: "When should we alert you?" (null when closed).
   const [alertsPrompt, setAlertsPrompt] = useState<(RouteAlertsRequest & { route: RouteDetail }) | null>(null);
   // New searches start from the rider's travel preferences; a ref keeps the open callbacks stable.
-  const travelPreferences = useUserPreferences().preferences.travel;
+  const { preferences: userPreferences, updatePreferences } = useUserPreferences();
+  const nearbyOrder = userPreferences.nearby;
+  const travelPreferences = userPreferences.travel;
   const travelPreferencesRef = useRef(travelPreferences);
+  const stepFreeRef = useRef(userPreferences.stepFree);
   useEffect(() => {
     travelPreferencesRef.current = travelPreferences;
-  }, [travelPreferences]);
+    stepFreeRef.current = userPreferences.stepFree;
+  }, [travelPreferences, userPreferences.stepFree]);
   const trip = useActiveTrip(user?.uid);
   const {
     advance: advanceTrip,
@@ -215,13 +288,50 @@ export function HomeScreen() {
     resetForAdmin: resetTripForAdmin,
     retry: retryTrip,
     start: startActiveTrip,
+    applyRecovery: applyRouteRecovery,
+    changeDepartures,
   } = trip;
+  // The ride page a Route View GO trip is followed on, kept on the device so Resume (or reopening
+  // the app) goes back to that page instead of the separate navigation screen.
+  const [rideRequest, setRideRequest] = useState<RideGuideRequest | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void readCache<RideGuideRequest>(RIDE_GUIDE_CACHE_KEY, RIDE_GUIDE_CACHE_MS).then((cached) => {
+      if (!cancelled && cached) setRideRequest((current) => current ?? cached);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const activeRideRequest = rideRequest && trip.active && isRideGuideTrip(rideRequest, trip.active.itinerary.id) ? rideRequest : null;
+  const tripView = useMemo<ActiveView>(
+    () => (activeRideRequest ? { name: 'rideGuide', request: activeRideRequest, previous: { name: 'home' } } : { name: 'activeTrip' }),
+    [activeRideRequest],
+  );
   const activeView = useMemo<ActiveView>(() => requestedView ?? (
-    trip.status === 'active' || trip.status === 'recovery' ? { name: 'enroute' } : { name: 'home' }
-  ), [requestedView, trip.status]);
-  const [savedLocations, setSavedLocations] = useState<readonly SavedLocation[]>([]);
-  const { height } = useWindowDimensions();
-  const { location, mocked: locationMocked, navigationFix, navigationStale, refresh: refreshLocation, status: locationStatus } = useCurrentLocation(trip.active != null);
+    trip.status === 'active' || trip.status === 'recovery' ? tripView : { name: 'home' }
+  ), [requestedView, trip.status, tripView]);
+  const [savedPlaceState, setSavedPlaceState] = useState<{ uid: string; locations: readonly SavedLocation[] } | null>(null);
+  const savedLocations = savedPlaceState && savedPlaceState.uid === uid ? savedPlaceState.locations : NO_SAVED_LOCATIONS;
+  const { height } = useViewportSize();
+  const mapBearing = useMapBearingStore();
+  const { location, mocked: locationMocked, navigationFix, navigationStale, provisional: locationProvisional, refresh: refreshLocation, status: locationStatus } = useCurrentLocation(trip.active != null);
+  const selectedStatus = useTripLiveStatus({ uid: user?.uid, sessionId: trip.active?.sessionId, itinerary: trip.active?.itinerary });
+  const activeTiming = useMemo(() => trip.active ? projectTripTiming(trip.active.itinerary, selectedStatus.statuses, selectedStatus.now,
+    { cursor: trip.active.cursor, remainingWalkSeconds: remainingWalkSeconds(trip.active, navigationFix, selectedStatus.now) }) : null,
+    [trip.active, navigationFix, selectedStatus.statuses, selectedStatus.now]);
+  const activeViewPlan = useMemo(() => trip.active && activeTiming ? projectNavigationTiming(trip.active.plan, activeTiming) : trip.active?.plan,
+    [trip.active, activeTiming]);
+  const disruptions = useTripDisruptions(trip.active, selectedStatus.statuses, activeTiming, selectedStatus.now);
+  const recoveredFromId = trip.active?.itinerary.id;
+  const applyRecoveredTrip = useCallback<ActiveTripCoordinator['applyRecovery']>((input) => applyRouteRecovery({ ...input, beforePublish: () => {
+    // An old one-line page must not auto-start its old service after an autonomous onward route.
+    setActiveView((view) => view?.name === 'rideGuide' && recoveredFromId && isRideGuideTrip(view.request, recoveredFromId) ? { name: 'activeTrip' } : view);
+    input.beforePublish?.();
+  } }), [applyRouteRecovery, recoveredFromId]);
+  const firstWalkLeft = useMemo(() => (trip.active ? remainingWalkSeconds(trip.active, navigationFix, selectedStatus.now) : undefined), [trip.active, navigationFix, selectedStatus.now]);
+  useMissedDeparture(trip.active, activeTiming?.projectedItinerary ?? null, firstWalkLeft, changeDepartures);
+  useAutomaticTripRecovery(trip.active, selectedStatus.statuses, navigationFix, applyRecoveredTrip);
   // Shares the ride the trip's on, wherever in the app the rider is, Route View included.
   const tripStep = trip.active && (trip.active.cursor.phase === 'waiting-to-board' || trip.active.cursor.phase === 'riding')
     ? trip.active.itinerary.steps[trip.active.cursor.stepIndex]
@@ -230,12 +340,31 @@ export function HomeScreen() {
   const tripLeg = tripStep?.kind === 'transit' ? tripStep.liveRoute : undefined;
   const { isAdmin, mockLocation, overlays, setMockLocation } = useDebug();
   const resumeGuidance = useMemo(
-    () => (trip.active ? guidanceForNavigation(trip.active.plan, trip.active.cursor) : null),
-    [trip.active],
+    () => (trip.active && activeViewPlan ? guidanceForNavigation(activeViewPlan, trip.active.cursor) : null),
+    [trip.active, activeViewPlan],
   );
+  // Spoken steps, vibrations, and the lock-screen notification, wherever in the app the rider is.
+  useTripGuidanceAlerts({
+    uid: user?.uid,
+    stepIndex: trip.active?.cursor.stepIndex,
+    journeyKey: tripStep?.kind === 'transit' && tripStep.runRef ? tripRunRefKey(tripStep.runRef) : trip.active?.selection.fingerprint,
+    sessionId: trip.active?.sessionId ?? null,
+    guidance: resumeGuidance,
+    arrivedDestination,
+    settings: userPreferences.tripGuidance,
+    notificationsEnabled: userPreferences.notifications.enabled && userPreferences.notifications.tripReminders,
+  });
+  useBackgroundTripAlerts(trip.active, !locationMocked && userPreferences.notifications.enabled
+    && ((userPreferences.tripGuidance.notification && userPreferences.notifications.tripReminders) || userPreferences.notifications.disruptions), trip.advance,
+  { hydrating: trip.status === 'hydrating', recovery: trip.recovery });
   const hasResumableTrip = trip.status === 'active' || trip.status === 'recovery';
-  const nudge = useNudgePrompt(hasResumableTrip);
-  const homeHeaderInset = hasResumableTrip ? 158 : HEADER_INSET;
+  const supportPopup = useSupportPopup(hasResumableTrip, userPreferences.supportPrompts);
+  // A holiday that changes service on every line (Thanksgiving, Christmas…), under the search bar.
+  const systemNotice = useSystemNotice();
+  // Where the search header ends, measured from the top of the screen: the header sits below the
+  // status bar, so everything placed under it (the map's padding, the location pill) does too.
+  const statusBarInset = useSafeAreaInsets().top;
+  const homeHeaderInset = statusBarInset + (hasResumableTrip ? 158 : HEADER_INSET);
   const processedFixRef = useRef<string | null>(null);
   const [followEvidence, setFollowEvidence] = useState<{ sessionId: string; fix: NonNullable<typeof navigationFix> } | null>(null);
   // Admin overlay: the last tapped map point, until dismissed.
@@ -249,12 +378,28 @@ export function HomeScreen() {
   // Routine GPS updates move only the rider's dot, never the map.
   const [recenterRequest, setRecenterRequest] = useState(0);
   const [hasCenteredOnFix, setHasCenteredOnFix] = useState(false);
-  // A rotated or tilted map shows a compass that turns it back to north-up.
-  const [mapOrientation, setMapOrientation] = useState({ heading: 0, rotated: false });
-  const [reorientRequest, setReorientRequest] = useState(0);
+  // "Finding your location" stays while it's true; "unavailable" is only a brief heads-up.
+  const [unavailableNoticeDone, setUnavailableNoticeDone] = useState(false);
+  useEffect(() => {
+    if (locationStatus !== 'unavailable') return undefined;
+    const timer = setTimeout(() => setUnavailableNoticeDone(true), LOCATION_UNAVAILABLE_NOTICE_MS);
+    return () => {
+      clearTimeout(timer);
+      setUnavailableNoticeDone(false);
+    };
+  }, [locationStatus]);
+  const showLocationNotice = locationStatus === 'loading' || (locationStatus === 'unavailable' && !unavailableNoticeDone);
+  // The first fix is often a quick one (cached, or Wi-Fi/cell). When GPS confirms it, the map
+  // centers once more, unless the rider has moved it meanwhile.
+  const [centeredOnQuickFix, setCenteredOnQuickFix] = useState(false);
+  const [riderMovedMap, setRiderMovedMap] = useState(false);
   if (!hasCenteredOnFix && locationStatus === 'located') {
     setHasCenteredOnFix(true);
+    setCenteredOnQuickFix(locationProvisional);
     setRecenterRequest((count) => count + 1);
+  } else if (centeredOnQuickFix && locationStatus === 'located' && !locationProvisional) {
+    setCenteredOnQuickFix(false);
+    if (!riderMovedMap) setRecenterRequest((count) => count + 1);
   }
 
   // Every real nearby route, across every configured agency — not a fixed handful of
@@ -267,7 +412,8 @@ export function HomeScreen() {
   // Once loaded, a re-fetch keeps showing the previous list (`refreshing`) instead of emptying
   // it: location updates arrive every few seconds, and an empty gap made the open route page
   // lose its route and bounce back to Home.
-  const [nearbyStatus, setNearbyStatus] = useState<{ status: 'loading' } | { status: 'loaded'; routes: readonly RouteDetail[]; refreshing?: boolean } | { status: 'error' }>({ status: 'loading' });
+  // `explored`: the list is for an area panned to with the map, not the rider's own location.
+  const [nearbyStatus, setNearbyStatus] = useState<{ status: 'loading' } | { status: 'loaded'; routes: readonly RouteDetail[]; refreshing?: boolean; explored?: boolean } | { status: 'error' }>({ status: 'loading' });
   // Where the rider has panned the home map to explore (null = their own location). Nearby is
   // searched around this point, and each card's stop and departures are for the stop nearest it,
   // so exploring Hicksville shows Hicksville stops, not the rider's own.
@@ -287,6 +433,16 @@ export function HomeScreen() {
   }
   const nearbyPoint = searchCenter ?? location;
   const exploring = searchCenter != null;
+  // Where Nearby was last searched; follows nearbyPoint only in steps of NEARBY_RESEARCH_METERS.
+  const [nearbySearchPoint, setNearbySearchPoint] = useState(nearbyPoint);
+  if (nearbySearchPoint !== nearbyPoint && distanceMeters(
+    { lat: nearbySearchPoint.latitude, lon: nearbySearchPoint.longitude },
+    { lat: nearbyPoint.latitude, lon: nearbyPoint.longitude },
+  ) >= NEARBY_RESEARCH_METERS) {
+    setNearbySearchPoint(nearbyPoint);
+    // Marked at once, not after the search's debounce, so a moved map shows its cards are being replaced.
+    setNearbyStatus((current) => (current.status === 'loaded' ? { ...current, refreshing: true } : { status: 'loading' }));
+  }
   // An open route keeps the stops it opened with: live data stays anchored where the rider was,
   // so a new fix (or a "nearer" stop) never swaps the stop or walking path under them.
   const viewingRoute = activeView.name === 'route' || activeView.name === 'departures';
@@ -294,6 +450,8 @@ export function HomeScreen() {
   if (viewingRoute && !routeAnchor) setRouteAnchor(nearbyPoint);
   if (!viewingRoute && routeAnchor) setRouteAnchor(null);
   const livePoint = viewingRoute && routeAnchor ? routeAnchor : nearbyPoint;
+  // The order lines were last listed in where the rider is.
+  const nearbyOrderRef = useRef<NearbyOrder | null>(null);
   // On launch, the last nearby list shows at once (marked as updating) while the fresh search,
   // possibly against a cold backend, runs.
   useEffect(() => {
@@ -305,11 +463,19 @@ export function HomeScreen() {
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
-      setNearbyStatus((current) => (current.status === 'loaded' ? { ...current, refreshing: true } : { status: 'loading' }));
       try {
-        const discovered = await fetchNearbyTransit(nearbyPoint);
+        const found = await fetchNearbyTransit(nearbySearchPoint);
         if (cancelled) return;
-        setNearbyStatus({ status: 'loaded', routes: discovered.map(discoveredRouteToRouteDetail) });
+        let discovered: readonly DiscoveredRoute[] = found;
+        if (!exploring) {
+          nearbyOrderRef.current ??= await readCache<NearbyOrder>(NEARBY_ORDER_CACHE_KEY, NEARBY_ORDER_MAX_AGE_MS);
+          if (cancelled) return;
+          const steady = steadyNearby(found, nearbySearchPoint, nearbyOrderRef.current);
+          nearbyOrderRef.current = steady.order;
+          discovered = steady.routes;
+          void writeCache(NEARBY_ORDER_CACHE_KEY, steady.order);
+        }
+        setNearbyStatus({ status: 'loaded', routes: discovered.map(discoveredRouteToRouteDetail), explored: exploring });
         // The rider's own surroundings (not an area explored with the map) open instantly next time.
         if (!exploring) void writeCache(NEARBY_CACHE_KEY, discovered);
       } catch {
@@ -323,7 +489,7 @@ export function HomeScreen() {
       clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally keyed on the coordinate primitives, not the point object (a new reference every GPS update)
-  }, [nearbyPoint.latitude, nearbyPoint.longitude]);
+  }, [nearbySearchPoint.latitude, nearbySearchPoint.longitude]);
   // Every discovered route, regardless of pin state — used for resolving ids (findRoute) so a
   // pinned route's own detail page keeps working.
   const allDiscoveredRoutes = useMemo(
@@ -332,11 +498,13 @@ export function HomeScreen() {
   );
   // What actually shows in the Nearby section: the same discovered routes, minus any that are
   // the exact same real line as one that's currently pinned (so it isn't shown twice) — a
-  // pure filter over `allDiscoveredRoutes`, re-evaluated on save/unsave without a network call.
+  // pure filter over `allDiscoveredRoutes`, re-evaluated on save/unsave without a network call —
+  // in the rider's agency order unless they chose closest first (as the search answers).
   const nearbyRoutes = useMemo(() => {
     const savedRoutes = savedRouteIds.map((id) => routes.find((route) => route.id === id) ?? accountRouteDetails.get(id)).filter((route): route is RouteDetail => route != null);
-    return filterOutPinnedDuplicates(allDiscoveredRoutes, savedRoutes);
-  }, [accountRouteDetails, allDiscoveredRoutes, savedRouteIds]);
+    const unsaved = filterOutPinnedDuplicates(allDiscoveredRoutes, savedRoutes);
+    return nearbyOrder.ranked ? rankByAgency(unsaved, nearbyOrder.agencyOrder) : unsaved;
+  }, [accountRouteDetails, allDiscoveredRoutes, nearbyOrder, savedRouteIds]);
   // Saved lines found by the nearby search (or with no live source to place them) lead Nearby.
   const savedNearbyRouteIds = useMemo(() => {
     const discovered = new Set(allDiscoveredRoutes.map((route) => (route.liveSource ? `${route.liveSource.agencyId}:${route.liveSource.routeId}` : route.id)));
@@ -361,9 +529,10 @@ export function HomeScreen() {
   }, []);
   useEffect(() => {
     let cancelled = false;
-    void loadMapLines(lineChoice).then((lines) => {
+    const show = (lines: MapLine[]) => {
       if (!cancelled) setMapLines(lines);
-    });
+    };
+    void loadMapLines(lineChoice, show).then(show);
     return () => {
       cancelled = true;
     };
@@ -405,35 +574,50 @@ export function HomeScreen() {
   // A line's star and its alerts are separate: each can be on without the other. Both live on the
   // line's one record, which goes away once neither is on.
   const toggleSavedRoute = useCallback((route: RouteDetail) => {
+    if (uid && !isCurrentAccount()) return;
     const id = route.liveSource ? `${route.liveSource.agencyId}:${route.liveSource.routeId}` : route.id;
     const saved = route.liveSource && uid ? savedRouteFrom(route, 'off') : null;
     if (!saved || !uid) {
       setLocalSavedRouteIds((current) => toggleItem(current, id));
       return;
     }
-    // The listener shows the change; a rejected write leaves the star as it was.
+    const key = `${uid}:route:${id}`;
     const existing = accountRoutes.find((entry) => entry.id === id);
-    if (!existing) saveRoute(uid, saved).catch(() => undefined);
-    else if (!existing.favorite) setRouteFavorite(uid, id, true).catch(() => undefined);
-    else if (existing.alerts === 'off') removeSavedRoute(uid, id).catch(() => undefined);
-    else setRouteFavorite(uid, id, false).catch(() => undefined);
-  }, [accountRoutes, uid]);
-  const chooseRouteAlerts = useCallback((setting: RouteAlertSetting, hours?: AlertHours) => {
+    const intent = { value: !(pendingStars.current.get(key)?.value ?? existing?.favorite ?? false) };
+    pendingStars.current.set(key, intent);
+    void writeAccount(`route:${id}`, (owner) => intent.value
+      ? existing && existing.alerts !== 'off' ? setRouteFavorite(owner, id, true) : saveRoute(owner, { ...saved, ...existing, favorite: true })
+      : existing && existing.alerts !== 'off' ? setRouteFavorite(owner, id, false) : removeSavedRoute(owner, id), { serialize: false }).then(
+      () => { if (pendingStars.current.get(key) === intent) pendingStars.current.delete(key); },
+      (error) => { if (pendingStars.current.get(key) !== intent) return; pendingStars.current.delete(key); if (!(error instanceof AccountWriteCancelled)) feedback('Favorite could not be updated. Check your connection and try again.'); },
+    );
+  }, [accountRoutes, feedback, isCurrentAccount, uid, writeAccount]);
+  const chooseRouteAlerts = useCallback(async (setting: RouteAlertSetting, hours?: AlertHours) => {
     const prompt = alertsPrompt;
-    setAlertsPrompt(null);
-    if (!prompt || !uid) return;
-    if (setting === prompt.setting && setting !== 'custom') return;
-    const existing = accountRoutes.find((entry) => entry.id === prompt.id);
-    if (existing) {
-      // Alerts off on a line that isn't starred: nothing left to keep.
-      if (setting === 'off' && !existing.favorite) removeSavedRoute(uid, prompt.id).catch(() => undefined);
-      else setRouteAlerts(uid, prompt.id, setting, hours).catch(() => undefined);
-    } else {
-      const record = savedRouteFrom(prompt.route, setting, false);
-      if (record) saveRoute(uid, { ...record, ...(setting === 'custom' && hours ? { alertHours: hours } : {}) }).catch(() => undefined);
+    if (!prompt || !uid || !isCurrentAccount()) throw new AccountWriteCancelled();
+    if (setting === prompt.setting && setting !== 'custom') {
+      setAlertsPrompt((current) => current === prompt ? null : current);
+      return;
     }
-    if (setting !== 'off') void registerForRouteAlerts(uid);
-  }, [accountRoutes, alertsPrompt, uid]);
+    const existing = accountRoutes.find((entry) => entry.id === prompt.id);
+    const intent = (alertIntents.current.get(prompt.id) ?? 0) + 1;
+    alertIntents.current.set(prompt.id, intent);
+    await writeAccount(`route:${prompt.id}`, async (owner) => {
+      if (existing) {
+        if (setting === 'off' && !existing.favorite) await removeSavedRoute(owner, prompt.id);
+        else await setRouteAlerts(owner, prompt.id, setting, hours);
+      } else {
+        const record = savedRouteFrom(prompt.route, setting, false);
+        if (!record) throw new Error('This line cannot be saved');
+        await saveRoute(owner, { ...record, ...(setting === 'custom' && hours ? { alertHours: hours } : {}) });
+      }
+    });
+    setAlertsPrompt((current) => current === prompt ? null : current);
+    if (!isCurrentAccount() || setting === 'off' || alertIntents.current.get(prompt.id) !== intent) return;
+    void registerForRouteAlerts(uid).catch(() => false).then((registered) => {
+      if (isCurrentAccount() && alertIntents.current.get(prompt.id) === intent && !registered) feedback('Alert preference saved. Push notifications are not ready on this device. Check notification permissions.');
+    });
+  }, [accountRoutes, alertsPrompt, feedback, isCurrentAccount, uid, writeAccount]);
   // Route view's bell: the line's alert setting, to change, starred or not.
   const routeAlertsFor = (route: RouteDetail) => {
     if (!route.liveSource || !uid) return undefined;
@@ -446,21 +630,33 @@ export function HomeScreen() {
     };
   };
 
-  const openRoute = useCallback((routeId: string) => {
+  const openRoute = useCallback((routeId: string, directionIndex: number) => {
     const route = findRoute(routeId);
-    if (route) setActiveView({ name: 'route', routeId, route });
+    if (route) setActiveView({ name: 'route', routeId, route, directionIndex });
   }, [findRoute]);
 
-  // A line opened from search: the whole line, Back returns to the search.
-  // A line picked in search: described at its stops nearest the rider, then opened whole.
-  const openSearchedLine = useCallback(async (line: IndexedLine) => {
-    const described = await describeTransitLine(line.agencyId, line.routeId, riderLocation(location, locationStatus) ?? SERVICE_AREA_FALLBACK);
-    const route = discoveredRouteToRouteDetail(described);
-    setActiveView((current) => (current?.name === 'search' ? { name: 'route', routeId: route.id, route, wholeRoute: true, previous: { name: 'search' } } : current));
-  }, [location, locationStatus]);
+  // A line picked in search: the whole line, Back returns to the search. A line already nearby or
+  // saved opens at once; another opens its page while its stops nearest the rider are looked up.
+  const openSearchedLine = useCallback((line: IndexedLine) => {
+    prefetchRouteGeometry(line);
+    const whole = (route: RouteDetail): ActiveView => ({ name: 'route', routeId: route.id, route, wholeRoute: true, previous: { name: 'search' } });
+    const known = findRoute(`${line.agencyId}:${line.routeId}`);
+    if (known?.liveSource) {
+      setActiveView(whole(known));
+      return;
+    }
+    const opening: ActiveView = { name: 'lineOpening', line, failed: false };
+    setActiveView(opening);
+    // Exploring with the purple dot: the line's stops nearest it, not the rider's own.
+    describeTransitLine(line.agencyId, line.routeId, searchCenter ?? riderLocation(location, locationStatus) ?? SERVICE_AREA_FALLBACK).then(
+      (described) => setActiveView((current) => (current === opening ? whole(discoveredRouteToRouteDetail(described)) : current)),
+      () => setActiveView((current) => (current === opening ? { ...opening, failed: true } : current)),
+    );
+  }, [findRoute, location, locationStatus, searchCenter]);
   // A transfer badge: that line, at the stop it was tapped on. Opens once its stops are known;
   // ignored if the rider has left this page meanwhile.
   const openTransfer = useCallback((from: Extract<ActiveView, { name: 'route' }>, transfer: LineTransfer, stop: TappedStop) => {
+    prefetchRouteGeometry(transfer);
     void fetchRouteAtStop(transfer.agencyId, transfer.routeId, { latitude: stop.lat, longitude: stop.lon }).then(
       (route) => setActiveView((current) => (current === from ? { name: 'route', routeId: route.id, route, previous: from } : current)),
       () => undefined,
@@ -484,20 +680,34 @@ export function HomeScreen() {
     );
   }, []);
 
+  // A station or bus stop tapped on the home map: its name pill, then the lines there, then one
+  // line's route view at that stop (Back returns home).
+  const [mapStop, setMapStop] = useState<MapStop | null>(null);
+  const [stopRoutesFor, setStopRoutesFor] = useState<MapStop | null>(null);
+  const openRouteAtMapStop = useCallback((discovered: DiscoveredRoute, stop: MapStop) => {
+    const route = routeDetailAt(discovered, stop.coordinate);
+    setStopRoutesFor(null);
+    setMapStop(null);
+    // Back goes to the page whose map it was tapped on.
+    setActiveView((current) => ({ name: 'route', routeId: route.id, route, ...(current && current.name !== 'home' ? { previous: current } : {}) }));
+  }, []);
+
+  const thumb = useThumbSide();
   const mapHeight = mapPageMapHeight(height);
   // The transit menu scrolls over the map in one page scroll; the location button rides up with it.
   const [homeScrollY] = useState(() => new Animated.Value(0));
-  const layersButtonOpacity = homeScrollY.interpolate({
-    inputRange: [0, 48],
-    outputRange: [1, 0],
+  // How far the map's center sits from where it does with the sheet at rest: half of what the
+  // sheet uncovers (dragged lower) or covers (opened), as far as the map's padding follows it.
+  const sheetCoverLimit = Math.max(1, mapHeight + SHEET_LOWER_DROP - homeHeaderInset - MIN_VISIBLE_MAP);
+  const searchCenterShift = useMemo(() => homeScrollY.interpolate({
+    inputRange: [0, sheetCoverLimit],
+    outputRange: [SHEET_LOWER_DROP / 2, (SHEET_LOWER_DROP - sheetCoverLimit) / 2],
     extrapolate: 'clamp',
-  });
-  // Fades as the sheet comes up, then off the screen, so it can't take a tap while hidden.
-  const layersButtonTranslateX = homeScrollY.interpolate({
-    inputRange: [47, 48],
-    outputRange: [0, 200],
-    extrapolate: 'clamp',
-  });
+  }), [homeScrollY, sheetCoverLimit]);
+  // The line layers button stays put on the map, under the search bar, and the transit menu slides
+  // over it as it scrolls up. The button stays aligned with the top of the row as the card fills it.
+  const [underSearchTop, setUnderSearchTop] = useState<number | null>(null);
+  const layersButtonTop = statusBarInset + (underSearchTop ?? 74);
 
   const showHome = useCallback(() => setActiveView({ name: 'home' }), []);
   const showSearch = useCallback(() => {
@@ -506,7 +716,7 @@ export function HomeScreen() {
   }, []);
   const showRouteResults = useCallback((place: SearchPlace) => {
     setSelectedTrip(null);
-    setActiveView({ name: 'results', criteria: initialResultsCriteria(place.title, place, travelPreferencesRef.current), returnTo: 'search' });
+    setActiveView({ name: 'results', criteria: initialResultsCriteria(place.title, place, travelPreferencesRef.current, stepFreeRef.current), returnTo: 'search' });
   }, []);
   const showFavorites = useCallback(() => {
     setHomeTab('favorites');
@@ -514,29 +724,38 @@ export function HomeScreen() {
   }, []);
   useEffect(() => {
     if (!uid) return undefined;
-    return subscribeToSavedLocations(uid, MAX_SAVED_LOCATIONS, setSavedLocations);
+    return subscribeToSavedLocations(uid, MAX_SAVED_LOCATIONS, (locations) => setSavedPlaceState({ uid, locations }));
   }, [uid]);
   const [guestSavePrompt, setGuestSavePrompt] = useState(false);
-  const placesPrompt = useNewAccountPlacesPrompt(user);
   const isPlaceSaved = useCallback((place: SearchPlace) => findSavedLocation(savedLocations, place) != null, [savedLocations]);
   const toggleSavedPlace = useCallback((place: SearchPlace) => {
+    if (uid && !isCurrentAccount()) return;
     if (!uid) {
       setGuestSavePrompt(true);
       return;
     }
     const saved = findSavedLocation(savedLocations, place);
-    // The listener picks up the change (Firestore applies local writes right away, even offline),
-    // so the star needs no state of its own; a rejected write just leaves it as it was.
-    const write = saved ? removeSavedLocation(uid, saved.address.placeId) : saveLocation(uid, place, 'Destination');
-    write.catch(() => undefined);
-  }, [savedLocations, uid]);
+    const key = `${uid}:place:${place.id}`;
+    const intent = { value: !(pendingStars.current.get(key)?.value ?? Boolean(saved)) };
+    pendingStars.current.set(key, intent);
+    void writeAccount(`place:${place.id}`, (owner) => intent.value ? saveLocation(owner, place, 'Destination') : removeSavedLocation(owner, saved?.address.placeId ?? place.id), { serialize: false }).then(
+      () => { if (pendingStars.current.get(key) === intent) pendingStars.current.delete(key); },
+      (error) => { if (pendingStars.current.get(key) !== intent) return; pendingStars.current.delete(key); if (!(error instanceof AccountWriteCancelled)) feedback('Favorite could not be updated. Check your connection and try again.'); },
+    );
+  }, [feedback, isCurrentAccount, savedLocations, uid, writeAccount]);
   const openSavedLocation = useCallback((location: SavedLocation) => {
     const place = locationToPlace(location.address);
     setSelectedTrip(null);
-    setActiveView({ name: 'results', criteria: initialResultsCriteria(place.title, place, travelPreferencesRef.current), returnTo: 'favorites' });
+    setActiveView({ name: 'results', criteria: initialResultsCriteria(place.title, place, travelPreferencesRef.current, stepFreeRef.current), returnTo: 'favorites' });
   }, []);
   // Adding a saved place: search for it, then name it (or save it straight away as Home or Work).
   const [saveRequest, setSaveRequest] = useState<SavePlaceRequest | null>(null);
+  const [saveRequestOwner, setSaveRequestOwner] = useState(uid);
+  if (saveRequestOwner !== uid) {
+    setSaveRequestOwner(uid);
+    if (saveRequest) setSaveRequest(null);
+    if (alertsPrompt) setAlertsPrompt(null);
+  }
   const addSavedPlace = useCallback((returnTo: SavedPlacePick['returnTo'], label?: SavedPlacePick['label']) => {
     setActiveView({ name: 'search', pickSavedPlace: { label, returnTo } });
   }, []);
@@ -546,11 +765,8 @@ export function HomeScreen() {
     else if (returnTo === 'settings') setActiveView({ name: 'profile', route: 'places' });
     else setActiveView({ name: 'search' });
   }, [showFavorites]);
-  const saveNamedPlace = useCallback((place: SearchPlace, label: string, style?: SavedPlaceStyle, replacing?: string) => {
-    if (!uid) return;
-    // As with the star, the listener shows the write; a rejected one just leaves the list as it was.
-    saveLabeledLocation(uid, place, label, savedLocations, style, replacing).catch(() => undefined);
-  }, [savedLocations, uid]);
+  const saveNamedPlace = useCallback((place: SearchPlace, label: string, style?: SavedPlaceStyle, replacing?: string) => writeAccount(`place:${replacing ?? place.id}`,
+    (owner) => saveLabeledLocation(owner, place, label, savedLocations, style, replacing)), [savedLocations, writeAccount]);
   const editSavedPlace = useCallback((location: SavedLocation) => {
     const { address } = location;
     setSaveRequest({ place: locationToPlace(address), label: savedPlaceName(address), style: { icon: address.icon, color: address.color, group: address.group }, editing: true });
@@ -564,14 +780,18 @@ export function HomeScreen() {
         setSaveRequest(null);
         setActiveView({ name: 'search', pickSavedPlace: { returnTo: 'settings', replacing: draft } });
       }}
-      onRemove={() => {
+      onRemove={async () => {
         // A place whose address was being changed is still saved under its old one.
-        if (uid && saveRequest) removeSavedLocation(uid, saveRequest.replacing ?? saveRequest.place.id).catch(() => undefined);
-        setSaveRequest(null);
+        const request = saveRequest;
+        if (!request) return;
+        await writeAccount(`place:${request.replacing ?? request.place.id}`, (owner) => removeSavedLocation(owner, request.replacing ?? request.place.id));
+        setSaveRequest((current) => current === request ? null : current);
       }}
-      onSave={(label, style) => {
-        if (saveRequest) saveNamedPlace(saveRequest.place, label, style, saveRequest.replacing);
-        setSaveRequest(null);
+      onSave={async (label, style) => {
+        const request = saveRequest;
+        if (!request) return;
+        await saveNamedPlace(request.place, label, style, request.replacing);
+        setSaveRequest((current) => current === request ? null : current);
       }}
       request={saveRequest}
     />
@@ -585,7 +805,7 @@ export function HomeScreen() {
     setMapPlaces([]);
     const place = locationToPlace(location.address);
     setSelectedTrip(null);
-    setActiveView({ name: 'results', criteria: initialResultsCriteria(place.title, place, travelPreferencesRef.current), returnTo: 'home' });
+    setActiveView({ name: 'results', criteria: initialResultsCriteria(place.title, place, travelPreferencesRef.current, stepFreeRef.current), returnTo: 'home' });
   }, []);
   const showPlannedTrip = useCallback((itinerary: Itinerary, resumeRequest: ResumePlanRequest) => {
     setSelectedTrip({ itinerary, resumeRequest });
@@ -603,20 +823,48 @@ export function HomeScreen() {
     }
     showSearch();
   }, [activeView, showFavorites, showHome, showSearch]);
-  const startPlannedTrip = useCallback(async (itinerary: Itinerary) => {
+  // The trip that started itself because the rider was already taking it, for its notice.
+  const [autoStartedTripId, setAutoStartedTripId] = useState<string | null>(null);
+  const startPlannedTrip = useCallback(async (itinerary: Itinerary, automatic = false) => {
     if (activeView.name !== 'results' || !selectedTrip) {
-      setTripStartFailed(true);
+      if (!automatic) setTripStartFailed(true);
       return;
     }
     const { resumeRequest } = selectedTrip;
+    setAutoStartedTripId(automatic ? itinerary.id : null);
     const result = await startActiveTrip({ itinerary, origin: resumeRequest.origin, destination: resumeRequest.destination, resumeRequest });
     if (result === 'started') {
       setSelectedTrip(null);
-      setActiveView({ name: 'enroute' });
+      // GO keeps the rider on Trip Details: the same page, now following the trip.
+      setActiveView({ name: 'activeTrip' });
     } else if (result !== 'replacement-required') {
       setTripStartFailed(true);
     }
   }, [activeView, selectedTrip, startActiveTrip]);
+  // GO from Route View's guided ride: the same trip engine as a planned trip, from the walk's start
+  // (or the boarding stop) to the stop the rider picked, followed on the ride's own page. A new stop
+  // or departure for the ride already under way swaps it without asking.
+  const activeItineraryId = trip.active?.itinerary.id;
+  const startRide = useCallback(async (itinerary: Itinerary, request: RideGuideRequest) => {
+    const ride = itinerary.steps.find((step) => step.kind === 'transit');
+    if (!ride || ride.kind !== 'transit') {
+      setTripStartFailed(true);
+      return;
+    }
+    const walk = itinerary.steps[0]?.kind === 'walk' ? itinerary.steps[0] : null;
+    const savedAt = Date.now();
+    const origin: TripEndpointReference = { kind: 'coordinate', label: walk ? CURRENT_LOCATION_LABEL : ride.from.name, point: walk?.path[0] ?? ride.from.location, savedAt };
+    const destination: TripEndpointReference = { kind: 'coordinate', label: ride.to.name, point: ride.to.location, savedAt };
+    const modes: TripMode[] = ride.mode === 'subway' || ride.mode === 'bus' || ride.mode === 'rail' ? [ride.mode] : ['subway', 'bus', 'rail'];
+    const resumeRequest: ResumePlanRequest = { origin, destination, time: { mode: 'depart', at: itinerary.departureTime }, preference: 'fastest', modes };
+    setRideRequest(request);
+    void writeCache(RIDE_GUIDE_CACHE_KEY, request);
+    const result = await startActiveTrip({ itinerary, origin, destination, resumeRequest, resumeSource: 'ride-guide' });
+    if (result === 'replacement-required' && (approvedRide === request || (activeItineraryId && isRideGuideTrip(request, activeItineraryId)))) {
+      if (!await confirmReplacement()) setTripStartFailed(true);
+    } else if (result !== 'started' && result !== 'replacement-required') setTripStartFailed(true);
+    if (approvedRide === request) setApprovedRide(null);
+  }, [activeItineraryId, approvedRide, confirmReplacement, startActiveTrip]);
 
   // Real GPS and admin checkpoints share this one evidence path. The engine itself rejects stale,
   // inaccurate, ambiguous, and backward movement and completes the session idempotently.
@@ -688,11 +936,22 @@ export function HomeScreen() {
       return;
     }
 
+    if (activeView.name === 'rideGuide') {
+      setActiveView(activeView.previous);
+      return;
+    }
+
+    if (activeView.name === 'lineOpening') {
+      showSearch();
+      return;
+    }
+
     showHome();
-  }, [activeView, closePlannedTrip, closeResults, leaveSavedPlacePick, selectedTrip, showHome]);
+  }, [activeView, closePlannedTrip, closeResults, leaveSavedPlacePick, selectedTrip, showHome, showSearch]);
 
   useEffect(() => {
-    if (activeView.name === 'home' || Platform.OS === 'web') {
+    // Settings steps back through its own pages (see ProfileView).
+    if (activeView.name === 'home' || activeView.name === 'profile' || Platform.OS === 'web') {
       return undefined;
     }
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -704,17 +963,42 @@ export function HomeScreen() {
 
   const transitionKey = activeView.name === 'route' || activeView.name === 'departures'
     ? `${activeView.name}-${activeView.routeId}`
-    : activeView.name;
+    // The same page as the route it becomes.
+    : activeView.name === 'lineOpening' ? `route-${activeView.line.agencyId}:${activeView.line.routeId}` : activeView.name;
   // The open route keeps receiving live data even after it drops out of the nearby list.
   const openedRoute = activeView.name === 'route' || activeView.name === 'departures' ? activeView.route : null;
   const liveRoutes = openedRoute && !allDiscoveredRoutes.some((route) => route.id === openedRoute.id)
     ? [...allDiscoveredRoutes, openedRoute]
     : allDiscoveredRoutes;
   const activeLiveRouteIds = activeView.name === 'home' ? visibleRouteIds : openedRoute ? [openedRoute.id] : [];
+  const layersOn = lineChoice.groups.length > 0 || lineChoice.routes.length > 0;
+  const mapExtras = useMemo((): MapExtras => ({
+    lines: mapLines,
+    layersOn,
+    openLayers: () => setLayersOpen(true),
+    openStop: setStopRoutesFor,
+    openSavedPlace: openSavedLocationFromMap,
+  }), [layersOn, mapLines, openSavedLocationFromMap]);
   const screen = (node: ReactNode) => (
-    <TransitLiveProvider activeRouteIds={activeLiveRouteIds} extraRoutes={liveRoutes} location={livePoint}>
-      <ScreenTransition key={transitionKey}>{node}</ScreenTransition>
+    <TransitLiveProvider activeRouteIds={activeLiveRouteIds} extraRoutes={liveRoutes} key={user?.uid ?? 'signed-out'} location={livePoint}>
+      <SavedPlacesProvider locations={savedLocations}>
+      <MapExtrasProvider value={mapExtras}>
+      <ScreenTransition depth={activeView.name === 'home' ? 0 : activeView.name === 'search' ? 1 : 2} group="home" key={transitionKey}>{node}</ScreenTransition>
+      </MapExtrasProvider>
+      </SavedPlacesProvider>
+      <LineLayersSheet choice={lineChoice} lines={layerCandidates} onChange={changeLineChoice} onClose={() => setLayersOpen(false)} visible={layersOpen} />
+      <StopRoutesSheet onClose={() => setStopRoutesFor(null)} onOpenRoute={openRouteAtMapStop} stop={stopRoutesFor} />
+      <SavedPlaceDetailsSheet
+        onClose={() => setMapPlaces([])}
+        onEdit={uid ? (place) => {
+          setMapPlaces([]);
+          editSavedPlace(place);
+        } : undefined}
+        onGo={goToSavedPlaceFromMap}
+        places={mapPlaces}
+      />
       {savePlaceSheet}
+      <Toast message={actionFeedback?.uid === uid ? actionFeedback : null} onHidden={() => setActionFeedback(null)} />
       <ConfirmDialog
         body="Your guest session ends and you can sign in or sign up."
         confirmLabel="Create account"
@@ -731,6 +1015,45 @@ export function HomeScreen() {
     </TransitLiveProvider>
   );
 
+  // Starting a trip (a planned one, or Route View's GO) over an active one asks first; a failed start says so.
+  // The ride already under way, moved to another stop or departure, is swapped without asking.
+  const swappingRide = activeView.name === 'rideGuide' && trip.pendingReplacement !== null && isRideGuideTrip(activeView.request, trip.pendingReplacement.itinerary.id)
+    && (approvedRide === activeView.request || (activeItineraryId !== undefined && isRideGuideTrip(activeView.request, activeItineraryId)));
+  const tripStartDialogs = (
+    <>
+      <ConfirmDialog
+        body="Your current trip will end, then this exact departure will start."
+        confirmLabel="Replace trip"
+        destructive={true}
+        onCancel={cancelReplacement}
+        onConfirm={() => {
+          void confirmReplacement().then((replaced) => {
+            if (!replaced) {
+              setTripStartFailed(true);
+              return;
+            }
+            setSelectedTrip(null);
+            // Route View's ride is followed on its own page; any other trip on Trip Details.
+            if (activeView.name !== 'rideGuide') setActiveView({ name: 'activeTrip' });
+          });
+        }}
+        testID="replace-active-trip-confirm"
+        title="Replace your active trip?"
+        visible={trip.pendingReplacement !== null && !swappingRide}
+      />
+      <ConfirmDialog
+        body="Your active trip could not be saved on this device. Nothing was replaced. Please try again."
+        cancelLabel="Close"
+        confirmLabel="OK"
+        onCancel={() => setTripStartFailed(false)}
+        onConfirm={() => setTripStartFailed(false)}
+        testID="start-trip-error"
+        title="Couldn’t start this trip"
+        visible={tripStartFailed}
+      />
+    </>
+  );
+
   const enrouteLocationState: EnrouteLocationState = locationStatus === 'loading'
     ? 'loading'
     : locationStatus === 'unavailable'
@@ -741,39 +1064,81 @@ export function HomeScreen() {
         ? trip.locationState
         : 'located';
 
+  // How the trip page follows the trip under way, whichever page (Trip Details or Route View's ride) shows it.
+  const hurrySession = useMemo(() => trip.active && activeViewPlan ? { ...trip.active, plan: activeViewPlan } : null, [trip.active, activeViewPlan]);
+  const hurryUp = useHurryUp(hurrySession, navigationFix, enrouteLocationState === 'located');
+  const activeTrip = trip.status === 'active' ? trip.active : null;
+  const followPoint = activeTrip && followEvidence?.sessionId === activeTrip.sessionId ? followEvidence.fix.point : null;
+  const followProgress = useMemo(
+    () => (activeTrip ? navigationMapProgress(activeTrip.plan, activeTrip.cursor, followPoint) : null),
+    // The point's coordinates, not its object, decide when the progress changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeTrip?.plan, activeTrip?.cursor, followPoint?.lat, followPoint?.lng],
+  );
+  const firstCheckpoint = activeTrip?.plan.checkpoints[0];
+  const liveFollow: LiveTripFollow | null = activeTrip && followProgress ? {
+    progress: followProgress,
+    followLocation: followPoint,
+    userLocation: navigationFix ? navigationFix.point : null,
+    userLocationStale: enrouteLocationState !== 'located',
+    hurry: hurryUp,
+    cursor: activeTrip.cursor,
+    refreshTimes: selectedStatus.refresh,
+    leavesAt: activeTiming ? leaveBy(activeTiming.projectedItinerary, activeTrip.cursor, firstWalkLeft) : null,
+    ride: tripRide,
+    startedAutomatically: autoStartedTripId === activeTrip.itinerary.id,
+    rideFix: rideFixFrom(navigationFix, enrouteLocationState === 'stale' || enrouteLocationState === 'unavailable' || enrouteLocationState === 'loading'),
+    ...(tripLeg ? { currentRoute: tripLeg } : {}),
+    ...(isAdmin ? {
+      adminPanel: (
+        <TripDemoControls
+          checkpoints={activeTrip.plan.checkpoints}
+          initialIndex={activeTrip.cursor.checkpointOrdinal}
+          onCheckpoint={(checkpoint) => setMockLocation({ label: checkpoint.label, latitude: checkpoint.point.lat, longitude: checkpoint.point.lng })}
+          onReset={() => {
+            void resetTripForAdmin().then((reset) => {
+              if (reset && firstCheckpoint) setMockLocation({ label: firstCheckpoint.label, latitude: firstCheckpoint.point.lat, longitude: firstCheckpoint.point.lng });
+            });
+          }}
+        />
+      ),
+    } : {}),
+  } : null;
+
   // Holds Home back so it can't flash before a trip in progress takes over; looks like the rest of startup.
   if (trip.status === 'hydrating') {
     return <LoadingScreen />;
   }
 
-  if (activeView.name === 'enroute') {
-    if (trip.status === 'active' && trip.active) {
-      const session = trip.active;
-      const firstCheckpoint = session.plan.checkpoints[0];
+  if (activeView.name === 'activeTrip') {
+    if (activeTrip) {
       return screen(
-        <EnrouteNavigationView
-          cursor={session.cursor}
-          fix={navigationFix}
-          followFix={followEvidence?.sessionId === session.sessionId ? followEvidence.fix : null}
-          isAdmin={isAdmin}
-          locationState={enrouteLocationState}
-          onBack={showHome}
-          onDemoCheckpoint={isAdmin ? (checkpoint) => setMockLocation({ label: checkpoint.label, latitude: checkpoint.point.lat, longitude: checkpoint.point.lng }) : undefined}
-          onEnd={() => {
-            void endTrip().then((ended) => {
-              if (!ended) return;
-              showHome();
-            });
-          }}
-          onResetDemo={isAdmin ? () => {
-            void resetTripForAdmin().then((reset) => {
-              if (reset && firstCheckpoint) setMockLocation({ label: firstCheckpoint.label, latitude: firstCheckpoint.point.lat, longitude: firstCheckpoint.point.lng });
-            });
-          } : undefined}
-          plan={session.plan}
-          ride={tripRide}
-          session={session}
-        />,
+        <>
+          <PlannedTripDetailView
+            destination={activeTrip.destination.label}
+            isActive={true}
+            isFavorite={false}
+            itinerary={activeTrip.itinerary}
+            timing={activeTiming}
+            remainingWalkSeconds={firstWalkLeft}
+            onChangeDepartures={(itinerary) => void changeDepartures({ sessionId: activeTrip.sessionId, selectionFingerprint: activeTrip.selection.fingerprint, itinerary })}
+            disruption={disruptions.notice}
+            onDismissDisruption={disruptions.dismiss}
+            live={liveFollow}
+            onBack={showHome}
+            onEnd={() => {
+              void endTrip().then((ended) => {
+                if (!ended) return;
+                showHome();
+              });
+            }}
+            onStart={() => undefined}
+            onToggleFavorite={() => undefined}
+            origin={activeTrip.origin.label}
+            showFavorite={false}
+          />
+          {tripStartDialogs}
+        </>,
       );
     }
     if (trip.status === 'recovery' && trip.recovery) {
@@ -799,12 +1164,12 @@ export function HomeScreen() {
     const pick = (place: SearchPlace) => {
       if (search.editing) {
         const { field, results } = search.editing;
-        setActiveView({ ...results, criteria: { ...results.criteria, [field]: place.title, [field === 'origin' ? 'originPlace' : 'destinationPlace']: place } });
+        setActiveView({ ...results, mapCamera: null, criteria: { ...results.criteria, [field]: place.title, [field === 'origin' ? 'originPlace' : 'destinationPlace']: place } });
       } else {
         showRouteResults(place);
       }
     };
-    return screen(<MapPickerView location={riderLocation(location, locationStatus) ?? location} onCancel={closeCurrentView} onPick={pick} />);
+    return screen(<MapPickerView location={riderLocation(location, locationStatus) ?? location} locationKnown={locationStatus === 'located'} onCancel={closeCurrentView} onPick={pick} />);
   }
 
   if (activeView.name === 'search' && activeView.pickMockLocation) {
@@ -854,6 +1219,7 @@ export function HomeScreen() {
       // The place goes with its label: what the trip is planned to (or from), and what the star saves.
       const choose = (value: string, place?: SearchPlace) => setActiveView({
         ...results,
+        mapCamera: null,
         criteria: { ...results.criteria, [field]: value, [field === 'origin' ? 'originPlace' : 'destinationPlace']: place },
       });
       return screen(
@@ -871,7 +1237,7 @@ export function HomeScreen() {
     return screen(
       <SearchView
         near={riderLocation(location, locationStatus)}
-        onAddSavedPlace={uid ? (label) => addSavedPlace('search', label) : undefined}
+        onAddSavedPlace={uid ? () => addSavedPlace('search') : undefined}
         onCancel={showHome}
         onChooseOnMap={() => setActiveView({ name: 'search', pickOnMap: true })}
         onSelect={showRouteResults}
@@ -881,6 +1247,11 @@ export function HomeScreen() {
     );
   }
 
+  if (activeView.name === 'lineOpening') {
+    const { failed, line } = activeView;
+    return screen(<LineOpeningView failed={failed} line={line} onBack={closeCurrentView} onRetry={() => openSearchedLine(line)} />);
+  }
+
   if (activeView.name === 'route') {
     const routeView = activeView;
     const { previous, routeId, wholeRoute } = activeView;
@@ -888,13 +1259,22 @@ export function HomeScreen() {
     // of the nearby list (the rider moved), so the page stays open.
     const route = findRoute(routeId) ?? activeView.route;
     return screen(
+      <>
       <RouteDetailScreen
+        exploreFrom={searchCenter ?? undefined}
         initialDirectionIndex={activeView.directionIndex}
         isFavorite={savedRouteIds.includes(savedIdFor(route))}
         onBack={closeCurrentView}
         onOpenDepartures={(directionIndex) => setActiveView({ name: 'departures', routeId, route, directionIndex, previous, wholeRoute })}
         onOpenStop={(stop) => openStop(routeView, stop)}
         onOpenTransfer={(transfer, stop) => openTransfer(routeView, transfer, stop)}
+        onGo={(request) => {
+          const view = { name: 'rideGuide' as const, request, previous: { ...routeView, directionIndex: request.directionIndex } };
+          // The same ride just reopens its page; any other trip under way is ended only once the rider says so.
+          const otherTrip = trip.status === 'recovery' || (trip.status === 'active' && trip.active != null && !isRideGuideTrip(request, trip.active.itinerary.id));
+          if (otherTrip) setGoOverTrip(view);
+          else setActiveView(view);
+        }}
         wholeRoute={wholeRoute}
         onRefreshLocation={() => void refreshLocation()}
         location={location}
@@ -906,6 +1286,50 @@ export function HomeScreen() {
         alerts={routeAlertsFor(route)}
         route={route}
       />
+      <ConfirmDialog
+        body={`Your trip to ${trip.active?.destination.label ?? trip.recovery?.destination.label ?? 'your destination'} will end, and this ride will start.`}
+        confirmLabel="Start new trip"
+        destructive={true}
+        onCancel={() => setGoOverTrip(null)}
+        onConfirm={() => {
+          if (!goOverTrip) return;
+          setApprovedRide(goOverTrip.request);
+          setActiveView(goOverTrip);
+          setGoOverTrip(null);
+        }}
+        testID="go-new-trip-confirm"
+        title="Start a new trip?"
+        visible={goOverTrip !== null}
+      />
+      </>
+    );
+  }
+
+  if (activeView.name === 'rideGuide') {
+    const { request } = activeView;
+    const rideTrip = trip.status === 'active' && trip.active && resumeGuidance && isRideGuideTrip(request, trip.active.itinerary.id)
+      ? { itinerary: trip.active.itinerary, guidance: resumeGuidance }
+      : null;
+    return screen(
+      <>
+        <RideGuideView
+          timing={rideTrip ? activeTiming : null}
+          disruption={rideTrip ? disruptions.notice : null}
+          onDismissDisruption={disruptions.dismiss}
+          follow={rideTrip ? liveFollow : null}
+          live={rideTrip}
+          onBack={closeCurrentView}
+          onEnd={() => {
+            void endTrip().then((ended) => {
+              if (ended) closeCurrentView();
+            });
+          }}
+          onStart={(itinerary) => void startRide(itinerary, request)}
+          request={request}
+          riderLocation={riderLocation(location, locationStatus)}
+        />
+        {tripStartDialogs}
+      </>,
     );
   }
 
@@ -921,47 +1345,26 @@ export function HomeScreen() {
           criteria={activeView.criteria}
           isDestinationSaved={isPlaceSaved(destinationPlaceOf(activeView.criteria))}
           locationPending={locationStatus === 'loading'}
+          mapCamera={activeView.mapCamera}
           onBack={closeResults}
-          onChangeCriteria={(criteria) => setActiveView({ ...activeView, criteria })}
-          onChangeTripTime={setTripTime}
+          onChangeCriteria={(criteria) => setActiveView({ ...activeView, criteria, mapCamera: null })}
+          onChangeTripTime={(choice) => {
+            setTripTime(choice);
+            if (activeView.mapCamera) setActiveView({ ...activeView, mapCamera: null });
+          }}
           onCloseTrip={closePlannedTrip}
-          onEditEndpoint={(field) => setActiveView({ name: 'search', editing: { field, results: activeView } })}
+          onEditEndpoint={(field, mapCamera) => setActiveView({ name: 'search', editing: { field, results: { ...activeView, mapCamera } } })}
           onOpenTrip={showPlannedTrip}
-          onStartTrip={startPlannedTrip}
+          onStartTrip={(itinerary) => void startPlannedTrip(itinerary)}
+          // Only real GPS counts as being on the way; another trip under way still asks first.
+          followFix={rideFixFrom(navigationFix, Boolean(navigationStale))}
+          onAutoStartTrip={(itinerary) => void startPlannedTrip(itinerary, true)}
           onToggleSaveDestination={() => toggleSavedPlace(destinationPlaceOf(activeView.criteria))}
           riderLocation={riderLocation(location, locationStatus)}
           selectedItinerary={selectedTrip?.itinerary ?? null}
           tripTime={tripTime}
         />
-        <ConfirmDialog
-          body="Your current trip will end, then this exact departure will start."
-          confirmLabel="Replace trip"
-          destructive={true}
-          onCancel={cancelReplacement}
-          onConfirm={() => {
-            void confirmReplacement().then((replaced) => {
-              if (!replaced) {
-                setTripStartFailed(true);
-                return;
-              }
-              setSelectedTrip(null);
-              setActiveView({ name: 'enroute' });
-            });
-          }}
-          testID="replace-active-trip-confirm"
-          title="Replace your active trip?"
-          visible={trip.pendingReplacement !== null}
-        />
-        <ConfirmDialog
-          body="Your active trip could not be saved on this device. Nothing was replaced. Please try again."
-          cancelLabel="Close"
-          confirmLabel="OK"
-          onCancel={() => setTripStartFailed(false)}
-          onConfirm={() => setTripStartFailed(false)}
-          testID="start-trip-error"
-          title="Couldn’t start this trip"
-          visible={tripStartFailed}
-        />
+        {tripStartDialogs}
       </>
     );
   }
@@ -978,28 +1381,21 @@ export function HomeScreen() {
   }
 
   if (activeView.name === 'admin') {
-    return screen(<AdminToolsView onBack={() => setActiveView({ name: 'profile' })} onPickMockLocation={() => setActiveView({ name: 'search', pickMockLocation: true })} />);
+    return screen(
+      <AdminToolsView
+        onBack={() => setActiveView({ name: 'profile' })}
+        onPickMockLocation={() => setActiveView({ name: 'search', pickMockLocation: true })}
+        onPreviewPopup={(popup) => {
+          setPopupPreview(popup);
+          showHome();
+        }}
+      />,
+    );
   }
 
   // Inside the sheet's scroller, so the browser moves them with the sheet, as on Route View.
   const homeMapButtons = (
-    <View pointerEvents="box-none" style={styles.locationButton}>
-          {mapOrientation.rotated ? (
-            <PressableScale
-              accessibilityHint="Turns the map back to north-up"
-              accessibilityLabel="Reorient map to north"
-              accessibilityRole="button"
-              onPress={() => setReorientRequest((count) => count + 1)}
-              style={styles.reorientButton}
-              testID="reorient-map"
-            >
-              {/* The needle's red end points at true north on the rotated map. */}
-              <View style={[styles.compassNeedle, { transform: [{ rotate: `${-mapOrientation.heading}deg` }] }]} testID="reorient-needle">
-                <View style={styles.needleNorth} />
-                <View style={styles.needleSouth} />
-              </View>
-            </PressableScale>
-          ) : null}
+    <View pointerEvents="box-none" style={[styles.locationButton, thumb.anchor(16), { bottom: 14 + thumb.mapBottomClearance }]}>
           <CurrentLocationButton
             loading={locationStatus === 'loading'}
             onPress={() => {
@@ -1011,38 +1407,60 @@ export function HomeScreen() {
             }}
             selected={isLocationCentered}
           />
+          <MapCompassButton />
     </View>
   );
 
   const homeMap = (
       <>
-        {/* The map stays fixed while the sheet scrolls over it; its fixed height keeps the legal credits above the resting sheet. */}
-        <View style={{ position: 'absolute', top: 0, left: 0, right: 0, height: mapHeight }} testID="home-map-viewport">
-        <GoogleMapView
+        {/* The map stays fixed while the sheet scrolls over it, filling the window TransitSheet gives it, which reaches below the resting sheet for a sheet dragged lower.
+            The map's credit must stay visible: on phones the bottom padding lifts it above the resting sheet; on web TransitSheet ends the map's window at the sheet's edge. */}
+        <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} testID="home-map-viewport">
+        <HomeMap
           initialCamera={homeCamera}
           lines={mapLines}
           location={location}
           onCameraChange={setHomeCamera}
           onLongPress={isAdmin ? setPendingMockPoint : undefined}
-          onPress={overlays.tapCoords ? setTappedPoint : undefined}
+          onPress={overlays.tapCoords || mapStop ? (point) => {
+            // A tap off the stop puts its pill away.
+            setMapStop(null);
+            if (overlays.tapCoords) setTappedPoint(point);
+          } : undefined}
+          onOpenStop={setStopRoutesFor}
+          onStopPress={setMapStop}
+          selectedStop={mapStop}
           onUserMoveEnd={setSearchCenter}
-          onUserPan={() => setIsLocationCentered(false)}
-          onOrientationChange={setMapOrientation}
+          onUserPan={() => {
+            setIsLocationCentered(false);
+            setRiderMovedMap(true);
+          }}
           onSavedLocationPress={openSavedLocationFromMap}
-          padding={{ top: homeHeaderInset, bottom: 0 }}
+          // The sheet's own cover is added as it moves (TransitSheet, mapSheetInset.ts).
+          padding={{ top: homeHeaderInset }}
           recenterRequest={recenterRequest}
-          reorientRequest={reorientRequest}
           savedLocations={savedLocations}
+          locating={locationStatus === 'loading'}
+          locationKnown={locationStatus === 'located'}
           simulatedLocation={locationMocked}
         />
         </View>
+        <MapControlButton
+          accessibilityLabel="Map routes"
+          icon="modes"
+          onPress={() => setLayersOpen(true)}
+          selected={layersOn}
+          style={[styles.layersButton, { top: layersButtonTop }, thumb.anchor(20)]}
+          testID="line-layers-button"
+        />
         {searchCenter ? (
           // Fixed at the center of the visible map (below the header, above the resting sheet):
           // the point Nearby is currently searching around.
-          <View
+          // It moves with the sheet, as the map's center does (mapSheetInset.ts).
+          <Animated.View
             accessibilityLabel="Searching nearby transit around the map center"
             pointerEvents="none"
-            style={[styles.searchCenter, { top: (homeHeaderInset + mapHeight) / 2 - SEARCH_CENTER_SIZE / 2 }]}
+            style={[styles.searchCenter, { top: (homeHeaderInset + mapHeight) / 2 - SEARCH_CENTER_SIZE / 2, transform: [{ translateY: searchCenterShift }] }]}
             testID="search-center"
           />
         ) : null}
@@ -1053,8 +1471,7 @@ export function HomeScreen() {
     <View style={styles.viewport}>
       <ThemedStatusBar />
       <View style={styles.screen}>
-        {Platform.OS === 'web' ? null : homeMap}
-        {locationStatus !== 'located' ? (
+        {showLocationNotice ? (
           <View pointerEvents="none" style={[styles.locationStatusPill, { top: homeHeaderInset }]}>
             <View style={styles.locationStatusBadge}>
               {locationStatus === 'loading' ? <ActivityIndicator color="#FFFFFF" size="small" /> : null}
@@ -1090,40 +1507,58 @@ export function HomeScreen() {
               onProfilePress={() => setActiveView({ name: 'profile' })}
               onSearchPress={showSearch}
             />
-            {hasResumableTrip ? (
-              <View style={styles.resumeCardWrap}>
-                <ResumeTripCard
-                  destination={trip.active?.destination.label ?? trip.recovery?.destination.label ?? 'destination'}
-                  instruction={resumeGuidance?.currentAction ?? (trip.status === 'recovery' ? 'Exact route needs recovery' : undefined)}
-                  onResume={() => setActiveView({ name: 'enroute' })}
-                />
+            <View
+              onLayout={(event) => setUnderSearchTop(event.nativeEvent.layout.y)}
+              pointerEvents="box-none"
+              style={[styles.underSearch, { flexDirection: thumb.row }]}
+              testID="home-under-search"
+            >
+              <View pointerEvents="box-none" style={styles.underSearchContent}>
+                {hasResumableTrip ? (
+                  <ResumeTripCard
+                    destination={trip.active?.destination.label ?? trip.recovery?.destination.label ?? 'destination'}
+                    instruction={resumeGuidance?.currentAction ?? (trip.status === 'recovery' ? 'Exact route needs recovery' : undefined)}
+                    onResume={() => setActiveView(tripView)}
+                  />
+                ) : null}
               </View>
-            ) : null}
-            {/* An occasional ask (feedback or a tip) beside the line layers button, under the profile button. */}
-            <View pointerEvents="box-none" style={styles.underSearch}>
-              {nudge.kind ? <NudgeBanner kind={nudge.kind} onAct={nudge.act} onDismiss={nudge.dismiss} style={styles.nudge} /> : <View pointerEvents="none" style={styles.nudge} />}
-              <Animated.View style={{ opacity: layersButtonOpacity, transform: [{ translateX: layersButtonTranslateX }] }} testID="line-layers-wrap">
-                <MapControlButton
-                  accessibilityLabel="Lines on the map"
-                  icon="modes"
-                  onPress={() => setLayersOpen(true)}
-                  selected={lineChoice.groups.length > 0 || lineChoice.routes.length > 0}
-                  style={styles.layersButton}
-                  testID="line-layers-button"
-                />
-              </Animated.View>
+              {/* Room for the line layers button, which is drawn with the map (see homeMap). */}
+              <View pointerEvents="none" style={[styles.layersSlot, thumb.edgeMargin(4)]} />
             </View>
+            {/* One popup at a time: places first for a new account, then a holiday reminder, then the occasional ask. */}
+            {systemNotice.notice && !popupPreview ? <SystemNoticeBanner notice={systemNotice.notice} onDismiss={systemNotice.dismiss} /> : null}
+            {popupPreview === 'holiday' ? <SystemNoticeBanner notice={PREVIEW_NOTICE} onDismiss={() => setPopupPreview(null)} /> : null}
+            {popupPreview === 'arrival' ? <SupportCard onDismiss={() => setPopupPreview(null)} onDonate={() => setPopupPreview(null)} /> : null}
+            {popupPreview === 'support' ? (
+              <SupportPopup onDismiss={() => setPopupPreview(null)} onFeedback={() => setPopupPreview(null)} onNeverAsk={() => setPopupPreview(null)} onSupport={() => setPopupPreview(null)} />
+            ) : null}
+            {/* The occasional ask to support Pathly or share feedback, once the rider has used it a while. */}
+            {supportPopup.visible && !systemNotice.notice && !popupPreview ? (
+              <SupportPopup
+                onDismiss={supportPopup.dismiss}
+                onFeedback={supportPopup.feedback}
+                onNeverAsk={() => {
+                  supportPopup.hide();
+                  // The Settings switch (Notifications -> Feedback & support popups) can turn them back on.
+                  updatePreferences({ supportPrompts: false });
+                }}
+                onSupport={supportPopup.support}
+              />
+            ) : null}
           </View>
         </SafeAreaView>
 
+        <MapBearingContext.Provider value={mapBearing}>
         <TransitSheet
           activeTab={homeTab}
           findRoute={findRoute}
           mapButtons={homeMapButtons}
-          webMap={Platform.OS === 'web' ? homeMap : undefined}
+          webMap={homeMap}
           mapHeight={mapHeight}
           nearbyRoutes={nearbyRoutes}
           nearbyStatus={nearbyStatus.status}
+          // Only when the area changed (panned away, or back): a GPS step keeps its cards undimmed.
+          nearbyUpdating={nearbyStatus.status === 'loaded' && nearbyStatus.refreshing === true && (exploring || nearbyStatus.explored === true)}
           onAddSavedPlace={uid ? () => addSavedPlace('favorites') : undefined}
           onOpenSavedLocation={openSavedLocation}
           onOpenRoute={openRoute}
@@ -1134,20 +1569,11 @@ export function HomeScreen() {
           savedRouteIds={savedRouteIds}
           scrollY={homeScrollY}
         />
+        </MapBearingContext.Provider>
         {savePlaceSheet}
-        {placesPrompt.show && !saveRequest ? (
-          <SetPlacesPrompt onDone={placesPrompt.dismiss} onSet={(label) => addSavedPlace('home', label)} places={savedLocations} />
-        ) : null}
-        <LineLayersSheet choice={lineChoice} lines={layerCandidates} onChange={changeLineChoice} onClose={() => setLayersOpen(false)} visible={layersOpen} />
-        <SavedPlaceDetailsSheet
-          onClose={() => setMapPlaces([])}
-          onEdit={uid ? (place) => {
-            setMapPlaces([]);
-            editSavedPlace(place);
-          } : undefined}
-          onGo={goToSavedPlaceFromMap}
-          places={mapPlaces}
-        />
+        <Toast message={actionFeedback?.uid === uid ? actionFeedback : null} onHidden={() => setActionFeedback(null)} />
+        {/* Admin tools' preview of a new account's onboarding (it saves for real). */}
+        {popupPreview === 'onboarding' ? <View style={styles.onboardingPreview} testID="home-onboarding-preview"><OnboardingScreen onDone={() => setPopupPreview(null)} /></View> : null}
         <ConfirmDialog
           body={`You made it to ${arrivedDestination ?? 'your destination'}.`}
           confirmLabel="Done"
@@ -1173,56 +1599,19 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     left: 0,
     zIndex: 30,
   },
+  // Admin tools' onboarding preview: a whole page, so above the header (30) and the sheet.
+  onboardingPreview: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 40, elevation: 40 },
   header: { paddingTop: 10, paddingHorizontal: 16 },
-  resumeCardWrap: { marginTop: 8 },
-  // Centered under the 54 px profile button.
-  underSearch: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 10 },
-  nudge: { flex: 1 },
-  layersButton: { marginRight: 4 },
+  underSearch: { alignItems: 'flex-start', gap: 10, marginTop: 10 },
+  underSearchContent: { flex: 1, minWidth: 0 },
+  layersSlot: { width: MAP_CONTROL_SIZE, height: MAP_CONTROL_SIZE },
+  layersButton: { position: 'absolute' },
   locationButton: {
     position: 'absolute',
-    right: 16,
-    bottom: 14,
     zIndex: 4,
     elevation: 4,
     alignItems: 'center',
-    gap: 10,
-  },
-  reorientButton: {
-    width: 40,
-    height: 40,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 20,
-    backgroundColor: colors.surface,
-    shadowColor: colors.shadow,
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.18,
-    shadowRadius: 8,
-    elevation: 5,
-  },
-  compassNeedle: {
-    alignItems: 'center',
-  },
-  needleNorth: {
-    width: 0,
-    height: 0,
-    borderLeftWidth: 5,
-    borderRightWidth: 5,
-    borderBottomWidth: 12,
-    borderLeftColor: 'transparent',
-    borderRightColor: 'transparent',
-    borderBottomColor: colors.red,
-  },
-  needleSouth: {
-    width: 0,
-    height: 0,
-    borderLeftWidth: 5,
-    borderRightWidth: 5,
-    borderTopWidth: 12,
-    borderLeftColor: 'transparent',
-    borderRightColor: 'transparent',
-    borderTopColor: colors.mutedInk,
+    flexDirection: 'column-reverse', gap: 10,
   },
   tapCoords: { position: 'absolute', alignSelf: 'center', paddingVertical: 8, paddingHorizontal: 14, borderRadius: radii.pill, backgroundColor: colors.ink, zIndex: 4 },
   tapCoordsText: { color: colors.surface, fontFamily: fontFamilies.bold, fontSize: 13 },
@@ -1249,7 +1638,8 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     zIndex: 20,
     flexDirection: 'row',
     justifyContent: 'center',
-    paddingHorizontal: 20,
+    // Clears the map buttons at either side, on the narrowest phones too.
+    paddingHorizontal: 68,
   },
   locationStatusBadge: {
     flexDirection: 'row',

@@ -1,9 +1,9 @@
 import { fireEvent, render } from '@testing-library/react-native';
 
-import { subwayExpressLine } from '../src/components/RouteBadge';
+import { lineInWords, subwayExpressLine } from '../src/data/subwayExpress';
 import { SavePlaceSheet } from '../src/components/SavePlaceSheet';
-import { savedLocationIcon, savedPlaceLines } from '../src/components/SavedPlacesStrip';
-import { addressAfterName } from '../src/data/placesSearch';
+import { savedLocationIcon, savedPlaceLines } from '../src/components/FavoritesStrip';
+import { addressAfterHeading, addressAfterName } from '../src/data/placesSearch';
 import { findLabeledLocation, placeToLocation, sortSavedLocations, type SavedLocation } from '../src/data/userData';
 import { AppSettingsProvider } from '../src/theme/AppSettings';
 
@@ -12,6 +12,15 @@ const saved = (id: string, title: string, subtitle: string, extra: { label?: str
   id,
   address: { ...placeToLocation(place(id, title, subtitle), 'Destination'), ...extra },
   dateSaved: null,
+});
+
+describe("trip details' arrival address", () => {
+  it('leaves out the street the heading already names', () => {
+    expect(addressAfterHeading('123 William Street', '123 William St, New York, NY 10038, USA')).toBe('New York, NY 10038');
+    expect(addressAfterHeading('William Street', '123 William St, New York, NY 10038')).toBe('New York, NY 10038');
+    expect(addressAfterHeading('123 William St', '123 William St')).toBe('');
+    expect(addressAfterHeading('Stony Brook University', '100 Nicolls Rd, Stony Brook, NY 11794')).toBe('100 Nicolls Rd, Stony Brook, NY 11794');
+  });
 });
 
 describe('search result second lines', () => {
@@ -30,6 +39,8 @@ describe('subway express badges', () => {
   it('reads the MTA express variants as their line', () => {
     expect(subwayExpressLine('FX')).toBe('F');
     expect(subwayExpressLine('6X')).toBe('6');
+    // Where there's no diamond to draw, in words.
+    expect(['6X', 'FX', '6', 'Q44+'].map(lineInWords)).toEqual(['6 express', 'F express', '6', 'Q44+']);
     expect(subwayExpressLine('F')).toBeNull();
     expect(subwayExpressLine('SIR')).toBeNull();
   });

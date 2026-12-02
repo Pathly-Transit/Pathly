@@ -1,13 +1,11 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
 
 const withoutLines = ({ lines: _lines, ...fare }) => fare;
 
 const { createFareEstimator, isLirrPeak, lirrFareCents } = require('../lib/tripFares');
 const { loadAgencyStaticData } = require('../lib/gtfsStaticData');
-const { normalizeRoutesResponse } = require('../lib/tripPlanning');
+const { itineraryFare } = require('../lib/tripPlanning');
 
 const lirrStops = loadAgencyStaticData('lirr').stopsById;
 const estimate = createFareEstimator(lirrStops.values());
@@ -18,7 +16,7 @@ const station = (name) => {
 };
 const SOMEWHERE = { lat: 40.86, lng: -73.2 };
 
-/** A transit leg as planTrip's normalizer produces it (only what fares read). */
+/** A transit leg as the trip planner produces it (only what fares read). */
 function leg(agency, { from = SOMEWHERE, to = SOMEWHERE, at, mode = 'bus', shortName = '1' }) {
   return { kind: 'transit', mode, agency: { name: agency }, line: { name: shortName, shortName }, from: { name: 'A', location: from, time: at }, to: { name: 'B', location: to, time: at }, stopCount: 1, durationSeconds: 600, path: [] };
 }
@@ -67,6 +65,7 @@ test('subway plus local bus is one $3.00 fare; express buses cost $7.25', () => 
 
 test('an unknown agency or an unmatched LIRR stop leaves the fare unknown', () => {
   assert.equal(estimate([leg('Hampton Jitney', { at: OFF_PEAK })]), undefined);
+  assert.equal(estimate([leg('Metro-North Railroad', { at: OFF_PEAK, mode: 'rail' })]), undefined);
   assert.equal(estimate([leg(LIRR, { from: { lat: 40.5, lng: -73 }, to: station('Penn Station'), at: OFF_PEAK, mode: 'rail' })]), undefined);
 });
 
@@ -93,12 +92,17 @@ test('every LIRR passenger station has a fare zone', () => {
   assert.deepEqual(unmatched.map((stop) => stop.name), ['Hillside Facility'], 'only the employee-only facility has no fare');
 });
 
-test('every recorded itinerary gets a fare', () => {
-  for (const name of ['routes-sbu-penn.json', 'routes-sbu-mall.json']) {
-    const raw = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', name), 'utf8'));
-    const itineraries = normalizeRoutesResponse(raw, '2026-10-14T12:30:00Z', 'Destination', estimate);
-    assert.ok(itineraries.every((itinerary) => itinerary.fare?.estimated === true), name);
-  }
+test('a planned trip on the subway, a bus, and the LIRR gets one fare with its discounts', () => {
+  const trip = [
+    leg('Suffolk County Transit - Central', { at: OFF_PEAK, shortName: '51' }),
+    leg(LIRR, { from: station('Ronkonkoma'), to: station('Penn Station'), at: later(OFF_PEAK, 50), mode: 'rail' }),
+    leg('MTA New York City Transit', { at: later(OFF_PEAK, 140), mode: 'subway', shortName: 'A' }),
+  ];
+  const fare = itineraryFare(trip, OFF_PEAK, estimate);
+  assert.equal(fare.cents, 225 + 1600 + 300);
+  assert.equal(fare.estimated, true);
+  assert.ok(fare.reduced.cents < fare.cents);
+  assert.equal(fare.lines.length, 3);
 });
 
 test('MTA buses: SBS is a local fare, SIM express buses cost $7.25', () => {
@@ -174,5 +178,40 @@ describe('student and low-income fares', () => {
 
   it('says when a line has no discount', () => {
     assert.match(estimate([ride(SUFFOLK)], at, 'fairFares').lines[0].note, /No discount/);
+  });
+});
+
+const named = (step, from, to) => ({ ...step, from: { ...step.from, name: from }, to: { ...step.to, name: to } });
+
+test('PATH is its own fare, once however many of its trains are taken', () => {
+  const path = (at) => leg('Port Authority Trans-Hudson Corporation', { at, mode: 'subway', shortName: 'PATH' });
+  assert.equal(estimate([path(OFF_PEAK)]).cents, 325);
+  assert.equal(estimate([path(OFF_PEAK), path(later(OFF_PEAK, 20))]).cents, 325);
+  assert.equal(estimate([path('2027-02-01T15:00:00Z')]).cents, 350);
+  assert.equal(estimate([path(OFF_PEAK), leg('MTA New York City Transit', { at: later(OFF_PEAK, 30), mode: 'subway', shortName: 'E' })]).cents, 625);
+});
+
+test('Metro-North costs its zone chart: peak, off-peak, and between stations on one line', () => {
+  const { metroNorthFare } = require('../lib/metroNorthFares');
+  const ride = (from, to, at, reduced = false) => metroNorthFare({ from, to, departs: at, arrives: later(at, 40), reduced });
+  assert.equal(ride('White Plains', 'Grand Central', PEAK).kind, 'peak');
+  assert.equal(ride('White Plains', 'Grand Central', OFF_PEAK).kind, 'off-peak');
+  assert.ok(ride('White Plains', 'Grand Central', OFF_PEAK).cents < ride('White Plains', 'Grand Central', PEAK).cents);
+  assert.ok(ride('White Plains', 'Grand Central', PEAK, true).cents <= ride('White Plains', 'Grand Central', PEAK).cents / 2);
+  assert.equal(ride('White Plains', 'Scarsdale', PEAK).kind, 'intermediate');
+  // Changing lines in the city has no published fare.
+  assert.equal(ride('Scarsdale', 'Yonkers', PEAK), undefined);
+  const steps = [named(leg('Metro-North Railroad', { at: OFF_PEAK, mode: 'rail' }), 'White Plains', 'Grand Central')];
+  assert.equal(estimate(steps).cents, ride('White Plains', 'Grand Central', OFF_PEAK).cents);
+});
+
+test('every Metro-North station has a fare zone, and its tables cover every pair of zones', () => {
+  const { hasMetroNorthZone, metroNorthTablesForTests } = require('../lib/metroNorthFares');
+  const stops = [...loadAgencyStaticData('metronorth').stopsById.values()].filter(({ name }) => !['Highbridge Yard', 'Springdale MW Facility'].includes(name.trim()));
+  assert.deepEqual(stops.filter(({ name }) => !hasMetroNorthZone(name)).map(({ name }) => name), []);
+  // The charts read the same both ways.
+  for (const table of metroNorthTablesForTests) table.forEach((row, a) => {
+    assert.equal(row.length, table.length);
+    row.forEach((cents, b) => assert.equal(cents, table[b][a], `row ${a}, column ${b}`));
   });
 });

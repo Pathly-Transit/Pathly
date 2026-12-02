@@ -12,3 +12,14 @@ describe('subway accessible stops', () => {
     ]), ['127', '127N', '127S', 'A41N']);
   });
 });
+
+describe('step-free planning', () => {
+  const { stepFreeStops, getAccessibleStops } = require('../lib/accessibleStops');
+  it('knows every bus and ferry stop is step-free, and which PATH stations are', async () => {
+    assert.equal(await stepFreeStops('nice'), null);
+    const path = await stepFreeStops('path');
+    assert.equal(path.has('26734'), true, 'World Trade Center');
+    assert.equal(path.has('26725'), false, '9th Street');
+    assert.equal((await getAccessibleStops('path')).stopIds.length, 9);
+  });
+});

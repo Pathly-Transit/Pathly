@@ -1,5 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+import { createTripSelectionIdentity, initialNavigationCursor, normalizeItinerary } from '../src/data/enrouteNavigation';
+import { rideGuideItinerary, type RideGuideRequest } from '../src/data/rideGuide';
+import type { TransitStep } from '../src/data/tripPlanning';
+
 import {
   ACTIVE_TRIP_MAX_AGE_MS,
   MAX_RECENT_TRIPS,
@@ -63,6 +67,34 @@ function document(uid: string, overrides: Partial<NavigationDocumentV1> = {}): N
   return { version: NAVIGATION_STORAGE_VERSION, uid, active: null, recents: [], ...overrides };
 }
 
+function rideActive(uid = 'alice', overrides: Partial<RideGuideRequest> = {}): ActiveTripResumeV1 {
+  const itinerary = rideGuideItinerary({
+    routeId: 'suffolk:51', directionIndex: 0, agency: 'Suffolk County Transit',
+    agencyId: 'suffolk', routeIdAtAgency: '51', directionId: 0,
+    mode: 'bus', routeName: 'Route 51', shortName: '51', color: '#C43D4B', headsign: 'Port Jefferson',
+    stops: [
+      { name: 'Main St', stopId: 'a', lat: 40.8, lon: -73.1, offsetMinutes: 10 },
+      { name: 'Elm Ave', stopId: 'b', lat: 40.81, lon: -73.1, offsetMinutes: 14 },
+      { name: 'Harbor', stopId: 'c', lat: 40.83, lon: -73.1, offsetMinutes: 30 },
+    ],
+    departures: [{ minutes: 6, live: true, delayMinutes: 0 }, { minutes: 26, live: false }], selectedDeparture: 0,
+    walk: { minutes: 3, path: [{ lat: 40.799, lon: -73.101 }, { lat: 40.8, lon: -73.1 }] },
+    notices: [], capturedAt: NOW,
+    ...overrides,
+  }, 2)!;
+  const transit = itinerary.steps.find((step): step is TransitStep => step.kind === 'transit')!;
+  const first = itinerary.steps[0]!;
+  const origin = { kind: 'coordinate' as const, label: first.kind === 'walk' ? 'Current location' : transit.from.name, point: first.kind === 'walk' ? first.path[0]! : transit.from.location, savedAt: NOW };
+  const destination = { kind: 'coordinate' as const, label: transit.to.name, point: transit.to.location, savedAt: NOW };
+  return {
+    ...active(uid), origin, destination,
+    request: { origin, destination, time: { mode: 'depart', at: itinerary.departureTime }, preference: 'fastest', modes: ['bus'] },
+    selection: createTripSelectionIdentity(itinerary),
+    cursor: initialNavigationCursor(normalizeItinerary(itinerary), NOW),
+    rideSnapshot: { version: 1, itinerary },
+  };
+}
+
 beforeEach(async () => {
   resetNavigationStorageForTests();
   await AsyncStorage.clear();
@@ -91,6 +123,21 @@ it('accepts optional trip-id evidence only when every entry is a string or null'
   const invalid = JSON.parse(JSON.stringify(withTripIds)) as Record<string, unknown>;
   (invalid.selection as Record<string, unknown>).tripIds = ['gtfs-1', 42];
   await AsyncStorage.setItem(navigationStorageKey('alice'), JSON.stringify(document('alice', { active: invalid as unknown as ActiveTripResumeV1 })));
+  expect((await readNavigationDocument('alice', NOW)).active).toBeNull();
+});
+
+it('persists ferry-only navigation and the independent ferry exclusion', async () => {
+  const ferryOnly = active('alice');
+  ferryOnly.request = { ...ferryOnly.request, modes: [] };
+  expect((await updateNavigationDocument('alice', (current) => ({ ...current, active: ferryOnly }), NOW)).active?.sessionId).toBe(ferryOnly.sessionId);
+  expect((await readNavigationDocument('alice', NOW)).active?.request.modes).toEqual([]);
+
+  const landOnly = active('alice');
+  landOnly.request = { ...landOnly.request, ferry: false };
+  await updateNavigationDocument('alice', (current) => ({ ...current, active: landOnly }), NOW);
+  expect((await readNavigationDocument('alice', NOW)).active?.request.ferry).toBe(false);
+
+  await updateNavigationDocument('alice', (current) => ({ ...current, active: { ...landOnly, request: { ...landOnly.request, modes: [] } } }), NOW);
   expect((await readNavigationDocument('alice', NOW)).active).toBeNull();
 });
 
@@ -202,4 +249,68 @@ it('completes once atomically and never serializes an itinerary or route geometr
   expect(duplicate.document.recents).toHaveLength(1);
   const serialized = (await AsyncStorage.getItem(navigationStorageKey('alice')))!;
   expect(serialized).not.toMatch(/"itinerary"|"steps"|"path"|"geometry"/);
+});
+
+it('round-trips a selected line ride but removes alternatives and stale provider status', async () => {
+  const saved = rideActive();
+  const itinerary = saved.rideSnapshot!.itinerary;
+  const transit = itinerary.steps.find((step): step is TransitStep => step.kind === 'transit')!;
+  itinerary.fare = { text: '$3', cents: 300, currency: 'USD', estimated: true };
+  transit.connection = { status: 'tight', spareSeconds: 30 };
+  transit.alerts = [{ id: 'old-alert', header: 'Old service alert', description: 'Do not persist mutable notices.' }];
+  transit.tripId = 'selected-service-1';
+  saved.selection = createTripSelectionIdentity(itinerary);
+
+  await updateNavigationDocument('alice', (current) => ({ ...current, active: saved }), NOW);
+  const restored = (await readNavigationDocument('alice', NOW)).active!;
+  const selected = restored.rideSnapshot!.itinerary;
+  const selectedTransit = selected.steps.find((step): step is TransitStep => step.kind === 'transit')!;
+  expect(selected).toEqual(expect.objectContaining({ id: itinerary.id, departureTime: itinerary.departureTime, arrivalTime: itinerary.arrivalTime }));
+  expect(selectedTransit).toEqual(expect.objectContaining({ from: transit.from, to: transit.to, path: transit.path, stops: transit.stops, tripId: 'selected-service-1', liveRoute: transit.liveRoute }));
+  expect(selectedTransit.departures).toBeUndefined();
+  expect(selectedTransit.live).toBeUndefined();
+  expect(selectedTransit.connection).toBeUndefined();
+  expect(selectedTransit.alerts).toBeUndefined();
+  expect(selected.fare).toBeUndefined();
+});
+
+it.each([
+  ['unsupported version', (saved: ActiveTripResumeV1) => { (saved.rideSnapshot as unknown as { version: number }).version = 2; }],
+  ['another selected ride', (saved: ActiveTripResumeV1) => { saved.rideSnapshot!.itinerary.id = 'ride:another-service'; }],
+  ['another departure', (saved: ActiveTripResumeV1) => { (saved.rideSnapshot!.itinerary.steps.at(-1) as TransitStep).from.time = new Date(NOW + 7 * 60_000).toISOString(); }],
+  ['another exit', (saved: ActiveTripResumeV1) => { (saved.rideSnapshot!.itinerary.steps.at(-1) as TransitStep).to.location.lat += 0.01; }],
+  ['coordinate endpoint mismatch', (saved: ActiveTripResumeV1) => { if (saved.destination.kind === 'coordinate') saved.destination.point = { lat: 40.9, lng: -73.1 }; }],
+  ['invalid path point', (saved: ActiveTripResumeV1) => { saved.rideSnapshot!.itinerary.steps[0]!.path[0]!.lat = 91; }],
+  ['negative walking distance', (saved: ActiveTripResumeV1) => { const walk = saved.rideSnapshot!.itinerary.steps[0]!; if (walk.kind === 'walk') walk.distanceMeters = -1; }],
+  ['backward stop time', (saved: ActiveTripResumeV1) => { (saved.rideSnapshot!.itinerary.steps.at(-1) as TransitStep).stops![0]!.time = new Date(NOW - 60_000).toISOString(); }],
+  ['invalid live direction', (saved: ActiveTripResumeV1) => { (saved.rideSnapshot!.itinerary.steps.at(-1) as TransitStep).liveRoute!.directionId = 9; }],
+  ['extra transit leg', (saved: ActiveTripResumeV1) => { saved.rideSnapshot!.itinerary.steps.push(structuredClone(saved.rideSnapshot!.itinerary.steps.at(-1)!)); }],
+] as const)('rejects a present line snapshot with %s', async (_name, mutate) => {
+  const saved = structuredClone(rideActive());
+  mutate(saved);
+  await AsyncStorage.setItem(navigationStorageKey('alice'), JSON.stringify(document('alice', { active: saved })));
+  expect((await readNavigationDocument('alice', NOW)).active).toBeNull();
+});
+
+it('accepts a line ride without a walk and preserves ferry mode', async () => {
+  const saved = rideActive('alice', { walk: null, mode: 'ferry' });
+  await updateNavigationDocument('alice', (current) => ({ ...current, active: saved }), NOW);
+  const restored = (await readNavigationDocument('alice', NOW)).active!;
+  expect(restored.rideSnapshot?.itinerary.steps).toHaveLength(1);
+  expect(restored.rideSnapshot?.itinerary.steps[0]).toMatchObject({ kind: 'transit', mode: 'ferry' });
+});
+
+it('applies account and expiry checks to line snapshots and leaves completed history lightweight', async () => {
+  await AsyncStorage.setItem(navigationStorageKey('alice'), JSON.stringify(document('bob', { active: rideActive('bob') })));
+  expect((await readNavigationDocument('alice', NOW)).active).toBeNull();
+
+  await updateNavigationDocument('alice', (current) => ({ ...current, active: rideActive() }), NOW);
+  expect((await readNavigationDocument('alice', NOW + ACTIVE_TRIP_MAX_AGE_MS + 1)).active).toBeNull();
+
+  await updateNavigationDocument('alice', (current) => ({ ...current, active: rideActive() }), NOW);
+  await completeNavigationSession('alice', 'session-1', 'ended-early', NOW + 1);
+  const completed = (await readNavigationDocument('alice', NOW + 1));
+  expect(completed.active).toBeNull();
+  expect(completed.recents).toHaveLength(1);
+  expect((await AsyncStorage.getItem(navigationStorageKey('alice')))).not.toMatch(/"rideSnapshot"|"itinerary"|"steps"|"path"/);
 });

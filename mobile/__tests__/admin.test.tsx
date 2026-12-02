@@ -10,6 +10,14 @@ import { DEBUG_STORAGE_KEY } from '../src/debug/DebugContext';
 jest.mock('react-native-safe-area-context', () => mockSafeAreaContext);
 jest.mock('@expo-google-fonts/nunito/useFonts', () => ({ useFonts: () => [true] }));
 // One deterministic Google place; no network in tests.
+// Opening search also calls planTrip to warm it (backendWarmup.test.tsx); here that call would pass for a plan.
+const mockWarmTripSearch = jest.fn();
+jest.mock('../src/data/backendWarmup', () => ({
+  ...jest.requireActual('../src/data/backendWarmup'),
+  warmBackend: () => undefined,
+  warmTripSearch: () => mockWarmTripSearch(),
+}));
+
 jest.mock('../src/data/placesSearch', () => {
   const terry = { id: 'terry-road-smithtown', title: '123 Terry Rd', subtitle: 'Smithtown, NY, USA' };
   return {
@@ -20,7 +28,7 @@ jest.mock('../src/data/placesSearch', () => {
   };
 });
 
-const mockAuthUser = (globalThis as unknown as { __mockAuthUser: { email: string } }).__mockAuthUser;
+const mockAuthUser = (globalThis as unknown as { __mockAuthUser: { email: string; emailVerified?: boolean } }).__mockAuthUser;
 const callableMock = (name: string) => (httpsCallable as jest.Mock)({}, name) as jest.Mock;
 const PENN = { latitude: 40.7506, longitude: -73.9935 };
 
@@ -45,6 +53,17 @@ it('shows no admin entry or banner to a rider, even with stored overrides', asyn
   expect(screen.queryByTestId('settings-row-admin')).toBeNull();
 });
 
+it.each([false, undefined])('hides admin tools and stored overrides when email ownership is %s', async (verified) => {
+  mockAuthUser.email = 'admin@gmail.com';
+  mockAuthUser.emailVerified = verified;
+  await AsyncStorage.setItem(DEBUG_STORAGE_KEY, JSON.stringify({ mockLocation: { label: 'Penn Station', ...PENN }, overlays: { ids: true, tapCoords: true } }));
+  const screen = render(<App />);
+  await act(async () => undefined);
+  expect(screen.queryByTestId('debug-banner')).toBeNull();
+  fireEvent.press(screen.getByTestId('profile-trigger'));
+  expect(screen.queryByTestId('settings-row-admin')).toBeNull();
+});
+
 it('migrates a legacy admin mock location to timestamped navigation evidence', async () => {
   mockAuthUser.email = 'admin@gmail.com';
   await AsyncStorage.setItem(DEBUG_STORAGE_KEY, JSON.stringify({ mockLocation: { label: 'Penn Station', ...PENN }, overlays: { ids: false, tapCoords: false } }));
@@ -57,7 +76,7 @@ it('migrates a legacy admin mock location to timestamped navigation evidence', a
     const stored = JSON.parse(raw ?? '{}') as { mockLocation?: { capturedAt?: number } };
     expect(stored.mockLocation?.capturedAt).toEqual(expect.any(Number));
   });
-  expect(screen.getByTestId('google-map-view').props.region).toMatchObject(PENN);
+  expect(screen.getByTestId('home-map').props.initialCamera.center).toMatchObject(PENN);
 });
 
 it('moves the map, Nearby, and trip planning to a mock location, and back when turned off', async () => {
@@ -70,10 +89,10 @@ it('moves the map, Nearby, and trip planning to a mock location, and back when t
   fireEvent.press(screen.getByTestId('admin-tools-back'));
   fireEvent.press(screen.getByTestId('profile-back'));
 
-  expect(within(screen.getByTestId('debug-banner')).getByText('Mock location · Penn Station')).toBeTruthy();
+  expect(within(screen.getByTestId('debug-banner')).getByText('Mock location: Penn Station')).toBeTruthy();
   // The map jumps to Penn Station and Nearby searches there.
   // The rebuilt home map opens on Penn Station, not where it was before.
-  expect(screen.getByTestId('google-map-view').props.region).toMatchObject(PENN);
+  expect(screen.getByTestId('home-map').props.initialCamera.center).toMatchObject(PENN);
   await waitFor(() => expect(callableMock('findNearbyTransit')).toHaveBeenCalledWith({ lat: PENN.latitude, lon: PENN.longitude }));
   // A real fix isn't needed: the location chip doesn't say it's unavailable.
   expect(screen.queryByText('Location unavailable — showing Stony Brook')).toBeNull();
@@ -90,23 +109,28 @@ it('moves the map, Nearby, and trip planning to a mock location, and back when t
   fireEvent.press(screen.getByTestId('debug-banner-location-off'));
   expect(screen.queryByTestId('debug-banner')).toBeNull();
   expect(await screen.findByText('Location unavailable — showing Stony Brook')).toBeTruthy();
+  // A brief heads-up, not a permanent banner.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+  });
+  expect(screen.queryByText('Location unavailable — showing Stony Brook')).toBeNull();
 });
 
 it('sets a mock location from a long press on the home map', async () => {
   mockAuthUser.email = 'admin@gmail.com';
   const screen = render(<App />);
   await act(async () => undefined);
-  fireEvent(screen.getByTestId('google-map-view'), 'longPress', { nativeEvent: { coordinate: { latitude: 40.70331, longitude: -74.00567 } } });
+  fireEvent(screen.getByTestId('home-map'), 'longPress', { latitude: 40.70331, longitude: -74.00567 });
   expect(screen.getByText('Use as mock location?')).toBeTruthy();
   fireEvent.press(screen.getByTestId('mock-location-confirm-confirm'));
-  expect(within(screen.getByTestId('debug-banner')).getByText('Mock location · Pinned spot (40.70331, -74.00567)')).toBeTruthy();
+  expect(within(screen.getByTestId('debug-banner')).getByText('Mock location: Pinned spot (40.70331, -74.00567)')).toBeTruthy();
   expect(screen.getByTestId('mock-location-marker', { includeHiddenElements: true })).toBeTruthy();
 });
 
 it("ignores long presses for a rider", async () => {
   const screen = render(<App />);
   await act(async () => undefined);
-  fireEvent(screen.getByTestId('google-map-view'), 'longPress', { nativeEvent: { coordinate: { latitude: 40.7, longitude: -74 } } });
+  fireEvent(screen.getByTestId('home-map'), 'longPress', { latitude: 40.7, longitude: -74 });
   expect(screen.queryByText('Use as mock location?')).toBeNull();
 });
 
@@ -136,7 +160,7 @@ describe('mock time', () => {
     fireEvent.press(screen.getByTestId('admin-mock-location-stony-brook-university'));
     fireEvent.press(screen.getByTestId('admin-tools-back'));
     fireEvent.press(screen.getByTestId('profile-back'));
-    expect(within(screen.getByTestId('debug-banner')).getByText(/^Mock time · Thu, Oct 15, 2:3\d AM · live times stay real$/)).toBeTruthy();
+    expect(within(screen.getByTestId('debug-banner')).getByText(/^Mock time: Thu, Oct 15, 2:3\d AM\. Live times stay real$/)).toBeTruthy();
     fireEvent.press(screen.getByTestId('search-trigger'));
     fireEvent.changeText(screen.getByTestId('search-input'), '123 Terry Rd');
     fireEvent.press(await screen.findByTestId('search-result-terry-road-smithtown'));
@@ -165,17 +189,32 @@ describe('mock time', () => {
 });
 
 describe('Admin tools screen', () => {
+  it('hides the mock banners for screenshots while the mock location stays on', async () => {
+    mockAuthUser.email = 'admin@gmail.com';
+    const screen = render(<App />);
+    await act(async () => undefined);
+    await openAdminTools(screen);
+    fireEvent.press(screen.getByTestId('admin-mock-location-penn-station'));
+    fireEvent(screen.getByTestId('admin-hide-banners'), 'valueChange', true);
+    fireEvent.press(screen.getByTestId('admin-tools-back'));
+    fireEvent.press(screen.getByTestId('profile-back'));
+    expect(screen.queryByTestId('debug-banner')).toBeNull();
+    expect(JSON.parse((await AsyncStorage.getItem(DEBUG_STORAGE_KEY)) ?? '{}').mockLocation.label).toBe('Penn Station');
+  });
+
   it('shows every section, with backend status and rate limits', async () => {
     mockAuthUser.email = 'admin@gmail.com';
     const screen = render(<App />);
     await act(async () => undefined);
     await openAdminTools(screen);
-    for (const label of ['MOCK LOCATION', 'MOCK TIME', 'BACKEND STATUS', 'RECENT REQUESTS', 'CACHES', 'OVERLAYS', 'RATE LIMITS']) {
-      expect(screen.getByText(label)).toBeTruthy();
-    }
+    for (const label of ['Mock location', 'Mock time', 'Screenshots']) expect(screen.getByText(label)).toBeTruthy();
+    fireEvent.press(screen.getByTestId('admin-tab-display'));
+    for (const label of ['Overlays', 'Popups']) expect(screen.getByText(label)).toBeTruthy();
+    fireEvent.press(screen.getByTestId('admin-tab-backend'));
+    for (const label of ['Backend status', 'Recent requests', 'Caches', 'Rate limits']) expect(screen.getByText(label)).toBeTruthy();
     const lirr = await screen.findByTestId('admin-status-lirr');
-    expect(within(lirr).getByText('Timetable abcdef12 · 6 h old')).toBeTruthy();
-    expect(within(lirr).getByText('Live feed OK · 120 ms')).toBeTruthy();
+    expect(within(lirr).getByText('Timetable abcdef12, 6 h old')).toBeTruthy();
+    expect(within(lirr).getByText('Live feed OK, 120 ms')).toBeTruthy();
     expect(within(screen.getByTestId('admin-status-nice')).getByText('Live feed not configured')).toBeTruthy();
     expect(within(screen.getByTestId('admin-rate-planTrip')).getByText('19 of 20 per minute left')).toBeTruthy();
     // The status check itself is in the request log.
@@ -193,6 +232,7 @@ describe('Admin tools screen', () => {
     const activeSessionKey = navigationStorageKey('test-uid');
     await AsyncStorage.setItem(activeSessionKey, '{"active":"demo"}');
     await AsyncStorage.setItem('pathly.future-durable.v1', '{}');
+    fireEvent.press(screen.getByTestId('admin-tab-backend'));
     fireEvent.press(screen.getByTestId('admin-clear-device-cache'));
     await waitFor(() => expect(screen.getByTestId('admin-feedback').props.children).toBe('Cleared 2 saved items from this device'));
     const keys = await AsyncStorage.getAllKeys();
@@ -208,6 +248,7 @@ describe('Admin tools screen', () => {
     const screen = render(<App />);
     await act(async () => undefined);
     await openAdminTools(screen);
+    fireEvent.press(screen.getByTestId('admin-tab-display'));
     fireEvent(screen.getByTestId('admin-overlay-ids'), 'valueChange', true);
     fireEvent.press(screen.getByTestId('admin-tools-back'));
     fireEvent.press(screen.getByTestId('profile-back'));
@@ -221,10 +262,11 @@ describe('Admin tools screen', () => {
     const screen = render(<App />);
     await act(async () => undefined);
     await openAdminTools(screen);
+    fireEvent.press(screen.getByTestId('admin-tab-display'));
     fireEvent(screen.getByTestId('admin-overlay-tap-coords'), 'valueChange', true);
     fireEvent.press(screen.getByTestId('admin-tools-back'));
     fireEvent.press(screen.getByTestId('profile-back'));
-    fireEvent(screen.getByTestId('google-map-view'), 'press', { nativeEvent: { coordinate: { latitude: 40.750521, longitude: -73.993451 } } });
+    fireEvent(screen.getByTestId('home-map'), 'press', { latitude: 40.750521, longitude: -73.993451 });
     expect(within(screen.getByTestId('map-tap-coords')).getByText('40.75052, -73.99345')).toBeTruthy();
     fireEvent.press(screen.getByTestId('map-tap-coords'));
     expect(screen.queryByTestId('map-tap-coords')).toBeNull();

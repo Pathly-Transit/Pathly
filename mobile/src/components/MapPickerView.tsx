@@ -5,13 +5,17 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import type { SearchPlace } from '../data/placesSearch';
 import { addressAt, type PinAddress } from '../data/reverseGeocode';
 import type { Coordinates } from '../hooks/useCurrentLocation';
+import { useThumbSide } from '../hooks/useThumbSide';
 import { ThemedStatusBar, useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
 import { typography } from '../theme/typography';
 import { CurrentLocationButton } from './CurrentLocationButton';
 import { DESTINATION_PIN_HEIGHT, DestinationPinMarker } from './DestinationPinMarker';
-import { GoogleMapView } from './GoogleMapView';
+import { HomeMap } from './HomeMap';
+import { MapBearingContext, useMapBearingStore } from '../map/mapBearing';
+import { MapCompassButton } from './MapCompassButton';
 import { MapControlButton } from './MapControlButton';
+import { MapLayersButton } from './MapExtras';
 import { PressableScale } from './PressableScale';
 import { radii } from '../theme/shape';
 
@@ -37,6 +41,8 @@ export function droppedPinPlace(point: Coordinates, address?: PinAddress | null)
 type MapPickerViewProps = {
   /** Where the map opens: the rider's location. */
   location: Coordinates;
+  /** `location` is a real fix, so the rider's dot is drawn there. */
+  locationKnown?: boolean;
   onCancel: () => void;
   onPick: (place: SearchPlace) => void;
 };
@@ -45,8 +51,9 @@ type MapPickerViewProps = {
  * "Choose on map": the rider moves the map under a fixed center pin, then sets that point as the
  * trip's start or destination.
  */
-export function MapPickerView({ location, onCancel, onPick }: MapPickerViewProps) {
+export function MapPickerView({ location, locationKnown = false, onCancel, onPick }: MapPickerViewProps) {
   const styles = useThemedStyles(createStyles);
+  const thumb = useThumbSide();
   const [center, setCenter] = useState<Coordinates>(location);
   const [recenterRequest, setRecenterRequest] = useState(0);
   const [bottomInset, setBottomInset] = useState(180);
@@ -78,6 +85,7 @@ export function MapPickerView({ location, onCancel, onPick }: MapPickerViewProps
     // Keyed on the rounded point, not the object (new on every camera event).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [centerKey]);
+  const mapBearing = useMapBearingStore();
   // Uses the address under the pin, waiting briefly if it's still being looked up.
   const pick = async () => {
     const point = center;
@@ -86,12 +94,14 @@ export function MapPickerView({ location, onCancel, onPick }: MapPickerViewProps
   };
   return (
     // Like every other page, a phone-width column centered on wide (web) screens.
+    <MapBearingContext.Provider value={mapBearing}>
     <View style={styles.viewport}>
       <View style={styles.screen} testID="map-picker">
         <ThemedStatusBar />
-        <GoogleMapView
+        <HomeMap
           initialCamera={{ latitude: location.latitude, longitude: location.longitude, zoom: 16 }}
           location={location}
+          locationKnown={locationKnown}
           padding={{ bottom: bottomInset }}
           onCameraChange={(camera) => setCenter({ latitude: camera.latitude, longitude: camera.longitude })}
           recenterRequest={recenterRequest}
@@ -104,8 +114,10 @@ export function MapPickerView({ location, onCancel, onPick }: MapPickerViewProps
         <SafeAreaView edges={['top']} pointerEvents="box-none" style={styles.topBar}>
           <MapControlButton accessibilityLabel="Back" icon="back" onPress={onCancel} testID="map-picker-back" />
         </SafeAreaView>
-        <View style={[styles.locateButton, { bottom: bottomInset + 16 }]}>
+        <View style={[styles.locateButton, thumb.anchor(16), { bottom: bottomInset + 16 + thumb.mapBottomClearance }]}>
           <CurrentLocationButton onPress={() => setRecenterRequest((count) => count + 1)} selected={false} testID="map-picker-locate" />
+          <MapLayersButton />
+          <MapCompassButton />
         </View>
         <SafeAreaView edges={['bottom']} pointerEvents="box-none" onLayout={(event) => setBottomInset(event.nativeEvent.layout.height)} style={styles.bottomBar}>
           <View style={styles.card}>
@@ -120,6 +132,7 @@ export function MapPickerView({ location, onCancel, onPick }: MapPickerViewProps
         </SafeAreaView>
       </View>
     </View>
+    </MapBearingContext.Provider>
   );
 }
 
@@ -147,7 +160,7 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     paddingHorizontal: 14,
     paddingTop: 8,
   },
-  locateButton: { position: 'absolute', right: 16 },
+  locateButton: { position: 'absolute', flexDirection: 'column-reverse', gap: 10 },
   bottomBar: { position: 'absolute', left: 0, right: 0, bottom: 0 },
   card: {
     gap: 12,

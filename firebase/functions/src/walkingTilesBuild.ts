@@ -11,8 +11,11 @@ import {
   type WalkingManifest,
 } from './walkingGraph';
 
-/** A walkable connection between nodes `a` and `b` (indexes into the node list), both ways. */
-export type WalkingEdge = { a: number; b: number; meters: number };
+/**
+ * A walkable connection between nodes `a` and `b` (indexes into the node list), both ways. `cost`
+ * (its meters unless given) is what walks minimize: see walkingGraph.ts.
+ */
+export type WalkingEdge = { a: number; b: number; meters: number; cost?: number };
 
 /**
  * Cuts a walking graph into walkingGraph.ts's tiles and writes them, with manifest.json, to
@@ -22,7 +25,7 @@ export function writeWalkingTiles(
   dir: string,
   nodes: readonly { lat: number; lon: number }[],
   edges: readonly WalkingEdge[],
-  meta: { source?: string } = {},
+  meta: { source?: string; credits?: readonly string[] } = {},
 ): { tiles: number; nodes: number; edges: number; bytes: number } {
   // Each node's home tile and index there.
   const globalId = new Float64Array(nodes.length);
@@ -36,12 +39,13 @@ export function writeWalkingTiles(
     list.push(index);
   });
 
-  const adjacency: { to: number; meters: number }[][] = nodes.map(() => []);
+  const adjacency: { to: number; meters: number; cost: number }[][] = nodes.map(() => []);
   for (const edge of edges) {
     if (edge.a === edge.b) continue;
     const meters = Math.max(1, Math.min(65_535, Math.round(edge.meters)));
-    adjacency[edge.a]!.push({ to: edge.b, meters });
-    adjacency[edge.b]!.push({ to: edge.a, meters });
+    const cost = Math.max(meters, Math.min(65_535, Math.round(edge.cost ?? edge.meters)));
+    adjacency[edge.a]!.push({ to: edge.b, meters, cost });
+    adjacency[edge.b]!.push({ to: edge.a, meters, cost });
   }
 
   mkdirSync(dir, { recursive: true });
@@ -57,15 +61,17 @@ export function writeWalkingTiles(
       edgeStart: new Uint32Array(members.length + 1),
       edgeTarget: new Float64Array(edgeCount),
       edgeMeters: new Uint16Array(edgeCount),
+      edgeCost: new Uint16Array(edgeCount),
     };
     let edge = 0;
     members.forEach((index, local) => {
       tile.lat[local] = Math.round(nodes[index]!.lat * 1e6);
       tile.lon[local] = Math.round(nodes[index]!.lon * 1e6);
       tile.edgeStart[local] = edge;
-      for (const { to, meters } of adjacency[index]!) {
+      for (const { to, meters, cost } of adjacency[index]!) {
         tile.edgeTarget[edge] = globalId[to]!;
         tile.edgeMeters[edge] = meters;
+        tile.edgeCost[edge] = cost;
         edge += 1;
       }
     });
@@ -79,6 +85,8 @@ export function writeWalkingTiles(
     tileDegrees: WALKING_TILE_DEGREES,
     tiles: [...tileNodes.keys()].sort(),
     ...(meta.source ? { source: meta.source } : {}),
+    // The credits the graph's sources ask for wherever its walks show (build-walking-tiles.js --check holds the app's map to them).
+    credits: [...(meta.credits ?? [])],
     builtAt: new Date().toISOString(),
   };
   writeFileSync(join(dir, 'manifest.json'), `${JSON.stringify(manifest)}\n`);

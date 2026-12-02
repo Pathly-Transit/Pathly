@@ -1,11 +1,11 @@
 import { haversineMeters } from './geo';
-import { isNycFerry, isStatenIslandFerry, isSuffolk, LIRR_AGENCY } from './tripAgencies';
+import { metroNorthFare } from './metroNorthFares';
+import { isMetroNorth, isNycFerry, isPath, isStatenIslandFerry, isSuffolk, LIRR_AGENCY } from './tripAgencies';
 import type { GtfsStop } from './gtfsFeed';
 import type { FareEstimator, FareLine, TransitStep, TripFare } from './tripPlanning';
 
 /**
- * Fare estimates for itineraries Google can't price (it has no fares for the LIRR, NICE, or
- * Suffolk County Transit; it does price NYC subway and bus trips, and its fare always wins).
+ * Fares for every itinerary Pathly plans, from the agencies' published fare rules.
  *
  * Sources, all effective January 4, 2026:
  *   - LIRR: MTA/Long Island Rail Road Station Fares fare chart (https://www.mta.info/document/194866):
@@ -18,13 +18,19 @@ import type { FareEstimator, FareLine, TransitStep, TripFare } from './tripPlann
  *   - NYC Ferry: $4.50 one way, $5.00 from October 19, 2026 (NYCEDC board vote, September 2026),
  *     its own ticket with no transfers to or from other systems.
  *   - Staten Island Ferry: free (NYC DOT).
+ *   - Metro-North: the MTA's fare charts (metroNorthFares.ts).
+ *   - PATH: $3.25 from May 3, 2026, and $0.25 more on the first Sunday of January 2027, 2028 and 2029
+ *     (Port Authority, Approved_Fare_Changes_PATH.pdf), its own fare with no transfers to or from others.
  *
- * Reduced fares (65+, disability, Medicare), which Google never prices:
+ * Reduced fares (65+, disability, Medicare):
  *   - LIRR: the same chart's "One-Way Sr.Cit/Disabled/M'care" rows.
  *   - NYC Transit: $1.50 (MTA board, effective January 4, 2026). NICE: $1.50, half its base fare
  *     like the MTA's; NICE's own page wasn't current when this was written.
  *   - Suffolk: $0.75, plus the same $0.25 transfer ticket (GTFS fare_products.txt, WZ_RC_3).
  *   - NYC Ferry: $1.50 from October 19, 2026, for its discount program's members.
+ *   - Metro-North: the same charts' "Senior/Disabled/Medicare" rows. PATH: $1.60 from May 4, 2026 (amNY),
+ *     kept at half its single-ride fare; later years' aren't published yet, so they're worked out the
+ *     same way (half, rounded down to a dime).
  *   - NYC express bus: sources disagree, so a trip using one has no reduced estimate.
  *
  * Student and low-income fares. A system with no published discount for the rider stays at its full fare:
@@ -48,12 +54,22 @@ const NICE_STUDENT_CENTS = 225;
 /** NYC Ferry one-way: $4.50, then $5.00 from Sunday, October 19, 2026 (NYCEDC fare change). */
 const NYC_FERRY_FARE_CHANGE = Date.parse('2026-10-19T04:00:00Z');
 const nycFerryFareCents = (departsMs: number) => (departsMs >= NYC_FERRY_FARE_CHANGE ? 500 : 450);
+/** PATH's single ride and reduced fare, latest first. */
+const PATH_FARES: readonly { from: number; cents: number; reducedCents: number }[] = [
+  { from: Date.parse('2029-01-07T05:00:00Z'), cents: 400, reducedCents: 200 },
+  { from: Date.parse('2028-01-02T05:00:00Z'), cents: 375, reducedCents: 180 },
+  { from: Date.parse('2027-01-03T05:00:00Z'), cents: 350, reducedCents: 170 },
+  { from: 0, cents: 325, reducedCents: 160 },
+];
 const EXPRESS_BUS_FARE_CENTS = 725;
 const SUFFOLK_FARE_CENTS = 225;
 const SUFFOLK_TRANSFER_CENTS = 25;
 const TRANSFER_WINDOW_MS = 2 * 60 * 60 * 1000;
 // NYC express buses: X, BM, BxM, QM, and SIM routes.
 const EXPRESS_BUS = /^(X|BM|BxM|QM|SIM)\d/i;
+export const isExpressBus = (shortName: string | undefined) => EXPRESS_BUS.test(shortName ?? '');
+/** Subway trains boarded this near where the rider got off the last one: a change inside the station. */
+const SUBWAY_CHANGE_METERS = 300;
 
 const LIRR_ZONES = [1, 3, 4, 7, 9, 10, 12, 14] as const;
 type LirrZone = (typeof LIRR_ZONES)[number];
@@ -105,6 +121,9 @@ const LIRR_STATION_ZONES: Record<string, LirrZone> = Object.fromEntries(
   ] as [LirrZone, string[]][]).flatMap(([zone, names]) => names.map((name) => [name, zone])),
 );
 
+/** An LIRR station's fare zone, by its GTFS name; undefined for any other stop. */
+export const lirrZoneOf = (stationName: string): number | undefined => LIRR_STATION_ZONES[stationName];
+
 /** Google's stop for an LIRR leg is matched to the nearest LIRR station; names differ between the two. */
 const MAX_STATION_MATCH_METERS = 400;
 
@@ -146,7 +165,7 @@ function fareLineLabel(step: TransitStep, system: string): string {
 }
 
 /** Builds the estimator over the LIRR stations (GTFS stops), for matching Google's stops to zones. */
-export function createFareEstimator(lirrStops: Iterable<GtfsStop>): FareEstimator {
+export function createFareEstimator(lirrStops: Iterable<Pick<GtfsStop, 'name' | 'lat' | 'lon'>>): FareEstimator {
   const stations = [...lirrStops].filter((stop) => LIRR_STATION_ZONES[stop.name] !== undefined);
   const zoneAt = (location: { lat: number; lng: number }): LirrZone | undefined => {
     let best: { zone: LirrZone; meters: number } | undefined;
@@ -200,6 +219,30 @@ export function createFareEstimator(lirrStops: Iterable<GtfsStop>): FareEstimato
         continue;
       }
 
+      if (isMetroNorth(step.agency.name)) {
+        // A change of trains (at Stamford, say) is still one station-to-station ticket.
+        let last = index;
+        while (steps[last + 1] && isMetroNorth(steps[last + 1]!.agency.name)) last += 1;
+        const { to } = steps[last]!;
+        const fare = metroNorthFare({ from: step.from.name, to: to.name, departs: step.from.time, arrives: to.time, reduced });
+        if (!fare) return undefined;
+        cents += fare.cents;
+        const note = fare.kind === 'peak' ? 'Peak fare' : fare.kind === 'off-peak' ? 'Off-peak fare' : 'One-way fare';
+        addLine(`Metro-North, ${step.from.name.trim()} to ${to.name.trim()}`, fare.cents, reduced ? 'Reduced fare' : noDiscount(note));
+        index = last;
+        continue;
+      }
+
+      if (isPath(step.agency.name)) {
+        // Changing PATH trains inside its stations is one fare.
+        while (steps[index + 1] && isPath(steps[index + 1]!.agency.name)) index += 1;
+        const fare = PATH_FARES.find(({ from }) => departsMs >= from)!;
+        const pathCents = reduced ? fare.reducedCents : fare.cents;
+        cents += pathCents;
+        addLine('PATH', pathCents, reducedNote('Its own fare, with no transfers to other systems'));
+        continue;
+      }
+
       if (OMNY_AGENCIES.has(step.agency.name)) {
         const express = step.mode === 'bus' && EXPRESS_BUS.test(step.line.shortName ?? '');
         const nice = step.agency.name === 'Nassau Inter-County Express';
@@ -207,6 +250,13 @@ export function createFareEstimator(lirrStops: Iterable<GtfsStop>): FareEstimato
         // A free ride issues no transfer to pass on.
         if (k12 && !nice && !express) {
           addLine(label, 0, 'With a Student OMNY card, up to 4 free trips a day');
+          continue;
+        }
+        // Changing trains inside the subway is part of the same ride, however often, and keeps its transfer.
+        const previous = steps[index - 1];
+        if (step.mode === 'subway' && previous?.mode === 'subway' && previous.agency.name === step.agency.name
+          && haversineMeters(previous.to.location.lat, previous.to.location.lng, step.from.location.lat, step.from.location.lng) <= SUBWAY_CHANGE_METERS) {
+          addLine(label, 0, 'Free transfer between trains');
           continue;
         }
         if (transferValid && transfer!.system === 'omny' && !express) {

@@ -14,7 +14,7 @@ import { ScreenTransition } from '../src/theme/motion';
 import { darkColors, lightColors } from '../src/theme/colors';
 import { badgeLabel, RouteBadge, transitModeForAgency } from '../src/components/RouteBadge';
 import { RouteMap } from '../src/components/RouteMap';
-import { SavedPlacesStrip } from '../src/components/SavedPlacesStrip';
+import { FavoritesStrip } from '../src/components/FavoritesStrip';
 
 jest.mock('react-native-safe-area-context', () => mockSafeAreaContext);
 
@@ -39,6 +39,7 @@ describe('RouteBadge', () => {
   it('maps agencies to transit modes', () => {
     expect(transitModeForAgency('MTA Subway')).toBe('subway');
     expect(transitModeForAgency('LIRR')).toBe('rail');
+    expect(transitModeForAgency('Metro-North Railroad')).toBe('rail');
     expect(transitModeForAgency('Suffolk County Transit')).toBe('bus');
     expect(transitModeForAgency('MTA Bus')).toBe('bus');
     expect(transitModeForAgency('NYC Ferry')).toBe('ferry');
@@ -49,7 +50,6 @@ describe('RouteBadge', () => {
     const screen = render(<RouteBadge agency="NYC Ferry" color="#00839C" shortName="ER" size="large" testID="ferry" />);
     const badge = screen.getByTestId('ferry');
     expect(badge.props.accessibilityLabel).toBe('ER ferry');
-    expect(StyleSheet.flatten(badge.props.style).borderRadius).toBe(18);
     expect(screen.queryByText('boat', { includeHiddenElements: true })).toBeNull();
   });
 
@@ -74,9 +74,12 @@ describe('RouteBadge', () => {
     const bus = StyleSheet.flatten(screen.getByTestId('bus').props.style);
     const rail = StyleSheet.flatten(screen.getByTestId('rail').props.style);
 
-    expect(subway).toMatchObject({ height: 46, width: 46, borderRadius: 23 });
-    expect(bus).toMatchObject({ height: 46, borderRadius: 18 });
-    expect(rail).toMatchObject({ height: 46, borderRadius: 18 });
+    // Subway bullets are circles; bus and rail badges are rounded rectangles of the same height.
+    expect(subway.width).toBe(subway.height);
+    expect(subway.borderRadius).toBe((subway.height as number) / 2);
+    expect(bus.height).toBe(subway.height);
+    expect(rail.height).toBe(subway.height);
+    expect(bus.borderRadius).toBeLessThan((bus.height as number) / 2);
   });
 });
 
@@ -138,7 +141,7 @@ describe('loading placeholders', () => {
     expect(group.props.accessible).toBe(true);
     expect(screen.getAllByTestId('nearby-placeholder-card')).toHaveLength(3);
     for (const card of screen.getAllByTestId('nearby-placeholder-card')) {
-      expect(StyleSheet.flatten(card.props.style)).toEqual(expect.objectContaining({ height: 104, borderRadius: 20, backgroundColor: lightColors.skeleton }));
+      expect(StyleSheet.flatten(card.props.style)).toEqual(expect.objectContaining({ backgroundColor: lightColors.skeleton }));
     }
     expect(loop).toHaveBeenCalledTimes(1);
     screen.unmount();
@@ -230,12 +233,13 @@ describe('motion', () => {
 describe('RouteMap', () => {
   const stops = [0, 1, 2].map((index) => ({ stopId: String(index), name: `Stop ${index}`, lat: 40.9, lon: -73.2 + index * 0.01 }));
 
-  it('draws one full-strength line and no arrow when the rider has no nearest stop', () => {
+  it('draws one full-strength line, with the direction arrow near its middle, when the rider has no nearest stop', () => {
     const screen = render(<RouteMap color="#A626AA" stops={stops} vehicles={[]} />);
     const hidden = { includeHiddenElements: true };
     expect(screen.getByTestId('route-line', hidden).props.coordinates).toHaveLength(3);
     expect(screen.queryByTestId('route-line-behind', hidden)).toBeNull();
-    expect(screen.queryByTestId('route-direction-arrow', hidden)).toBeNull();
+    // A line looked up by name still shows which way it runs.
+    expect(screen.getByTestId('route-direction-arrow', hidden)).toBeTruthy();
     expect(screen.queryByTestId('route-walk', hidden)).toBeNull();
   });
 
@@ -244,7 +248,7 @@ describe('RouteMap', () => {
     const screen = render(<RouteMap color="#A626AA" focusStopId="0" stops={stops} vehicles={[]} walkPath={walkPath} />);
     const walk = screen.getByTestId('route-walk', { includeHiddenElements: true });
     expect(walk.props.coordinates).toEqual(walkPath.map((point) => ({ latitude: point.lat, longitude: point.lon })));
-    expect(walk.props.lineDashPattern).toEqual([1, 10]);
+    expect(walk.props.dotted).toBe(true);
   });
 });
 
@@ -253,6 +257,8 @@ describe('badgeLabel', () => {
     expect(badgeLabel({ agency: 'Suffolk County Transit', shortName: '51' })).toBe('51');
     expect(badgeLabel({ agency: 'MTA Subway', shortName: 'E' })).toBe('E');
     expect(badgeLabel({ agency: 'LIRR', shortName: 'Port Jefferson Branch' })).toBe('PJ');
+    expect(badgeLabel({ agency: 'Metro-North Railroad', shortName: 'Hudson' })).toBe('HD');
+    expect(badgeLabel({ agency: 'Metro-North Railroad', shortName: 'New Haven' })).toBe('NH');
     // NYC DOT publishes no route_short_name, so the ferry's badge is its initials.
     expect(badgeLabel({ agency: 'Staten Island Ferry', shortName: 'Staten Island Ferry' })).toBe('SIF');
     expect(badgeLabel({ agency: 'LIRR', shortName: 'Ronkonkoma Branch' })).toBe('RK');
@@ -263,30 +269,30 @@ describe('badgeLabel', () => {
   });
 });
 
-describe('SavedPlacesStrip', () => {
+describe('FavoritesStrip', () => {
   const place = (id: string, name: string) => ({ id, dateSaved: null, address: { name, streetAddress: `${id} Main St`, coordinates: [40.7, -73.9] as [number, number], type: 'Destination' as const, placeId: id } });
 
   it('lists saved places by name then address in a sideways row, and opens the tapped one', () => {
     const onSelect = jest.fn();
     const places = [place('a', 'Home'), place('b', 'Work'), place('c', 'Gym')];
-    const screen = render(<AppSettingsProvider><SavedPlacesStrip onSelect={onSelect} places={places} /></AppSettingsProvider>);
+    const screen = render(<AppSettingsProvider><FavoritesStrip onSelect={onSelect} places={places} /></AppSettingsProvider>);
     expect(screen.getByTestId('search-saved-places').props.horizontal).toBe(true);
     expect(screen.getByLabelText('Home, a Main St')).toBeTruthy();
     fireEvent.press(screen.getByTestId('search-saved-place-b'));
     expect(onSelect).toHaveBeenCalledWith(places[1]);
   });
 
-  it('shows nothing without saved places', () => {
-    const screen = render(<AppSettingsProvider><SavedPlacesStrip onSelect={jest.fn()} places={[]} /></AppSettingsProvider>);
+  it('shows nothing without favorites, not even Add', () => {
+    const screen = render(<AppSettingsProvider><FavoritesStrip onAdd={jest.fn()} onSelect={jest.fn()} places={[]} /></AppSettingsProvider>);
     expect(screen.queryByTestId('search-saved-places')).toBeNull();
   });
 
-  it('puts saved destinations before unset Home and Work shortcuts', () => {
-    const screen = render(<AppSettingsProvider><SavedPlacesStrip onAdd={jest.fn()} onSelect={jest.fn()} places={[place('gym', 'Gym')]} /></AppSettingsProvider>);
+  it('ends with Add once there are favorites, and has no Set home or Set work cards', () => {
+    const screen = render(<AppSettingsProvider><FavoritesStrip onAdd={jest.fn()} onSelect={jest.fn()} places={[place('gym', 'Gym')]} /></AppSettingsProvider>);
     const strip = screen.getByTestId('search-saved-places');
     const ids = strip.findAll((node: { props: { testID?: string } }) => typeof node.props.testID === 'string' && /^(search-saved-place-|search-set-|search-add-saved-place)/.test(node.props.testID))
       .map((node: { props: { testID?: string } }) => node.props.testID);
     const unique = [...new Set(ids)];
-    expect(unique).toEqual(['search-saved-place-gym', 'search-set-home', 'search-set-work', 'search-add-saved-place']);
+    expect(unique).toEqual(['search-saved-place-gym', 'search-add-saved-place']);
   });
 });

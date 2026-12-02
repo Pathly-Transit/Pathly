@@ -1,49 +1,62 @@
 import { useEffect, useRef, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View, type GestureResponderEvent, type ScrollViewInstance } from 'react-native';
+import { ScrollView, StyleSheet, Text, View, type GestureResponderEvent, type ScrollViewInstance } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useDebug } from '../debug/DebugContext';
 import { useTransitLive } from '../data/TransitLiveContext';
 import { fetchRouteGeometry, fetchRouteTransfers, type LineTransfer, type RouteGeometry } from '../data/routeGeometry';
 import { STATION_TRANSFERS, type StationTransfer, type TransferMode } from '../data/stationTransfers';
-import { departureDisplay, differentEndStop, directionDestination, preferredDirectionIndex, formatClockTime, scheduleStopsFromNow, stopsForDirection, type RouteDetail, type RoutePrediction } from '../data/transit';
-import { routeNotices, type RouteNotice } from '../data/routeNotices';
+import { directionSign } from '../data/directionSigns';
+import { departureDisplay, differentEndStop, directionDestination, preferredDirectionIndex, formatClockTime, rideMinutes, scheduleStopsFromNow, stopsForDirection, type RouteDetail, type RoutePrediction } from '../data/transit';
+import { formatPostedAt, groupNotices, routeNotices, type RouteNotice } from '../data/routeNotices';
+import type { RideGuideRequest } from '../data/rideGuide';
 import type { RideFix } from '../data/rideDetection';
 import { useRideTracking, type RideTracking } from '../data/rideTracking';
 import { useServiceOutlook } from '../data/serviceOutlook';
 import { focusStopIndex, withAlpha } from '../data/routeDirection';
+import { departureRun } from '../data/lineRuns';
 import { useWalkingPath, walkingMinutes } from '../data/walkingPath';
 import { useAccessibleStops } from '../data/accessibleStops';
 import { useUserPreferences } from '../data/userPreferences';
+import { onePathLinePerColor } from '../data/pathLines';
 import { transferColor, useRouteColor } from '../data/routeColors';
+import { lineInWords, subwayExpressLine } from '../data/subwayExpress';
 import type { Coordinates } from '../hooks/useCurrentLocation';
+import { useViewportSize } from '../hooks/useViewportSize';
 import { ThemedStatusBar, useTheme, useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
 import { contrastRatio, readableColor } from '../theme/contrast';
 import { fontFamilies, typography } from '../theme/typography';
+import { SheetModal, SheetPanel } from './SheetPanel';
 import { DetailMapPage } from './DetailMapPage';
 import { DirectionSwitch } from './DirectionSwitch';
 import { FitText } from './FitText';
 import { Icon } from './Icon';
 import { LIVE_SIGNAL_WIDTH, LiveSignal } from './LiveSignal';
 import { MapBackdrop } from './MapBackdrop';
+import { MapLayersButton } from './MapExtras';
 import { MapLabelGlow } from './MapLabelGlow';
 import { Mascot } from './Mascot';
 import { VehicleSheet } from './VehicleSheet';
+import type { VehicleScreenPoint } from './SelectedVehicleOverlay';
 import { useOnBoardVehicle } from '../hooks/useTripRide';
 import { RouteMap } from './RouteMap';
 import { pointAlong, routeFocus, RouteLines, VehicleMarker, type MapLeg } from './RouteMapOverlay';
 import { AgencyLogo } from './AgencyLogo';
-import { badgeLabel, RouteBadge, transitModeForAgency } from './RouteBadge';
-import { MapControlButton } from './MapControlButton';
+import { badgeLabel, ExpressDiamond, isPath, PathMark, RouteBadge, transitModeForAgency } from './RouteBadge';
+import { StepFreeBadge } from './StepFreeBadge';
+import { MAP_CONTROL_SIZE, MapControlButton } from './MapControlButton';
 import { mapPageMapHeight } from './mapSheetLayout';
 import { PressableScale } from './PressableScale';
 import { usesWebMouseDrag } from './webMouseDrag';
 import { afterClick } from './afterClick';
+import { webTouchInput } from './touchInput';
 import { MapSkeleton, PredictionTilesSkeleton, StopListSkeleton } from './Skeleton';
 import { radii } from '../theme/shape';
 
 type RouteDetailViewProps = {
+  /** The home map's purple explore dot, when the rider panned away: the walk starts there, not at their GPS fix. */
+  exploreFrom?: Coordinates;
   /** Direction to open on (by `directions` index), e.g. when returning from the departures page. */
   initialDirectionIndex?: number;
   isFavorite: boolean;
@@ -67,6 +80,11 @@ type RouteDetailViewProps = {
   onOpenTransfer?: (transfer: LineTransfer, stop: TappedStop) => void;
   /** Opens this line at one of its stops (a stop on the map, or a stop row on the whole line). */
   onOpenStop?: (stop: TappedStop) => void;
+  /**
+   * GO: opens a guided view of this one line from the rider's stop (RideGuideView), for a rider who
+   * already knows they're taking it. Shown once the stops and a departure are known.
+   */
+  onGo?: (request: RideGuideRequest) => void;
   route: RouteDetail;
   /**
    * The whole line, not one stop's view of it (opened from search): a general overview that
@@ -129,6 +147,7 @@ function liveStopsFor(
   nowMinutes: number,
   leadMinutes: number,
   wholeRoute = false,
+  stopMinutes?: RoutePrediction['stopMinutes'],
 ): LiveStopsResult {
   if (!route.liveSource) {
     return { status: 'ready', stops: scheduleStopsFromNow(stopsForDirection(route, activeDirectionIndex), nowMinutes, leadMinutes, activeDirection.stopName) };
@@ -138,12 +157,17 @@ function liveStopsFor(
   // Starts at the rider's nearest stop (reached in `leadMinutes`) and runs to the end of the
   // line in this direction; stops behind the rider are dropped, unless the whole line is open.
   // Either way the times are the selected trip's, timed from that stop.
-  const { stops } = geometryStatus.geometry;
-  const anchorIndex = Math.max(0, focusStopIndex(stops, activeDirection.stopId, activeDirection.stopName));
-  const anchor = nowMinutes + leadMinutes - (stops[anchorIndex]?.offsetMinutes ?? 0);
+  const { boardIndex: anchorIndex, stops } = wholeRoute
+    ? { stops: geometryStatus.geometry.stops, boardIndex: Math.max(0, focusStopIndex(geometryStatus.geometry.stops, activeDirection.stopId, activeDirection.stopName)) }
+    // Only the stops the picked departure makes: an express passes some, and a branch has its own.
+    : departureRun(geometryStatus.geometry, activeDirection.stopId, activeDirection.stopName, stopMinutes);
+  const anchor = nowMinutes + leadMinutes;
+  const anchorOffset = stops[anchorIndex]?.offsetMinutes ?? 0;
+  const ahead = rideMinutes(stops.slice(anchorIndex), stopMinutes);
+  const minutesTo = (index: number) => (index < anchorIndex ? stops[index]!.offsetMinutes - anchorOffset : ahead[index - anchorIndex]!);
   return {
     status: 'ready',
-    stops: stops.slice(wholeRoute ? 0 : anchorIndex).map((stop) => ({ name: stop.name, stopId: stop.stopId, lat: stop.lat, lon: stop.lon, time: formatClockTime(anchor + stop.offsetMinutes) })),
+    stops: stops.map((stop, index) => ({ name: stop.name, stopId: stop.stopId, lat: stop.lat, lon: stop.lon, time: formatClockTime(anchor + minutesTo(index)) })).slice(wholeRoute ? 0 : anchorIndex),
   };
 }
 
@@ -160,8 +184,12 @@ const MAX_TILE_WIDTH = 96;
 const MAP_BADGE_TOP = 62;
 /** The bus name's line height over the map (its 44 pt type). */
 const MAP_BUS_LABEL_HEIGHT = 52;
+/** Room for the agency logo under the bus name. */
+const MAP_AGENCY_LOGO_ROOM = 34;
 /** The subway sign's height over the map (RouteBadge's xlarge). */
 const MAP_ROUTE_BADGE_HEIGHT = 58;
+/** The stop list's line, as thick as the line on the live map (RouteMap's LINE_WIDTH). */
+const STOP_LINE_WIDTH = 16;
 const isWeb = usesWebMouseDrag;
 
 /**
@@ -181,6 +209,7 @@ function transfersFor(route: RouteDetail, stop: LiveStop, live: Readonly<Record<
 /** How each live agency's own lines are labeled in the transfers data, to leave them out. */
 const OWN_TRANSFER_KIND: Record<NonNullable<RouteDetail['liveSource']>['agencyId'], Pick<StationTransfer, 'agency' | 'mode'>> = {
   lirr: { agency: 'LIRR', mode: 'rail' },
+  metronorth: { agency: 'Metro-North Railroad', mode: 'rail' },
   subway: { agency: 'NYC Subway', mode: 'subway' },
   nice: { agency: 'NICE Bus', mode: 'bus' },
   suffolk: { agency: 'Suffolk County Transit', mode: 'bus' },
@@ -192,11 +221,15 @@ const OWN_TRANSFER_KIND: Record<NonNullable<RouteDetail['liveSource']>['agencyId
   busco: { agency: 'MTA Bus', mode: 'bus' },
   nycferry: { agency: 'NYC Ferry', mode: 'ferry' },
   siferry: { agency: 'Staten Island Ferry', mode: 'ferry' },
+  path: { agency: 'PATH', mode: 'subway' },
 };
 
 const isLineTransfer = (transfer: StationTransfer | LineTransfer): transfer is LineTransfer => 'routeId' in transfer;
 
-/** One connecting line, in its agency's color; subway bullets are round. Tapping one opens that line. */
+/** A connecting line in words: "6 express" for the subway's 6X. */
+const transferName = (transfer: StationTransfer | LineTransfer) => (transfer.mode === 'subway' ? lineInWords(transfer.name) : transfer.name);
+
+/** One connecting line, in its agency's color; subway bullets are round, an express a diamond. Tapping one opens that line. */
 function TransferChip({ onOpen, stopName, testID, transfer }: { onOpen?: (transfer: LineTransfer) => void; stopName: string; testID: string; transfer: StationTransfer | LineTransfer }) {
   const styles = useThemedStyles(createStyles);
   const { colors } = useTheme();
@@ -205,19 +238,23 @@ function TransferChip({ onOpen, stopName, testID, transfer }: { onOpen?: (transf
   const color = transferHue ? tint(transferHue) : null;
   // Recolored buses are white-on-color, like every bus badge; rail keeps its own text color.
   const textColor = color && color !== transfer.color ? colors.white : transfer.textColor ?? colors.white;
-  const chipStyle = [styles.transferChip, transfer.mode === 'subway' && styles.subwayChip, { backgroundColor: color ?? colors.surfaceMuted }];
+  const pathLine = isPath(transfer.agency);
+  const express = transfer.mode === 'subway' && !pathLine ? subwayExpressLine(transfer.name) : null;
+  // PATH's lines are its P in the line's color, on no chip of their own.
+  const chipStyle = pathLine ? styles.pathChip : [styles.transferChip, transfer.mode === 'subway' && styles.subwayChip, { backgroundColor: express ? 'transparent' : color ?? colors.surfaceMuted }];
   const labelColor = color ? textColor : colors.ink;
   // MTA-style signs: subway bullets and bus badges are text only; rail and ferries carry their mode's glyph.
-  const label = (
+  const label = pathLine ? <PathMark color={color ?? colors.ink} height={22} /> : (
     <>
+      {express ? <ExpressDiamond color={color ?? colors.surfaceMuted} size={26} /> : null}
       {transfer.mode === 'rail' || transfer.mode === 'ferry' ? <Icon color={labelColor} name={transfer.mode} size={13} /> : null}
-      <Text numberOfLines={1} style={[styles.transferText, transfer.mode === 'subway' && styles.subwayText, { color: labelColor }]}>{transfer.name}</Text>
+      <Text numberOfLines={1} style={[styles.transferText, transfer.mode === 'subway' && styles.subwayText, { color: labelColor }]}>{express ?? transfer.name}</Text>
     </>
   );
   if (onOpen && isLineTransfer(transfer)) {
     return (
       <PressableScale
-        accessibilityLabel={`Open ${transfer.agency} ${transfer.name} at ${stopName}`}
+        accessibilityLabel={`Open ${transfer.agency} ${transferName(transfer)} at ${stopName}`}
         accessibilityRole="button"
         hitSlop={4}
         onPress={() => onOpen(transfer)}
@@ -228,14 +265,20 @@ function TransferChip({ onOpen, stopName, testID, transfer }: { onOpen?: (transf
       </PressableScale>
     );
   }
-  return <View style={chipStyle} testID={testID}>{label}</View>;
+  return <View accessibilityLabel={pathLine ? `PATH ${transfer.name}` : express ? transferName(transfer) : undefined} accessible={pathLine || express != null || undefined} style={chipStyle} testID={testID}>{label}</View>;
+}
+
+/** A station's transfers with one PATH P per color (see onePathLinePerColor). */
+export function withoutRepeatedPathColors<T extends StationTransfer | LineTransfer>(transfers: readonly T[]): T[] {
+  return onePathLinePerColor(transfers, (transfer) => ({ agency: transfer.agency, code: transfer.name, color: transfer.color }));
 }
 
 // Chip widths, from transferChip/subwayChip/transferText below, to fit one row without measuring each.
 const CHIP_GAP = 5;
 const MORE_CHIP_WIDTH = 36;
 function transferChipWidth(transfer: StationTransfer | LineTransfer): number {
-  if (transfer.mode === 'subway') return 24;
+  if (isPath(transfer.agency)) return 32;
+  if (transfer.mode === 'subway') return 26;
   const icon = transfer.mode === 'rail' || transfer.mode === 'ferry' ? 17 : 0;
   return Math.max(24, 16 + icon + transfer.name.length * 7.5);
 }
@@ -256,8 +299,10 @@ export function transferChipsThatFit(transfers: readonly (StationTransfer | Line
  * rest. The "+N" isn't a button of its own: the stop row around it already opens the full list (and
  * a button inside that row's button is invalid HTML on the web).
  */
-function TransferChips({ onOpen, stopName, transfers }: { onOpen?: (transfer: LineTransfer) => void; stopName: string; transfers: readonly (StationTransfer | LineTransfer)[] }) {
+
+function TransferChips({ onOpen, stopName, transfers: allTransfers }: { onOpen?: (transfer: LineTransfer) => void; stopName: string; transfers: readonly (StationTransfer | LineTransfer)[] }) {
   const styles = useThemedStyles(createStyles);
+  const transfers = withoutRepeatedPathColors(allTransfers);
   const [width, setWidth] = useState<number | null>(null);
   const fits = width == null ? MAX_TRANSFER_CHIPS : transferChipsThatFit(transfers, width);
   const shown = transfers.slice(0, Math.max(1, Math.min(fits, MAX_TRANSFER_CHIPS)));
@@ -288,29 +333,34 @@ function AlertsSheet({ notices, onClose, title }: { notices: readonly RouteNotic
   const styles = useThemedStyles(createStyles);
   const { colors } = useTheme();
   return (
-    <Modal animationType="slide" onRequestClose={onClose} transparent={true} visible={notices != null}>
-      <Pressable accessibilityLabel="Close alerts" onPress={onClose} style={styles.sheetBackdrop} testID="service-alerts-backdrop" />
+    <SheetModal backdropLabel="Close alerts" backdropTestID="service-alerts-backdrop" onClose={onClose} visible={notices != null}>
       {notices ? (
-        <View style={styles.transfersSheet} testID="service-alerts-list">
+        <SheetPanel style={styles.transfersSheet} testID="service-alerts-list">
           <View style={styles.transfersSheetHeader}>
             <Text accessibilityRole="header" style={styles.transfersSheetTitle}>{title}</Text>
             <PressableScale accessibilityLabel="Close" accessibilityRole="button" hitSlop={8} onPress={onClose} testID="service-alerts-close"><Icon name="close" size={26} /></PressableScale>
           </View>
           <ScrollView contentContainerStyle={styles.alertSheetContent}>
-            {notices.map((notice, index) => (
+            {notices.map((notice, index) => {
+              const posted = formatPostedAt(notice.postedAt);
+              return (
               <View key={`${notice.kind}-${index}`} style={index > 0 ? styles.alertItemSpaced : undefined} testID={`service-alert-${index}`}>
-                <View style={[styles.alertLabel, notice.warning ? styles.alertPillWarning : styles.alertPillNeutral]}>
-                  <Icon color={notice.warning ? colors.onAlertYellow : colors.ink} name={notice.warning ? 'warning' : notice.kind === 'outlook' ? 'calendar' : 'info'} size={14} />
-                  <Text style={[styles.alertLabelText, { color: notice.warning ? colors.onAlertYellow : colors.ink }]}>{notice.label}</Text>
+                <View style={styles.alertLabelRow}>
+                  <View style={[styles.alertLabel, notice.warning ? styles.alertPillWarning : styles.alertPillNeutral]}>
+                    <Icon color={notice.warning ? colors.onAlertYellow : colors.ink} name={notice.warning ? 'warning' : notice.kind === 'outlook' ? 'calendar' : 'info'} size={14} />
+                    <Text style={[styles.alertLabelText, { color: notice.warning ? colors.onAlertYellow : colors.ink }]}>{notice.label}</Text>
+                  </View>
+                  {posted ? <Text style={styles.alertPosted} testID={`service-alert-${index}-posted`}>{posted}</Text> : null}
                 </View>
                 <Text style={styles.alertTitle}>{notice.title}</Text>
                 {notice.detail ? <Text style={styles.alertBody}>{notice.detail}</Text> : null}
               </View>
-            ))}
+              );
+            })}
           </ScrollView>
-        </View>
+        </SheetPanel>
       ) : null}
-    </Modal>
+    </SheetModal>
   );
 }
 
@@ -325,22 +375,22 @@ function TransfersSheet({ onClose, onOpen, sheet }: {
 }) {
   const styles = useThemedStyles(createStyles);
   return (
-    <Modal animationType="slide" onRequestClose={onClose} transparent={true} visible={sheet != null}>
-      <Pressable accessibilityLabel="Close transfers" onPress={onClose} style={styles.sheetBackdrop} testID="transfers-sheet-backdrop" />
+    <SheetModal backdropLabel="Close transfers" backdropTestID="transfers-sheet-backdrop" onClose={onClose} visible={sheet != null}>
       {sheet ? (
-        <View style={styles.transfersSheet} testID="transfers-sheet">
+        <SheetPanel style={styles.transfersSheet} testID="transfers-sheet">
           <View style={styles.transfersSheetHeader}>
             <Text accessibilityRole="header" numberOfLines={2} style={styles.transfersSheetTitle} testID="transfers-sheet-title">{sheet.stopName}</Text>
             <PressableScale accessibilityLabel="Close" accessibilityRole="button" hitSlop={8} onPress={onClose} testID="transfers-sheet-close"><Icon name="close" size={26} /></PressableScale>
           </View>
           <ScrollView contentContainerStyle={styles.transfersSheetContent}>
             {TRANSFER_MODE_HEADINGS.map(({ mode, title }) => {
-              const ofMode = sheet.transfers.filter((transfer) => transfer.mode === mode);
+              const ofMode = withoutRepeatedPathColors(sheet.transfers).filter((transfer) => transfer.mode === mode);
               if (ofMode.length === 0) return null;
               return (
                 <View key={mode} testID={`transfers-sheet-${mode}`}>
                   <Text style={styles.transfersSheetHeading}>{title}</Text>
-                  <View style={styles.transfers}>
+                  {/* Every line at once: the badges wrap onto more rows rather than running off the side. */}
+                  <View style={styles.transfersSheetChips} testID={`transfers-sheet-chips-${mode}`}>
                     {ofMode.map((transfer) => (
                       <TransferChip key={`${transfer.agency}-${transfer.name}`} onOpen={onOpen} stopName={sheet.stopName} testID={`transfers-sheet-chip-${transfer.name}`} transfer={transfer} />
                     ))}
@@ -349,13 +399,13 @@ function TransfersSheet({ onClose, onOpen, sheet }: {
               );
             })}
           </ScrollView>
-        </View>
+        </SheetPanel>
       ) : null}
-    </Modal>
+    </SheetModal>
   );
 }
 
-export function RouteDetailView({ alerts, initialDirectionIndex, isFavorite, location, locationFix = null, locationKnown = false, onBack, onOpenDepartures, onOpenStop, onOpenTransfer, onRefreshLocation, onToggleFavorite, onTripLine = false, route, tripRide, wholeRoute = false }: RouteDetailViewProps) {
+export function RouteDetailView({ alerts, exploreFrom, initialDirectionIndex, isFavorite, location, locationFix = null, locationKnown = false, onBack, onGo, onOpenDepartures, onOpenStop, onOpenTransfer, onRefreshLocation, onToggleFavorite, onTripLine = false, route, tripRide, wholeRoute = false }: RouteDetailViewProps) {
   const routeColor = useRouteColor()(route.color);
   const styles = useThemedStyles(createStyles);
   const { colors, isDark } = useTheme();
@@ -363,13 +413,17 @@ export function RouteDetailView({ alerts, initialDirectionIndex, isFavorite, loc
   // large, bold labels); only a line too dark for the dark sheet is lightened.
   const routeText = isDark ? readableColor(routeColor, colors.surface, 3) : routeColor;
   // Saved, the star is a white star on the route's color (dark on pale lines like the N/Q/R/W).
+  // One text color on the line's color everywhere in this view (the switch, the chosen departure,
+  // the save button, "I'm on this train"): dark on light colors like PATH's orange, white on the rest.
   const favoriteTint = { color: routeColor, onColor: contrastRatio(colors.white, routeColor) >= 2.2 ? colors.white : '#1A1A1A' };
   // Departure tiles: filled with the route color, lightly (solid for the one picked), no outline.
   const tileFill = withAlpha(routeColor, isDark ? 0.28 : 0.16);
-  const { height, width } = useWindowDimensions();
+  const { height, width } = useViewportSize();
   const insets = useSafeAreaInsets();
-  const [openSheet, setOpenSheet] = useState<'alerts' | 'outlook' | null>(null);
+  // Which pill's sheet is open: each pill opens only its own notice.
+  const [openSheet, setOpenSheet] = useState<{ kind: 'alerts' | 'outlook'; index: number } | null>(null);
   const [selectedVehicleId, setSelectedVehicleId] = useState<string | null>(null);
+  const [vehicleScreenPoint, setVehicleScreenPoint] = useState<VehicleScreenPoint | null>(null);
   const [transfersSheet, setTransfersSheet] = useState<{ stop: LiveStop; transfers: readonly (StationTransfer | LineTransfer)[] } | null>(null);
   const liveStatus = useTransitLive(route.id);
   const debug = useDebug();
@@ -411,7 +465,10 @@ export function RouteDetailView({ alerts, initialDirectionIndex, isFavorite, loc
   // render (React's documented pattern for this, see "Adjusting state when a prop changes")
   // rather than in an effect, since it's a one-time derivation from props, not a subscription.
   // A caller-chosen direction counts as already selected, so it isn't overridden.
-  const [hasAutoSelectedDirection, setHasAutoSelectedDirection] = useState(initialDirectionIndex !== undefined);
+  // A whole line opened from search isn't tied to a stop of the rider's, so it stays on the
+  // direction it opened on rather than flipping once live times arrive (an S76 jumping from
+  // Oakwood to the Ferry).
+  const [hasAutoSelectedDirection, setHasAutoSelectedDirection] = useState(initialDirectionIndex !== undefined || wholeRoute);
   // The exception is a rider clearly at one end of the line (a ferry terminal, the 1 at South
   // Ferry): the direction that's nearly over is never the one they want, however soon it goes.
   if (!hasAutoSelectedDirection) {
@@ -433,18 +490,23 @@ export function RouteDetailView({ alerts, initialDirectionIndex, isFavorite, loc
   const tilesScrollRef = useRef<ScrollViewInstance>(null);
   const tilesScrollX = useRef(0);
   const tilesDragStartX = useRef<number | null>(null);
+  const tilesDragStartY = useRef(0);
   const handleTilesPressIn = (event: GestureResponderEvent) => {
     tilesDragStartX.current = event.nativeEvent.pageX;
+    tilesDragStartY.current = event.nativeEvent.pageY;
   };
   const handleTilesPressOut = (event: GestureResponderEvent, onTap: () => void) => {
     const startX = tilesDragStartX.current;
     tilesDragStartX.current = null;
     if (startX == null) return;
     const dx = event.nativeEvent.pageX - startX;
+    // A vertical drag scrolled the page; it isn't a tap on the tile under the finger.
+    if (Math.abs(event.nativeEvent.pageY - tilesDragStartY.current) > DIRECTION_SWIPE_THRESHOLD) return;
     if (Math.abs(dx) <= DIRECTION_SWIPE_THRESHOLD) {
       afterClick(onTap);
       return;
     }
+    if (webTouchInput) return;
     tilesScrollRef.current?.scrollTo({ x: Math.max(0, tilesScrollX.current - dx), animated: true });
   };
   // Each direction's departures start from its soonest one.
@@ -456,12 +518,14 @@ export function RouteDetailView({ alerts, initialDirectionIndex, isFavorite, loc
   const activeDirection = route.directions[activeDirectionIndex] ?? route.directions[0];
   const activeDestination = directionDestination(activeDirection.direction);
   // The walk from the rider to the stop shown, drawn dotted on the map.
-  // Walked from where the rider was when the page opened: drawn once, not redrawn as they move.
-  const [walkFrom, setWalkFrom] = useState<Coordinates | null>(null);
+  // Walked from where the rider was when the page opened (or the purple dot they were exploring
+  // from, whose stops these are): drawn once, not redrawn as they move.
+  const [walkFrom, setWalkFrom] = useState<Coordinates | null>(exploreFrom ?? null);
   if (locationKnown && location && !walkFrom) setWalkFrom(location);
   // The whole line has no stop of the rider's, so no walk to one.
-  const walkPath = useWalkingPath(route.liveSource?.agencyId, activeDirection.stopId, wholeRoute ? undefined : walkFrom ?? undefined);
-  // With Step-free routes on (Settings -> Accessibility), step-free stations get a small wheelchair beside their name.
+  const stopPoint = activeDirection.stopLat !== undefined && activeDirection.stopLon !== undefined ? { lat: activeDirection.stopLat, lon: activeDirection.stopLon } : undefined;
+  const walkPath = useWalkingPath(route.liveSource?.agencyId, activeDirection.stopId, wholeRoute ? undefined : walkFrom ?? undefined, stopPoint);
+  // With Step-free routes on (Settings -> Accessibility), each station gets a small wheelchair sign beside its name, slashed in red where it isn't step-free.
   const { preferences } = useUserPreferences();
   const isAccessibleStop = useAccessibleStops(route.liveSource?.agencyId, preferences.stepFree);
 
@@ -519,8 +583,9 @@ export function RouteDetailView({ alerts, initialDirectionIndex, isFavorite, loc
   const now = new Date();
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
   const activePredictions = predictionsForDirection(route, activeDirectionIndex);
-  const leadMinutes = (activePredictions[selectedPredictionIndex] ?? activePredictions[0])?.minutes ?? 0;
-  const liveStopsResult = liveStopsFor(route, activeDirectionIndex, activeDirection, geometryStatus, nowMinutes, leadMinutes, wholeRoute);
+  const selectedPrediction = activePredictions[selectedPredictionIndex] ?? activePredictions[0];
+  const leadMinutes = selectedPrediction?.minutes ?? 0;
+  const liveStopsResult = liveStopsFor(route, activeDirectionIndex, activeDirection, geometryStatus, nowMinutes, leadMinutes, wholeRoute, selectedPrediction?.stopMinutes);
   const tappedStop = (stop: LiveStop): TappedStop | null => (
     stop.lat != null && stop.lon != null ? { name: stop.name, stopId: stop.stopId, lat: stop.lat, lon: stop.lon, directionIndex: activeDirectionIndex } : null
   );
@@ -534,11 +599,77 @@ export function RouteDetailView({ alerts, initialDirectionIndex, isFavorite, loc
     : undefined);
 
   const vehicleIcon = transitModeForAgency(route.agency);
+  // Where a tapped vehicle is headed ("Port Jefferson Station"), not just "Northbound": the live
+  // times' headsign, else the line's, else its last stop in this direction.
+  // The line as the picked departure runs it; the whole line as it usually does.
+  const lineGeometry = geometryStatus.status === 'loaded' ? geometryStatus.geometry : null;
+  const { stopId: boardStopId, stopName: boardStopName } = activeDirection;
+  const pickedStopMinutes = selectedPrediction?.stopMinutes;
+  const shownRun = !lineGeometry ? null
+    : wholeRoute ? { stops: lineGeometry.stops, path: lineGeometry.path, boardIndex: 0 }
+      : departureRun(lineGeometry, boardStopId, boardStopName, pickedStopMinutes);
+  const geometryStops = shownRun?.stops ?? [];
+  const vehicleHeadsign = [
+    activePredictions.find((prediction) => prediction.headsign)?.headsign,
+    geometryStatus.status === 'loaded' ? geometryStatus.geometry.headsign : null,
+    wholeRoute ? null : geometryStops.at(-1)?.name,
+  ].find((name): name is string => !!name && !/bound$/i.test(name.trim())) ?? activeDestination;
   // Delays on the shown direction's tracked departures, then MTA alerts, under the time cards.
   // The whole line shows no departures, so only its alerts, not one stop's delays.
   const notices = routeNotices(route, wholeRoute ? [] : activePredictions, vehicleIcon);
   // Holidays and winter weather coming up, in a pill of their own beside any alert.
   const outlook = useServiceOutlook(now, route.liveSource);
+  // Pills that would read as the same thing (several "Upcoming service change") are one pill.
+  const noticeGroups = groupNotices(notices);
+  const outlookGroups = groupNotices(outlook);
+  // GO's guided view starts from what this page shows: the rider's stop onward in this direction,
+  // its departures (the picked one first choice), the walk there, and the line's notices.
+  // `capturedAt`: when the departures' minutes count from.
+  const guideRequest = (capturedAt: number): RideGuideRequest | null => {
+    if (wholeRoute || !route.liveSource || geometryStatus.status !== 'loaded' || activePredictions.length === 0) return null;
+    const { boardIndex, path, stops } = shownRun!;
+    const rideStops = stops.slice(boardIndex);
+    if (rideStops.length < 2) return null;
+    const walk = walkPath ? walkingMinutes(walkPath) : null;
+    return {
+      routeId: route.id,
+      directionIndex: activeDirectionIndex,
+      agency: route.agency,
+      agencyId: route.liveSource.agencyId,
+      routeIdAtAgency: route.liveSource.routeId,
+      ...(geometryDirectionId !== undefined ? { directionId: geometryDirectionId } : {}),
+      mode: vehicleIcon,
+      routeName: route.routeName,
+      shortName: badgeLabel(route),
+      color: route.color,
+      headsign: activeDestination,
+      stops: rideStops.map((stop) => ({ name: stop.name, stopId: stop.stopId, lat: stop.lat, lon: stop.lon, offsetMinutes: stop.offsetMinutes })),
+      ...(path ? { path } : {}),
+      departures: activePredictions.slice(0, MAX_PREDICTION_TILES),
+      selectedDeparture: Math.min(selectedPredictionIndex, MAX_PREDICTION_TILES - 1),
+      walk: walkPath && walk != null ? { minutes: walk, path: walkPath } : null,
+      notices: [...notices, ...outlook],
+      capturedAt,
+    };
+  };
+  const canGo = onGo != null && guideRequest(0) != null;
+  const goAction = canGo ? (
+    <PressableScale
+      accessibilityHint={`Shows this ${vehicleIcon === 'subway' || vehicleIcon === 'rail' ? 'train' : vehicleIcon}'s stops toward ${activeDestination}, to pick where you get off`}
+      accessibilityLabel={`Go: ride ${lineInWords(badgeLabel(route))} toward ${activeDestination}`}
+      accessibilityRole="button"
+      onPress={() => {
+        // The departures' minutes were counted at this render's `now`.
+        const request = guideRequest(now.getTime());
+        if (request) onGo?.(request);
+      }}
+      style={styles.goButton}
+      testID="route-go"
+    >
+      <Icon color={colors.onPrimary} name="go" size={20} />
+      <Text style={styles.goButtonText}>GO</Text>
+    </PressableScale>
+  ) : undefined;
   // The stop list follows the selected departure, so its chip says whether that one is late.
 
   // Only ever rendered below for a route with no `liveSource` — every entry in the static demo
@@ -558,7 +689,13 @@ export function RouteDetailView({ alerts, initialDirectionIndex, isFavorite, loc
   // Buses, trains and ferries are named in big type in their route color, over a soft glow from the
   // map's top-left corner so busy streets don't run through the name; subway lines keep their round sign.
   // The glow stays with the map; the name and logo ride the page with the other buttons.
-  const mapGlow = vehicleIcon !== 'subway' ? <MapLabelGlow color={colors.surface} height={insets.top + MAP_BADGE_TOP + MAP_BUS_LABEL_HEIGHT + 320} width={300} /> : null;
+  // Sized to the screen: enough to sit behind the name and agency logo, never most of a phone's map.
+  const labelBottom = insets.top + MAP_BADGE_TOP + MAP_BUS_LABEL_HEIGHT + MAP_AGENCY_LOGO_ROOM;
+  const glowHeight = Math.min(labelBottom + 140, Math.max(labelBottom + 70, mapHeight * 0.55));
+  const glowWidth = Math.min(300, width * 0.62);
+  // PATH's P and the Port Authority's logo sit on the map like a bus name, so they get the glow too.
+  const pathRoute = isPath(route.agency);
+  const mapGlow = vehicleIcon !== 'subway' || pathRoute ? <MapLabelGlow color={colors.surface} height={glowHeight} width={glowWidth} /> : null;
   const mapBadge = vehicleIcon !== 'subway' ? (
     <>
       <View
@@ -576,6 +713,7 @@ export function RouteDetailView({ alerts, initialDirectionIndex, isFavorite, loc
       <RouteBadge
         agency={route.agency}
         color={routeColor}
+        raised={true}
         shortName={badgeLabel(route)}
         size="xlarge"
         style={[styles.mapRouteBadge, { top: insets.top + MAP_BADGE_TOP }]}
@@ -612,14 +750,18 @@ export function RouteDetailView({ alerts, initialDirectionIndex, isFavorite, loc
       />
       {mapGlow}
     </>
-  ) : geometryStatus.status === 'loaded' ? (
+  ) : geometryStatus.status === 'loaded' && shownRun ? (
     <>
       <RouteMap
         centerOnUserRequest={centerOnUserRequest}
         color={routeColor}
         directionId={geometryDirectionId}
+        exploreFrom={wholeRoute ? undefined : exploreFrom}
+        // Clear of the back button, line title and top-right buttons, and the GO button at the bottom.
+        fitPadding={{ top: insets.top + 8 + MAP_CONTROL_SIZE * 2 + 50, right: MAP_CONTROL_SIZE + 28, bottom: goAction ? 60 + 16 + 34 : 48, left: 48 }}
         focusStopId={wholeRoute ? undefined : activeDirection.stopId}
         focusStopName={wholeRoute ? undefined : activeDirection.stopName}
+        lineKey={route.liveSource ? `${route.liveSource.agencyId}:${route.liveSource.routeId}` : undefined}
         mode={vehicleIcon}
         onOpenStop={onOpenStop ? (stop) => {
           if (stop.lat == null || stop.lon == null || (!wholeRoute && stop.stopId === activeDirection.stopId)) return;
@@ -627,9 +769,12 @@ export function RouteDetailView({ alerts, initialDirectionIndex, isFavorite, loc
         } : undefined}
         onUserPan={() => setIsLocationCentered(false)}
         onVehiclePress={setSelectedVehicleId}
+        onSelectedVehiclePosition={setVehicleScreenPoint}
+        selectedVehicleId={selectedVehicle?.tripId ?? null}
+        settling={liveStatus.status === 'loading'}
         // The agency's real track/street shape for this direction, served with the stop list.
-        path={geometryStatus.geometry.path}
-        stops={geometryStatus.geometry.stops}
+        path={shownRun.path}
+        stops={shownRun.stops}
         userLocation={locationKnown ? location : undefined}
         vehicles={vehicles}
         walkPath={walkPath ?? undefined}
@@ -651,17 +796,22 @@ export function RouteDetailView({ alerts, initialDirectionIndex, isFavorite, loc
   const controls = (
     <View pointerEvents="box-none" style={styles.topBar}>
       <MapControlButton accessibilityLabel="Back" icon="back" onPress={onBack} testID="route-back" />
-      {/* Save and alerts; Locate sits on the map, bottom right, like Home and Route Results. */}
+      {/* Save, alerts and layers; Locate sits low on the map, like Home and Route Results. */}
       <View style={styles.topActions}>
         <MapControlButton accessibilityLabel={isFavorite ? 'Remove route from saved' : 'Save route'} icon="favorite" onPress={onToggleFavorite} selected={isFavorite} testID="route-favorite" tint={favoriteTint} variant="save" />
         {alerts ? <MapControlButton accessibilityLabel={alerts.on ? 'Service alerts on' : 'Service alerts off'} icon="bell" onPress={alerts.onOpen} selected={alerts.on} testID="route-alerts" /> : null}
+        {liveMap ? <MapLayersButton /> : null}
       </View>
     </View>
   );
 
   return (
     <DetailMapPage
+      action={goAction}
+      actionSticks={false}
       controlsScrollWithMap={true}
+      // A direction with a few stops opens only as far as its stops go, not into empty sheet.
+      fitContent={true}
       interactiveMap={liveMap}
       contentStyle={styles.content}
       contentTestID="route-detail-content"
@@ -669,6 +819,9 @@ export function RouteDetailView({ alerts, initialDirectionIndex, isFavorite, loc
       handle={{ accessibilityHint: 'Expands or collapses the route details.', accessibilityLabel: 'Route details handle', testID: 'route-sheet-handle' }}
       map={map}
       mapButtons={liveMap ? locateButton : undefined}
+      revealMapRequest={0}
+      // With GO riding the sheet's edge, Locate moves up under the save, alerts and layers buttons, clear of it.
+      mapButtonsTop={goAction ? 8 + (MAP_CONTROL_SIZE + 10) * (2 + (alerts ? 1 : 0)) + 2 : undefined}
       // Ignores touches, so the badge never blocks panning the live map under it.
       mapOverlay={!route.liveSource || liveMap ? <View pointerEvents="none" style={StyleSheet.absoluteFill}>{mapBadge}</View> : undefined}
       mapHeight={mapHeight}
@@ -687,6 +840,9 @@ export function RouteDetailView({ alerts, initialDirectionIndex, isFavorite, loc
             color={routeColor}
             labels={[directionDestination(route.directions[0]!.direction), directionDestination(route.directions[1]!.direction)]}
             onChange={setActiveDirectionIndex}
+            // The signs at the rider's station; the whole line isn't at one.
+            signs={wholeRoute ? undefined : [directionSign(route.liveSource, route.directions[0]!.stopId), directionSign(route.liveSource, route.directions[1]!.stopId)]}
+            textColor={favoriteTint.onColor}
           />
         ) : (
           <FitText accessibilityRole="header" style={styles.title} testID="route-detail-destination">{activeDestination}</FitText>
@@ -753,7 +909,7 @@ export function RouteDetailView({ alerts, initialDirectionIndex, isFavorite, loc
                     drops the centering spacer to fit the narrow tile. */}
                 <View style={styles.predictionRow}>{prediction.live && !isClockTime ? <View style={styles.predictionSignalSpacer} /> : null}<Text numberOfLines={1} style={[styles.predictionTime, isClockTime && styles.predictionClockTime, { color: predictionColor }]}>{timing.value}</Text>{prediction.live ? <LiveSignal color={predictionColor} style={styles.predictionSignal} /> : null}</View>
                 <Text style={[styles.predictionUnit, { color: predictionColor }]}>{timing.unit}</Text>
-                {!prediction.live ? <Text style={styles.predictionSource} testID="route-prediction-scheduled">SCHEDULED</Text> : null}
+                {!prediction.live ? <Text style={styles.predictionSource} testID="route-prediction-scheduled">Scheduled</Text> : null}
               </PressableScale>
             );
           })}
@@ -773,57 +929,87 @@ export function RouteDetailView({ alerts, initialDirectionIndex, isFavorite, loc
         </ScrollView>
       )}
 
-      {/* Only a route with a delay or an alert gets this pill. It names the most pressing one,
-          yellow when service is disrupted now, and opens every alert in a sheet. */}
-      {notices.length > 0 || outlook.length > 0 ? (
-      <View style={styles.noticeRow}>
-      {notices.length > 0 ? (
-        <PressableScale
-          accessibilityHint="Shows every alert for this line"
-          accessibilityLabel={`${notices[0]!.label}${notices.length > 1 ? `, ${notices.length - 1} more` : ''}`}
-          accessibilityRole="button"
-          onPress={() => setOpenSheet('alerts')}
-          style={[styles.alertPill, notices[0]!.warning ? styles.alertPillWarning : styles.alertPillNeutral]}
-          testID="service-alerts"
+      {/* A small pill for every delay and alert (yellow when service is disrupted now), then one for
+          each holiday or snow coming up, in one row that swipes sideways when they don't all fit.
+          Each pill is as wide as its label, and opens a sheet with its own details. */}
+      {noticeGroups.length > 0 || outlookGroups.length > 0 ? (
+        <ScrollView
+          contentContainerStyle={styles.noticeRow}
+          horizontal={true}
+          showsHorizontalScrollIndicator={false}
+          style={styles.noticeScroll}
+          testID="route-notices"
         >
-          <Icon color={notices[0]!.warning ? colors.onAlertYellow : colors.ink} name={notices[0]!.warning ? 'warning' : 'info'} size={20} />
-          <Text numberOfLines={1} style={[styles.alertPillText, { color: notices[0]!.warning ? colors.onAlertYellow : colors.ink }]}>{notices[0]!.label}</Text>
-          {notices.length > 1 ? <Text style={[styles.alertPillMore, { color: notices[0]!.warning ? colors.onAlertYellow : colors.mutedInk }]}>{`+${notices.length - 1} more`}</Text> : null}
-          <Icon color={notices[0]!.warning ? colors.onAlertYellow : colors.mutedInk} name="forward" size={18} />
-        </PressableScale>
+          {noticeGroups.map((group, index) => {
+            const ink = group.warning ? colors.onAlertYellow : colors.ink;
+            const count = group.notices.length;
+            return (
+              <PressableScale
+                key={`alert-${group.label}-${index}`}
+                accessibilityHint={count > 1 ? `Shows these ${count} alerts` : "Shows this alert's details"}
+                accessibilityLabel={count > 1 ? `${group.label}, ${count} alerts` : `${group.label}: ${group.notices[0]!.title}`}
+                accessibilityRole="button"
+                onPress={() => setOpenSheet({ kind: 'alerts', index })}
+                style={[styles.alertPill, { maxWidth: pageWidth * 0.85 }, group.warning ? styles.alertPillWarning : styles.alertPillNeutral]}
+                testID={index === 0 ? 'service-alerts' : `service-alerts-${index}`}
+              >
+                <Icon color={ink} name={group.warning ? 'warning' : 'info'} size={15} />
+                <Text numberOfLines={1} style={[styles.alertPillText, { color: ink }]}>{count > 1 ? `${group.label} (${count})` : group.label}</Text>
+                <Icon color={group.warning ? colors.onAlertYellow : colors.mutedInk} name="forward" size={13} />
+              </PressableScale>
+            );
+          })}
+          {outlookGroups.map((group, index) => {
+            const notice = group.notices[0]!;
+            // Alone, a holiday shows its name and date; beside other pills, just its name ("Thanksgiving").
+            const pillLabel = noticeGroups.length > 0 || outlookGroups.length > 1 ? notice.shortLabel : notice.label;
+            return (
+              <PressableScale
+                key={`outlook-${notice.dateKey ?? index}-${index}`}
+                accessibilityHint="Shows what may slow service soon"
+                accessibilityLabel={notice.label}
+                accessibilityRole="button"
+                onPress={() => setOpenSheet({ kind: 'outlook', index })}
+                style={[styles.alertPill, styles.alertPillNeutral, { maxWidth: pageWidth * 0.85 }]}
+                testID={index === 0 ? 'service-outlook' : `service-outlook-${index}`}
+              >
+                <Icon color={colors.ink} name={notice.icon} size={14} />
+                <Text numberOfLines={1} style={styles.outlookPillText}>{pillLabel}</Text>
+              </PressableScale>
+            );
+          })}
+        </ScrollView>
       ) : null}
-      {/* A holiday or snow coming up: the date alone beside an alert, which keeps most of the row. */}
-      {outlook.length > 0 ? (
-        <PressableScale
-          accessibilityHint="Shows what may slow service soon"
-          accessibilityLabel={`${outlook[0]!.label}${outlook.length > 1 ? `, ${outlook.length - 1} more` : ''}`}
-          accessibilityRole="button"
-          onPress={() => setOpenSheet('outlook')}
-          style={[styles.alertPill, styles.alertPillNeutral, notices.length > 0 ? styles.outlookPillCompact : styles.outlookPillAlone]}
-          testID="service-outlook"
-        >
-          <Icon color={colors.ink} name={outlook[0]!.icon} size={18} />
-          <Text numberOfLines={1} style={[styles.outlookPillText, notices.length === 0 && styles.outlookPillTextAlone]}>{notices.length > 0 ? outlook[0]!.shortLabel : outlook[0]!.label}</Text>
-        </PressableScale>
-      ) : null}
-      </View>
-      ) : null}
-      <AlertsSheet notices={openSheet === 'alerts' ? notices : openSheet === 'outlook' ? outlook : null} onClose={() => setOpenSheet(null)} title={openSheet === 'outlook' ? 'Coming up' : 'Service alerts'} />
+      <AlertsSheet
+        notices={openSheet ? ((openSheet.kind === 'outlook' ? outlookGroups : noticeGroups)[openSheet.index]?.notices ?? null) : null}
+        onClose={() => setOpenSheet(null)}
+        title={openSheet?.kind === 'outlook' ? 'Coming up' : (noticeGroups[openSheet?.index ?? 0]?.notices.length ?? 0) > 1 ? 'Service alerts' : 'Service alert'}
+      />
       <VehicleSheet
         color={routeColor}
-        destination={activeDestination}
+        onColor={favoriteTint.onColor}
+        destination={vehicleHeadsign}
+        focusStopId={wholeRoute ? undefined : activeDirection.stopId}
+        focusStopName={wholeRoute ? undefined : activeDirection.stopName}
         lineName={badgeLabel(route)}
+        liveSource={route.liveSource}
         mode={vehicleIcon}
         onClaim={ride.claim}
-        onClose={() => setSelectedVehicleId(null)}
+        onClose={() => {
+          setSelectedVehicleId(null);
+          setVehicleScreenPoint(null);
+        }}
         onBoardTripId={onBoardTripId}
         onDismiss={ride.dismiss}
+        path={shownRun?.path}
+        predictions={wholeRoute ? [] : activePredictions}
         reportFix={locationFix}
         reportSource={route.liveSource}
         riderAt={locationFix && (!tripRide || onTripLine) ? { lat: locationFix.lat, lon: locationFix.lon } : null}
         ridingTripId={ride.ridingTripId}
+        selectedVehiclePoint={vehicleScreenPoint}
         sharingEnabled={ride.sharingEnabled}
-        stops={geometryStatus.status === 'loaded' ? geometryStatus.geometry.stops : []}
+        stops={shownRun?.stops ?? []}
         vehicle={selectedVehicle}
       />
 
@@ -864,10 +1050,11 @@ export function RouteDetailView({ alerts, initialDirectionIndex, isFavorite, loc
               const isNearestMatch = index === nearestMatchIndex;
               const isHighlighted = !wholeRoute && (nearestMatchIndex >= 0 ? isNearestMatch : isFirst);
               const transfers = transfersFor(route, stop, lineTransfers);
+              const stepFree = isAccessibleStop && stop.stopId ? isAccessibleStop(stop.stopId) : null;
               // On the whole line a stop opens the line there; otherwise one with transfers lists them.
               const at = wholeRoute && onOpenStop ? tappedStop(stop) : null;
               const canOpen = at != null || transfers.length > 0;
-              const transferLabel = transfers.length > 0 ? `, transfers: ${transfers.map((transfer) => transfer.name).join(', ')}` : '';
+              const transferLabel = transfers.length > 0 ? `, transfers: ${transfers.map((transfer) => transferName(transfer)).join(', ')}` : '';
               // Rows show only the stop name and time (plus transfers); "nearest to you" and
               // departs/arrives stay in the accessibility label.
               return (
@@ -875,8 +1062,8 @@ export function RouteDetailView({ alerts, initialDirectionIndex, isFavorite, loc
                   key={`${stop.stopId ?? stop.name}-${index}`}
                   accessibilityHint={at ? 'Opens departures from this stop' : canOpen ? 'Shows the lines to change to here' : undefined}
                   accessibilityLabel={wholeRoute
-                    ? `${stop.name}${isAccessibleStop?.(stop.stopId) ? ', wheelchair accessible' : ''}${transferLabel}`
-                    : `${stop.name}, ${isAccessibleStop?.(stop.stopId) ? 'wheelchair accessible, ' : ''}${isNearestMatch ? 'nearest to you, ' : ''}${isFirst ? 'departs' : 'arrives'} ${stop.time}${transferLabel}`}
+                    ? `${stop.name}${stepFree === null ? '' : stepFree ? ', wheelchair accessible' : ', not wheelchair accessible'}${transferLabel}`
+                    : `${stop.name}, ${stepFree === null ? '' : stepFree ? 'wheelchair accessible, ' : 'not wheelchair accessible, '}${isNearestMatch ? 'nearest to you, ' : ''}${isFirst ? 'departs' : 'arrives'} ${stop.time}${transferLabel}`}
                   accessibilityRole={canOpen ? 'button' : undefined}
                   disabled={!canOpen}
                   onPress={at ? () => onOpenStop?.(at) : canOpen ? () => setTransfersSheet({ stop, transfers }) : undefined}
@@ -884,10 +1071,10 @@ export function RouteDetailView({ alerts, initialDirectionIndex, isFavorite, loc
                   style={styles.stopRow}
                   testID={`stop-row-${index}`}
                 >
-                  <View style={styles.timelineRail}>{!isFirst ? <View style={[styles.rail, styles.railTop, { backgroundColor: routeColor }]} /> : null}<View style={[styles.stopDot, { borderColor: routeColor }, isHighlighted && { backgroundColor: routeColor }]} />{!isLast ? <View style={[styles.rail, styles.railBottom, { backgroundColor: routeColor }]} /> : null}</View>
+                  <View style={styles.timelineRail}>{!isFirst ? <View style={[styles.rail, styles.railTop, { backgroundColor: routeColor }]} /> : null}<View style={[styles.stopDot, { borderColor: routeColor }, isHighlighted && styles.stopDotHighlighted]} testID={isHighlighted ? `stop-dot-highlighted-${index}` : undefined} />{!isLast ? <View style={[styles.rail, styles.railBottom, { backgroundColor: routeColor }]} /> : null}</View>
                   {/* One divider spans the name and the time, not just the name. */}
                   <View style={styles.stopBody} testID={`stop-row-body-${stop.name}`}>
-                    <View style={styles.stopCopy}>{isFirst ? walkNote : null}<View style={styles.stopNameRow}><Text style={styles.stopName}>{stop.name}</Text>{isAccessibleStop?.(stop.stopId) ? <View accessibilityLabel="Wheelchair accessible" accessible={true} style={styles.wheelchair} testID={`stop-accessible-${index}`}><Icon color={colors.white} name="wheelchair" size={12} /></View> : null}</View>{debug.overlays.ids && stop.stopId ? <Text selectable={true} style={styles.debugNote} testID={`stop-debug-id-${stop.stopId}`}>{`stop ${stop.stopId}`}</Text> : null}{transfers.length > 0 ? <TransferChips stopName={stop.name} transfers={transfers} /> : null}</View>
+                    <View style={styles.stopCopy}>{isFirst ? walkNote : null}<View style={styles.stopNameRow}><Text style={styles.stopName}>{stop.name}</Text>{stepFree !== null ? <StepFreeBadge accessible={stepFree} testID={`stop-${stepFree ? 'accessible' : 'not-accessible'}-${index}`} /> : null}</View>{debug.overlays.ids && stop.stopId ? <Text selectable={true} style={styles.debugNote} testID={`stop-debug-id-${stop.stopId}`}>{`stop ${stop.stopId}`}</Text> : null}{transfers.length > 0 ? <TransferChips stopName={stop.name} transfers={transfers} /> : null}</View>
                     {wholeRoute ? null : <Text style={styles.stopTime}>{stop.time}</Text>}
                   </View>
                 </PressableScale>
@@ -907,15 +1094,7 @@ export function RouteDetailView({ alerts, initialDirectionIndex, isFavorite, loc
 
 const createStyles = (colors: Palette) => StyleSheet.create({
   debugNote: { marginTop: 2, color: colors.mutedInk, ...typography.metadata, fontSize: 11 },
-  mapRouteBadge: {
-    position: 'absolute',
-    left: 14,
-    shadowColor: colors.shadow,
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.16,
-    shadowRadius: 8,
-    elevation: 4,
-  },
+  mapRouteBadge: { position: 'absolute', left: 14 },
   // Bus routes name themselves in the route's color straight on the map, haloed so it reads over streets.
   // The agency's logo, smaller, under the route's name or sign.
   mapAgencyLogo: { position: 'absolute', left: 16 },
@@ -1077,40 +1256,59 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     backgroundColor: colors.mutedInk,
     color: colors.surface,
     ...typography.label,
-    fontSize: 8,
+    fontSize: 10,
+    lineHeight: 13,
   },
-  // The whole pill takes the alert's color: yellow for a disruption now, neutral otherwise.
-  noticeRow: {
-    flexDirection: 'row',
-    gap: 8,
+  // The pills' own sideways scroll, sized to them rather than to the page.
+  noticeScroll: {
+    flexGrow: 0,
     marginTop: 12,
   },
-  alertPill: {
-    minWidth: 0,
-    flex: 1,
-    minHeight: 48,
+  // Pills sit side by side at their own widths; they never stretch to fill the row.
+  noticeRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 14,
+    gap: 6,
+  },
+  // Small and sized to its label. The whole pill takes the alert's color: yellow for a disruption now, neutral otherwise.
+  alertPill: {
+    flexGrow: 0,
+    flexShrink: 0,
+    minHeight: 32,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
     borderRadius: radii.pill,
   },
-  outlookPillCompact: {
-    flex: 0,
-    flexShrink: 0,
-    gap: 6,
-    paddingHorizontal: 12,
-  },
-  outlookPillAlone: {
-    gap: 8,
-  },
   outlookPillText: {
+    flexShrink: 1,
     color: colors.ink,
     fontFamily: fontFamilies.extraBold,
-    fontSize: 13,
+    fontSize: 12,
   },
-  outlookPillTextAlone: {
-    flex: 1,
+  goButton: {
+    minWidth: 104,
+    height: 60,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 18,
+    borderWidth: 3,
+    borderColor: colors.blueSoft,
+    borderRadius: 30,
+    backgroundColor: colors.primary,
+    shadowColor: colors.shadow,
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.28,
+    shadowRadius: 10,
+    elevation: 9,
+  },
+  goButtonText: {
+    color: colors.onPrimary,
+    fontFamily: fontFamilies.extraBold,
+    fontSize: 18,
   },
   alertPillWarning: {
     backgroundColor: colors.alertYellow,
@@ -1119,12 +1317,9 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     backgroundColor: colors.surfaceMuted,
   },
   alertPillText: {
-    flex: 1,
-    ...typography.bodyStrong,
-  },
-  alertPillMore: {
-    ...typography.metadata,
-    fontFamily: fontFamilies.bold,
+    flexShrink: 1,
+    fontFamily: fontFamilies.extraBold,
+    fontSize: 12,
   },
   alertSheetContent: {
     paddingTop: 6,
@@ -1140,6 +1335,17 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   },
   alertLabelText: {
     fontFamily: fontFamilies.extraBold,
+    fontSize: 12,
+  },
+  alertLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  alertPosted: {
+    color: colors.mutedInk,
+    fontFamily: fontFamilies.bold,
     fontSize: 12,
   },
   alertItemSpaced: {
@@ -1184,24 +1390,36 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     justifyContent: 'center',
     marginRight: 5,
   },
+  // As thick as the line on the map (RouteMap's LINE_WIDTH), with its stops as white beads on it.
   rail: {
     position: 'absolute',
-    width: 4,
-    height: '50%',
+    width: STOP_LINE_WIDTH,
   },
+  // Each reaches a point into the next row: Android rounds row edges and would leave a hairline gap.
   railTop: {
-    top: 0,
+    top: -1,
+    bottom: '50%',
   },
   railBottom: {
-    bottom: 0,
+    top: '50%',
+    bottom: -1,
   },
+  // A white bead clearly wider than the line, so each stop reads at a glance.
   stopDot: {
     zIndex: 1,
-    width: 15,
-    height: 15,
-    borderWidth: 4,
-    borderRadius: 8,
-    backgroundColor: colors.surface,
+    width: 14,
+    height: 14,
+    borderWidth: 2,
+    borderRadius: 9,
+    // White in dark mode too, as on the map.
+    backgroundColor: '#FFFFFF',
+  },
+  // The rider's stop: larger, white, with a thick ring in the route color, as on the map.
+  stopDotHighlighted: {
+    width: 26,
+    height: 26,
+    borderWidth: 6,
+    borderRadius: 13,
   },
   stopBody: {
     minWidth: 0,
@@ -1235,12 +1453,15 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     paddingHorizontal: 8,
     borderRadius: 10,
   },
+  // PATH's P, sized like the other signs.
+  pathChip: { height: 24, justifyContent: 'center' },
   // Subway bullets are round, as on MTA signage.
   subwayChip: {
-    width: 24,
-    minWidth: 24,
+    width: 26,
+    height: 26,
+    minWidth: 26,
     paddingHorizontal: 0,
-    borderRadius: 12,
+    borderRadius: 13,
   },
   transferText: {
     fontFamily: fontFamilies.extraBold,
@@ -1256,10 +1477,6 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     paddingHorizontal: 8,
     borderRadius: 12,
     backgroundColor: colors.surfaceMuted,
-  },
-  sheetBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.35)',
   },
   transfersSheet: {
     width: '100%',
@@ -1291,6 +1508,13 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     color: colors.mutedInk,
     ...typography.label,
   },
+  transfersSheetChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 7,
+  },
   transferMore: {
     color: colors.mutedInk,
     fontFamily: fontFamilies.extraBold,
@@ -1301,15 +1525,6 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: 6,
-  },
-  // The International Symbol of Access: white on blue, small.
-  wheelchair: {
-    width: 17,
-    height: 17,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 4,
-    backgroundColor: '#1F5FBF',
   },
   stopName: {
     color: colors.ink,

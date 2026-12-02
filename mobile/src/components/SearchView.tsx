@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -13,12 +13,17 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useAuth } from '../auth/AuthContext';
 import type { BeanMood } from '../avatars/beanAvatar';
+import { warmTripSearch } from '../data/backendWarmup';
 import { searchLineIndex, useLineIndex, type IndexedLine } from '../data/lineIndex';
-import { searchTransitRoutes, warmLineSearch } from '../data/nearbyTransit';
-import { addressAfterName, fetchPlaceDetails, formatDistanceAway, placeDistanceMeters, type PlaceKind, type SearchPlace } from '../data/placesSearch';
+import { onePathLinePerColor } from '../data/pathLines';
+import { searchTransitRoutes } from '../data/nearbyTransit';
+import { formatDistanceAway } from '../data/units';
+import { useUserPreferences } from '../data/userPreferences';
+import { addressAfterName, fetchPlaceDetails, placeDistanceMeters, type PlaceKind, type SearchPlace } from '../data/placesSearch';
 import { locationToPlace, recordSearch, removeSearch, subscribeToSearches, type SavedLocation } from '../data/userData';
 import { SERVICE_AREA_FALLBACK } from '../data/serviceArea';
 import { normalizeStopName } from '../data/stopSearch';
+import { lineInWords } from '../data/subwayExpress';
 import { usePlacesSearch } from '../hooks/usePlacesSearch';
 import { ThemedStatusBar, useTheme, useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
@@ -29,7 +34,7 @@ import { Mascot } from './Mascot';
 import { PressableScale } from './PressableScale';
 import { badgeLabel, RouteBadge, transitModeForAgency, type TransitMode } from './RouteBadge';
 import { SavedPlaceBadge } from './SavedPlaceBadge';
-import { savedLocationIcon, savedPlaceLines, SavedPlacesStrip } from './SavedPlacesStrip';
+import { savedLocationIcon, savedPlaceLines, FavoritesStrip } from './FavoritesStrip';
 import { radii } from '../theme/shape';
 
 const MAX_RECENT_SEARCHES = 8;
@@ -48,9 +53,6 @@ function useLineSearch(query: string, near: { latitude: number; longitude: numbe
   const trimmed = query.trim();
   const searchable = enabled && trimmed.length > 0 && trimmed.length <= MAX_LINE_QUERY_LENGTH;
   const { latitude, longitude } = near ?? SERVICE_AREA_FALLBACK;
-  useEffect(() => {
-    if (enabled) warmLineSearch();
-  }, [enabled]);
   const local = useMemo(() => (index && searchable ? searchLineIndex(index, trimmed) : null), [index, searchable, trimmed]);
   useEffect(() => {
     if (!searchable || index) return undefined;
@@ -109,7 +111,8 @@ export function stopLineBadges(place: SearchPlace | undefined): { agency: string
   if (!place?.routes?.length || !place.kind || place.kind === 'place') return [];
   const mode = KIND_BADGE_MODES[place.kind];
   const agency = place.agency ?? '';
-  return place.routes.map((route) => ({ agency, color: route.color, mode, shortName: badgeLabel({ agency, shortName: route.shortName }) }));
+  const routes = onePathLinePerColor(place.routes, (route) => ({ agency, code: route.shortName, color: route.color }));
+  return routes.map((route) => ({ agency, color: route.color, mode, shortName: badgeLabel({ agency, shortName: route.shortName }) }));
 }
 
 /** "Jamaica, LIRR station, lines PJ, RK, and 8 more" for a stop; "name, address" for a place. */
@@ -123,7 +126,7 @@ function rowLabel(place: SearchPlace): string {
     const address = addressAfterName(place.title, place.subtitle);
     return address ? `${place.title}, ${address}` : place.title;
   }
-  const names = place.routes.slice(0, 3).map((route) => badgeLabel({ agency: place.agency ?? '', shortName: route.shortName }));
+  const names = place.routes.slice(0, 3).map((route) => lineInWords(badgeLabel({ agency: place.agency ?? '', shortName: route.shortName })));
   const more = place.routes.length - names.length;
   const lines = more > 0 ? `${names.join(', ')}, and ${more} more` : names.join(', ');
   const what = place.kind === 'bus' ? 'stop' : place.kind === 'ferry' ? 'landing' : 'station';
@@ -138,12 +141,12 @@ export type SearchViewProps = {
   onSelectCurrentLocation?: () => void;
   /** The rider's location, to rank equally good transit stops nearest first. */
   near?: { latitude: number; longitude: number } | null;
-  /** The rider's saved places, offered in a swipeable row above Recent. */
+  /** The rider's favorite places, offered in a swipeable row above Recent. */
   savedPlaces?: readonly SavedLocation[];
-  /** When set, the saved places row offers Set home, Set work, and Add. */
-  onAddSavedPlace?: (label?: 'Home' | 'Work') => void;
+  /** When set, the Favorites row ends with Add. */
+  onAddSavedPlace?: () => void;
   /** When set, matching transit lines ("1", "B46") are offered above places and open the whole line. */
-  onSelectLine?: (line: IndexedLine) => Promise<void>;
+  onSelectLine?: (line: IndexedLine) => void;
   /** When set, "Choose on map" leads the empty search, for dropping a pin anywhere. */
   onChooseOnMap?: () => void;
   placeholder?: string;
@@ -165,13 +168,14 @@ type SearchResultRowProps = {
 function SearchResultRow({ near, onPress, onRemove, place, recent = false, resolving = false, saved }: SearchResultRowProps) {
   const styles = useThemedStyles(createStyles);
   const { colors } = useTheme();
+  const { units } = useUserPreferences().preferences;
   const transitKind = saved ? undefined : place.kind && place.kind !== 'place' ? place.kind : undefined;
   const savedLines = saved ? savedPlaceLines(saved) : null;
   const subtitle = savedLines ? savedLines.subtitle : transitKind ? '' : addressAfterName(place.title, place.subtitle);
   const distance = placeDistanceMeters(place, near);
   const row = (
     <PressableScale
-      accessibilityLabel={distance != null ? `${rowLabel(place)}, ${formatDistanceAway(distance)} away` : rowLabel(place)}
+      accessibilityLabel={distance != null ? `${rowLabel(place)}, ${formatDistanceAway(distance, units)} away` : rowLabel(place)}
       accessibilityRole="button"
       accessibilityState={{ busy: resolving }}
       onPress={onPress}
@@ -189,7 +193,7 @@ function SearchResultRow({ near, onPress, onRemove, place, recent = false, resol
         )}
       </View>
       {/* As in Google Maps: a 20 mi result is likely the wrong place. */}
-      {distance != null ? <Text numberOfLines={1} style={styles.resultDistance} testID={`search-result-distance-${place.id}`}>{formatDistanceAway(distance)}</Text> : null}
+      {distance != null ? <Text numberOfLines={1} style={styles.resultDistance} testID={`search-result-distance-${place.id}`}>{formatDistanceAway(distance, units)}</Text> : null}
       </View>
 
       <View style={styles.resultCopy}>
@@ -236,13 +240,13 @@ function SearchResultRow({ near, onPress, onRemove, place, recent = false, resol
 }
 
 /** A transit line result: its badge, its name, and whose it is. */
-function LineResultRow({ line, loading, onPress }: { line: IndexedLine; loading: boolean; onPress: () => void }) {
+function LineResultRow({ line, onPress }: { line: IndexedLine; onPress: () => void }) {
   const styles = useThemedStyles(createStyles);
   const label = badgeLabel({ agency: line.agencyDisplayName, shortName: line.shortName });
   return (
     <PressableScale
       accessibilityHint="Shows this line's stops and departures"
-      accessibilityLabel={`${line.agencyDisplayName} ${label}, ${line.routeName}`}
+      accessibilityLabel={`${line.agencyDisplayName} ${lineInWords(label)}, ${line.routeName}`}
       accessibilityRole="button"
       onPress={onPress}
       style={styles.resultRow}
@@ -252,10 +256,9 @@ function LineResultRow({ line, loading, onPress }: { line: IndexedLine; loading:
         <RouteBadge agency={line.agencyDisplayName} color={line.color} mode={transitModeForAgency(line.agencyDisplayName)} shortName={label} size="small" />
       </View>
       <View style={styles.resultCopy}>
-        <Text numberOfLines={1} style={styles.resultTitle}>{line.routeName || label}</Text>
+        <Text numberOfLines={1} style={styles.resultTitle}>{line.routeName || lineInWords(label)}</Text>
         <Text numberOfLines={1} style={styles.resultSubtitle}>{line.agencyDisplayName}</Text>
       </View>
-      {loading ? <ActivityIndicator size="small" testID={`search-line-loading-${line.agencyId}-${line.routeId}`} /> : null}
     </PressableScale>
   );
 }
@@ -300,7 +303,8 @@ export function SearchView({ initialQuery = '', near, onAddSavedPlace, onCancel,
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [selectionFailed, setSelectionFailed] = useState(false);
   // The line being opened (its stops are looked up first), as `agencyId:routeId`.
-  const [openingLine, setOpeningLine] = useState<string | null>(null);
+  // The query Enter was pressed on while its results were still loading.
+  const submittedQuery = useRef<string | null>(null);
   const { user } = useAuth();
   const uid = user?.isAnonymous ? undefined : user?.uid;
   // The account's search history (Firestore), newest first; it shows new picks right away, even offline.
@@ -326,6 +330,14 @@ export function SearchView({ initialQuery = '', near, onAddSavedPlace, onCancel,
   const [recentsExpanded, setRecentsExpanded] = useState(false);
   const { endSession, getSessionToken, retry, status, suggestions } = usePlacesSearch(query, near);
   const isSearching = status !== 'idle';
+  // A guest has no favorites and can't add any, so the row of them isn't drawn.
+  const hasFavoritesStrip = savedPlaces.length > 0;
+  // Searching for a trip's endpoint (not a place to save): the planner is next.
+  const plansTrip = onChooseOnMap != null;
+  const startWarming = useEffectEvent(() => warmTripSearch(Date.now(), near));
+  useEffect(() => {
+    if (plansTrip) startWarming();
+  }, [plansTrip]);
   const lines = useLineSearch(query, near, onSelectLine != null);
   // While typing, recent searches that match come first, as in Google Maps.
   // Saved places that match come before everything else, with their own icon and color.
@@ -363,6 +375,7 @@ export function SearchView({ initialQuery = '', near, onAddSavedPlace, onCancel,
   const changeQuery = (value: string) => {
     setQuery(value);
     setSelectionFailed(false);
+    submittedQuery.current = null;
   };
 
   const selectRecent = (place: SearchPlace) => {
@@ -383,6 +396,44 @@ export function SearchView({ initialQuery = '', near, onAddSavedPlace, onCancel,
     setResolvingId(suggestion.id);
     setSelectionFailed(false);
   };
+
+  const openLine = (line: IndexedLine) => {
+    endSession();
+    onSelectLine?.(line);
+  };
+
+  // Enter picks the top result, as in Google Maps: whatever is listed first (a line, a saved or
+  // recent place, then suggestions). Null when nothing is listed yet.
+  const pickTop = (): (() => void) | null => {
+    const line = lines[0];
+    if (line) return () => openLine(line);
+    const saved = matchingSaved[0];
+    if (saved) return () => selectRecent(locationToPlace(saved.address));
+    const recent = matchingRecents[0];
+    if (recent) return () => selectRecent(recent);
+    const suggestion = status === 'success' ? results[0] : undefined;
+    if (suggestion) return () => selectSuggestion(suggestion);
+    return null;
+  };
+
+  const submit = () => {
+    if (!query.trim() || resolvingId) return;
+    const pick = pickTop();
+    if (pick) pick();
+    // Still searching: pick the top result as soon as it comes.
+    else if (status === 'loading') submittedQuery.current = query;
+  };
+
+  const pickWhenReady = useEffectEvent(() => {
+    if (submittedQuery.current === null || submittedQuery.current !== query) return;
+    const pick = pickTop();
+    if (!pick && status === 'loading') return;
+    submittedQuery.current = null;
+    pick?.();
+  });
+  useEffect(() => {
+    pickWhenReady();
+  }, [lines, status, suggestions]);
 
   const renderSearchState = () => {
     if (status === 'unconfigured') {
@@ -454,6 +505,7 @@ export function SearchView({ initialQuery = '', near, onAddSavedPlace, onCancel,
                 autoCorrect={false}
                 autoFocus={true}
                 onChangeText={changeQuery}
+                onSubmitEditing={submit}
                 placeholder={placeholder}
                 placeholderTextColor={colors.mutedInk}
                 returnKeyType="search"
@@ -475,7 +527,7 @@ export function SearchView({ initialQuery = '', near, onAddSavedPlace, onCancel,
               ) : null}
             </View>
           </View>
-          {/* "Choose on map" then saved places lead the page, under the search field, until the rider starts typing. */}
+          {/* "Choose on map" then Favorites lead the page, under the search field, until the rider starts typing. */}
           {!isSearching && onChooseOnMap ? (
             <PressableScale
               accessibilityHint="Move the map to drop a pin anywhere"
@@ -486,7 +538,7 @@ export function SearchView({ initialQuery = '', near, onAddSavedPlace, onCancel,
                 endSession();
                 onChooseOnMap();
               }}
-              style={[styles.resultRow, styles.chooseOnMapRow]}
+              style={[styles.resultRow, styles.chooseOnMapRow, hasFavoritesStrip && styles.chooseOnMapDivider]}
               testID="search-choose-on-map"
             >
               <View style={styles.resultIcon}>
@@ -497,7 +549,7 @@ export function SearchView({ initialQuery = '', near, onAddSavedPlace, onCancel,
               </View>
             </PressableScale>
           ) : null}
-          {!isSearching ? <SavedPlacesStrip onAdd={onAddSavedPlace} onSelect={(saved) => selectRecent(locationToPlace(saved.address))} places={savedPlaces} /> : null}
+          {!isSearching ? <FavoritesStrip onAdd={onAddSavedPlace} onSelect={(saved) => selectRecent(locationToPlace(saved.address))} places={savedPlaces} /> : null}
         </SafeAreaView>
 
         <ScrollView
@@ -542,13 +594,7 @@ export function SearchView({ initialQuery = '', near, onAddSavedPlace, onCancel,
                   {(linesExpanded ? lines : lines.slice(0, VISIBLE_LINES)).map((line) => {
                     const key = `${line.agencyId}:${line.routeId}`;
                     return (
-                      <LineResultRow key={key} line={line} loading={openingLine === key} onPress={() => {
-                        if (openingLine) return;
-                        setOpeningLine(key);
-                        endSession();
-                        // Its stops nearest the rider are looked up as it opens; a failure leaves search as it was.
-                        void onSelectLine?.(line).catch(() => undefined).finally(() => setOpeningLine(null));
-                      }} />
+                      <LineResultRow key={key} line={line} onPress={() => openLine(line)} />
                     );
                   })}
                   {lines.length > VISIBLE_LINES ? (
@@ -681,8 +727,9 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     justifyContent: 'center',
     marginHorizontal: 8,
   },
+  chooseOnMapRow: { minHeight: 56 },
   // Its line runs the full width, like the one under the saved places strip.
-  chooseOnMapRow: { minHeight: 56, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
+  chooseOnMapDivider: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
   chooseOnMapCopy: { borderBottomWidth: 0 },
   lineBadge: { width: 40, alignItems: 'center' },
   // The badge brings its own color and ring.

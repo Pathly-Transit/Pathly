@@ -1,4 +1,5 @@
 import type { RouteLiveStatus } from './TransitLiveContext';
+import type { NearestDirectionStop } from './nearestRouteStop';
 import type { RouteDetail, RoutePrediction, TransitDirection } from './transit';
 
 /**
@@ -19,12 +20,17 @@ const INACTIVE_AFTER_MINUTES = 120;
 
 /**
  * Whether a nearby line isn't running for now (the SIM buses overnight, a weekend-only line on a
- * weekday), from live data applied by applyRouteLive. Only an answer counts: a line still loading,
- * or whose lookup failed, stays active rather than being hidden on no evidence.
+ * weekday), from live data applied by applyRouteLive: neither direction leaves within
+ * INACTIVE_AFTER_MINUTES. Only an answer counts: a line still loading, or whose lookup failed,
+ * stays active rather than being hidden on no evidence.
+ *
+ * A "live" departure hours away counts the same as a scheduled one: some agencies' realtime feeds
+ * list trips long before they start (tomorrow morning's first runs, the night before), and their
+ * being in the feed doesn't mean the line is running now.
  */
 export function isInactiveRoute(route: RouteDetail): boolean {
   if (!route.liveSource || route.liveStatus !== 'loaded') return false;
-  return route.directions.every((direction) => direction.unavailable || (!direction.live && direction.minutes > INACTIVE_AFTER_MINUTES));
+  return route.directions.every((direction) => direction.unavailable || direction.minutes > INACTIVE_AFTER_MINUTES);
 }
 
 export function applyRouteLive(route: RouteDetail, liveStatus: RouteLiveStatus, now: number = Date.now()): RouteDetail {
@@ -67,12 +73,10 @@ export function applyRouteLive(route: RouteDetail, liveStatus: RouteLiveStatus, 
   // couldn't be resolved this cycle. Applied per direction, independently: the two directions
   // are never assumed to share a station (see nearestRouteStop.ts), so one resolving doesn't
   // require the other to.
-  const direction1Override = liveStatus.nearestStop?.direction1
-    ? { stopName: liveStatus.nearestStop.direction1.name, stopId: liveStatus.nearestStop.direction1.stopId }
-    : {};
-  const direction0Override = liveStatus.nearestStop?.direction0
-    ? { stopName: liveStatus.nearestStop.direction0.name, stopId: liveStatus.nearestStop.direction0.stopId }
-    : {};
+  // The stop's position goes with its id: a new stop without one clears the old stop's.
+  const override = (stop: NearestDirectionStop | undefined) => (stop ? { stopName: stop.name, stopId: stop.stopId, stopLat: stop.lat, stopLon: stop.lon } : {});
+  const direction1Override = override(liveStatus.nearestStop?.direction1);
+  const direction0Override = override(liveStatus.nearestStop?.direction0);
 
   const directions = [...route.directions] as [TransitDirection, TransitDirection];
   directions[direction1Index] = direction1First
