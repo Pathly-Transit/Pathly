@@ -263,9 +263,9 @@ export function AdminToolsView({ onBack, onPickMockLocation, onPreviewPopup }: A
 
               <Text style={profile.sectionLabel}>Popups</Text>
               <Card>
-                <SettingRow detail="Tip and quick survey, as Home asks now and then" label="Feedback and tips" onPress={() => onPreviewPopup('support')} testID="admin-popup-support" />
+                <SettingRow detail="Stars, then feedback, as Home asks now and then" label="Rate Pathly" onPress={() => onPreviewPopup('support')} testID="admin-popup-support" />
                 <SettingRow detail="The reminder before a holiday schedule" label="Holiday service" onPress={() => onPreviewPopup('holiday')} testID="admin-popup-holiday" />
-                <SettingRow detail="The tip ask after a trip ends" label="Glad you made it" onPress={() => onPreviewPopup('arrival')} testID="admin-popup-arrival" />
+                <SettingRow detail="The tip ask after a trip ends" label="You made it" onPress={() => onPreviewPopup('arrival')} testID="admin-popup-arrival" />
                 <SettingRow detail="A new account's first page" label="Onboarding" onPress={() => onPreviewPopup('onboarding')} testID="admin-popup-onboarding" />
               </Card>
             </>

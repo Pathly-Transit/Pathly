@@ -574,9 +574,8 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally keyed on the stable primitive IDs, not the liveSource object (see comment above)
   }, [liveSourceAgencyId, liveSourceRouteId, geometryDirectionId]);
   // A station is walked to through its way in nearest the rider (the map marks it), not to its middle.
-  const walkEntrance = geometryStatus.status === 'loaded' && walkFrom
-    ? nearestEntrance(stationEntrances(geometryStatus.geometry, activeDirection.stopId, activeDirection.stopName), { lat: walkFrom.latitude, lng: walkFrom.longitude }, 'enter')
-    : undefined;
+  const stopEntrances = geometryStatus.status === 'loaded' ? stationEntrances(geometryStatus.geometry, activeDirection.stopId, activeDirection.stopName) : undefined;
+  const walkEntrance = stopEntrances && walkFrom ? nearestEntrance(stopEntrances, { lat: walkFrom.latitude, lng: walkFrom.longitude }, 'enter') : undefined;
   const walkTarget = walkEntrance ? { lat: walkEntrance.lat, lon: walkEntrance.lon } : stopPoint;
   const walkPath = useWalkingPath(route.liveSource?.agencyId, activeDirection.stopId, wholeRoute ? undefined : walkFrom ?? undefined, walkTarget);
 
@@ -669,7 +668,7 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
       ...(path ? { path } : {}),
       departures: activePredictions.slice(0, MAX_PREDICTION_TILES),
       selectedDeparture: Math.min(selectedPredictionIndex, MAX_PREDICTION_TILES - 1),
-      walk: walkPath && walk != null ? { minutes: walk, path: walkPath } : null,
+      walk: walkPath && walk != null ? { minutes: walk, path: walkPath, ...(walkEntrance ? { entrance: walkEntrance, entrances: stopEntrances } : {}) } : null,
       notices: [...notices, ...outlook],
       capturedAt,
     };
@@ -833,11 +832,11 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
     <View pointerEvents="box-none" style={styles.topBar}>
       <MapControlButton accessibilityLabel="Back" icon="back" onPress={onBack} testID="route-back" />
       {tripBanner ? <View pointerEvents="box-none" style={styles.tripBanner}>{tripBanner}</View> : null}
-      {/* Save, alerts and layers; Locate sits low on the map, like Home and Route Results. */}
+      {/* Layers on top, as on every map, then save and alerts; Locate sits low on the map, like Home and Route Results. */}
       <View style={styles.topActions}>
+        {liveMap ? <MapLayersButton /> : null}
         <MapControlButton accessibilityLabel={isFavorite ? 'Remove route from saved' : 'Save route'} icon="favorite" onPress={onToggleFavorite} selected={isFavorite} testID="route-favorite" tint={favoriteTint} variant="save" />
         {alerts ? <MapControlButton accessibilityLabel={alerts.on ? 'Service alerts on' : 'Service alerts off'} icon="bell" onPress={alerts.onOpen} selected={alerts.on} testID="route-alerts" /> : null}
-        {liveMap ? <MapLayersButton /> : null}
       </View>
     </View>
   );
@@ -857,8 +856,8 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
       map={map}
       mapButtons={liveMap ? locateButton : undefined}
       revealMapRequest={0}
-      // With GO riding the sheet's edge, Locate moves up under the save, alerts and layers buttons, clear of it.
-      mapButtonsTop={goAction ? 8 + (MAP_CONTROL_SIZE + 10) * (2 + (alerts ? 1 : 0)) + 2 : undefined}
+      // With GO riding the sheet's edge, Locate moves up under the layers, save and alerts buttons, clear of it.
+      mapButtonsTop={goAction ? 8 + (MAP_CONTROL_SIZE + 10) * ((liveMap ? 1 : 0) + 1 + (alerts ? 1 : 0)) + 2 : undefined}
       // Ignores touches, so the badge never blocks panning the live map under it.
       mapOverlay={!route.liveSource || liveMap ? <View pointerEvents="none" style={StyleSheet.absoluteFill}>{mapBadge}</View> : undefined}
       mapHeight={mapHeight}

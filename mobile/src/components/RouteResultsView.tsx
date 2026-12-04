@@ -63,7 +63,11 @@ import type { RideFix } from '../data/rideDetection';
 import { TripMap } from './TripMap';
 import { radii } from '../theme/shape';
 
+/** Route Results lists at most this many trips. */
+export const MAX_ROUTE_RESULTS = 6;
+
 /** What the rider has chosen on Route Results; kept by HomeScreen so it survives a trip to the search page. */
+
 export type ResultsCriteria = {
   origin: string;
   /** The searched place behind `origin`, when it came from search (not "Current location"). */
@@ -263,10 +267,9 @@ export function RouteResultsView({
     // Walking the whole way ranks with the rest, by arrival like any trip.
     const byMode = filterWalkOnlyItineraries(filterItineraries(filterItinerariesByMode(planned, enabledModes), filters), walkOnlyMaxMinutes);
     const withinWalk = filterItinerariesByWalk(byMode, maxWalkMinutes);
-    // Connections shorter than the rider's buffer go, while trips with time to spare are left.
-    const roomy = withinWalk ?? byMode;
     return {
-      visibleItineraries: distinctRouteItineraries(orderItineraries(roomy, preference, travelPreferences.fareType)),
+      // The best few: a short list is quicker to choose from.
+      visibleItineraries: distinctRouteItineraries(orderItineraries(withinWalk ?? byMode, preference, travelPreferences.fareType)).slice(0, MAX_ROUTE_RESULTS),
       // Every trip walks longer than the rider's limit, so all of them show with a note.
       walkLimitMissed: maxWalkMinutes !== null && withinWalk === null && byMode.length > 0,
     };
@@ -447,8 +450,8 @@ export function RouteResultsView({
         // Just below the trip card, moving with it and the sheet.
         mapOverlay={
           <View pointerEvents="box-none" style={[styles.refreshButton, thumb.anchor(16), { top: tripCardBottom + 12 }]}>
-            <MapControlButton accessibilityLabel="Refresh route results" busy={refreshing} icon="refresh" onPress={refresh} testID="refresh-results" />
             <MapLayersButton />
+            <MapControlButton accessibilityLabel="Refresh route results" busy={refreshing} icon="refresh" onPress={refresh} testID="refresh-results" />
           </View>
         }
         mapHeight={mapHeight}

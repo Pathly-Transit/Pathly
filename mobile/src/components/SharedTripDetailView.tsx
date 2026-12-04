@@ -378,20 +378,20 @@ function LegAlerts({ alerts, expanded, onToggle, testID }: { alerts: readonly Se
 const LEAVE_WITHIN_HORIZON_MIN = 90;
 /** Clear of the button at each end of the top row. */
 const MAP_PANEL_INSET = 14 + MAP_CONTROL_SIZE + 8;
-/** Just below the top row of map buttons (its 8 pt top padding, a button, then a gap). */
-const TOP_ROW_BOTTOM = 8 + MAP_CONTROL_SIZE + 12;
+/** Just below the top corner's stack of `count` map buttons (its 8 pt top padding, the buttons, then a gap). */
+const topStackBottom = (count: number) => (count === 0 ? 8 : 8 + count * MAP_CONTROL_SIZE + (count - 1) * 10 + 12);
 // GO's touch area reaches past its edge, and a press survives the finger drifting this far.
 const ACTION_HIT_SLOP = { top: 12, right: 12, bottom: 12, left: 12 };
 const ACTION_PRESS_RETENTION = { top: 40, right: 40, bottom: 40, left: 40 };
 
 /**
  * Room the trip map keeps clear when it frames the trip, so no stop hides under the page's own
- * buttons: the status bar and top row (back, save) with Locate under it, and GO riding the sheet's
- * edge at the bottom. `topInset` is the status bar's height.
+ * buttons: the status bar and the top corner (back; layers on top, then save) with Locate under it, and
+ * GO riding the sheet's edge at the bottom. `topInset` is the status bar's height.
  */
-export function tripDetailMapPadding(topInset: number, showFavorite = true): { top: number; right: number; bottom: number; left: number } {
-  // Refresh, layers and Locate sit under the save button, or (with no save button) in the top row's corner; the sides clear the lower one.
-  return { top: topInset + TOP_ROW_BOTTOM + (showFavorite ? MAP_CONTROL_SIZE + 12 : 12), right: 64, bottom: 60 + 16 + 20, left: 64 };
+export function tripDetailMapPadding(topInset: number, showFavorite = true, layers = true): { top: number; right: number; bottom: number; left: number } {
+  // Refresh and Locate sit under layers and save, or in the corner with neither; the sides clear the lower one.
+  return { top: topInset + topStackBottom(Math.max(1, (showFavorite ? 1 : 0) + (layers ? 1 : 0))) + MAP_CONTROL_SIZE + 12, right: 64, bottom: 60 + 16 + 20, left: 64 };
 }
 
 /**
@@ -598,7 +598,7 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
     <MapBackdrop
       focus={routeFocus(legPaths)}
       initialSize={{ width: Math.min(width, 540), height: mapHeight }}
-      padding={tripDetailMapPadding(insets.top, showFavorite)}
+      padding={tripDetailMapPadding(insets.top, showFavorite, interactiveMap)}
       renderMarkers={(projection) => (destination ? <DestinationPin point={destination} projection={projection} /> : null)}
       renderOverlay={({ scale }) => <RouteLines legs={mapLegs} scale={scale} showConnectors={true} showStart={true} />}
       showUserLocation={true}
@@ -608,9 +608,11 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
   const controls = (
     <View pointerEvents="box-none" style={styles.topBar}>
       <MapControlButton accessibilityLabel={backLabel} icon="back" onPress={onBack} testID={`${testPrefix}-back`} />
-      {showFavorite ? (
+      {showFavorite || interactiveMap ? (
         <View style={styles.mapActions}>
-          <MapControlButton accessibilityLabel={isFavorite ? 'Remove destination from saved' : 'Save destination'} icon="favorite" onPress={onToggleFavorite} selected={isFavorite} testID={`${testPrefix}-favorite`} variant="save" />
+          {/* Layers always tops the right-hand buttons, on every map. */}
+          {interactiveMap ? <MapLayersButton /> : null}
+          {showFavorite ? <MapControlButton accessibilityLabel={isFavorite ? 'Remove destination from saved' : 'Save destination'} icon="favorite" onPress={onToggleFavorite} selected={isFavorite} testID={`${testPrefix}-favorite`} variant="save" /> : null}
         </View>
       ) : null}
     </View>
@@ -668,14 +670,13 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
       mapButtons={(
         <View pointerEvents="box-none" style={styles.mapButtonColumn}>
           {onRefresh ? <MapControlButton accessibilityLabel="Refresh trip times" busy={refreshing} icon="refresh" onPress={refresh} testID={`${testPrefix}-refresh`} /> : null}
-          {interactiveMap ? <MapLayersButton /> : null}
           {locateButton}
         </View>
       )}
       mapOverlay={mapPanel ? <View pointerEvents="box-none" style={[styles.mapPanel, { top: insets.top + 8 }]}>{mapPanel}</View> : undefined}
-      // GO (or END) rides the sheet's edge, so Locate moves up under the top row, clear of it.
-      // With no save button (a guided ride), Locate takes the top-right corner itself.
-      mapButtonsTop={showFavorite ? TOP_ROW_BOTTOM : 8}
+      // GO (or END) rides the sheet's edge, so Refresh and Locate move up under layers and save, clear of it.
+      // With neither (a guided ride's still map), Locate takes the top-right corner itself.
+      mapButtonsTop={topStackBottom((showFavorite ? 1 : 0) + (interactiveMap ? 1 : 0))}
       mapHeight={mapHeight}
       revealMapRequest={revealMap}
       mapTestID={`${testPrefix}-map`}

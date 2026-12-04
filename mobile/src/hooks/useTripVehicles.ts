@@ -16,10 +16,15 @@ import { useNow } from './useNow';
 /** As often as Route View's live map asks; the feeds themselves update every few seconds. */
 const POLL_MS = 15_000;
 
-type LegLine = { key: string; source: LiveSource; boardStopId: string; alight: LatLng; directionId?: number; color: string; mode: TransitMode };
+type LegLine = { key: string; source: LiveSource; boardStopId: string; board?: LatLng; alight: LatLng; directionId?: number; color: string; mode: TransitMode };
 
-/** Where a ride's vehicles still matter: the line up to the rider's stop (drawn faint), and on to where they get off. */
-type LineReach = { approach: LatLon[]; upToAlighting: LatLon[] };
+/**
+ * A ride's line around the rider's part of it: before their stop and past where they get off (both
+ * drawn faint, so vehicles there run on a line), and up to where they get off, where vehicles matter.
+ */
+type LineReach = { approach: LatLon[]; beyond: LatLon[]; upToAlighting: LatLon[] };
+/** A boarding stop matched by place when its id isn't the shape's: no farther than this. */
+const BOARD_MATCH_METERS = 200;
 const NO_LIVE_LINES: ReadonlyMap<string, readonly RouteLiveVehicle[]> = new Map();
 const NO_REACHES: ReadonlyMap<string, LineReach> = new Map();
 
@@ -44,6 +49,7 @@ function legLines(itinerary: Itinerary | null | undefined, fallbackColor: string
       key,
       source: legSource({ agencyId, routeId, boardStopId }),
       boardStopId,
+      board: (step as TransitStep).from?.location,
       alight: (step as TransitStep).to.location,
       directionId,
       color: (step as TransitStep).line.color ?? fallbackColor,
@@ -54,11 +60,25 @@ function legLines(itinerary: Itinerary | null | undefined, fallbackColor: string
 }
 
 /** The ride's stretch of its line's shape: cut at the boarding stop, and at the stop after it nearest where the rider gets off. */
-function lineReach(geometry: RouteGeometry, line: LegLine): LineReach | null {
-  // The way its trains run that comes nearest to where the rider gets off: the line's usual one, or a branch.
-  const ways = [geometry, ...(geometry.branches ?? [])].flatMap((way) => {
-    const board = way.stops.findIndex((stop) => stop.stopId === line.boardStopId);
-    if (board < 0) return [];
+/** The rider's stop on a way the line runs: by its id, else the stop nearest where they board. */
+function boardIndexOn(stops: RouteGeometry['stops'], line: LegLine): number {
+  const byId = stops.findIndex((stop) => stop.stopId === line.boardStopId);
+  if (byId >= 0) return byId;
+  if (!line.board) return -1;
+  const board = { lat: line.board.lat, lon: line.board.lng };
+  let nearest = -1;
+  stops.forEach((stop, index) => {
+    if (nearest < 0 || distanceMeters(stop, board) < distanceMeters(stops[nearest]!, board)) nearest = index;
+  });
+  return nearest >= 0 && distanceMeters(stops[nearest]!, board) <= BOARD_MATCH_METERS ? nearest : -1;
+}
+
+function lineReach(geometries: readonly RouteGeometry[], line: LegLine): LineReach | null {
+  // The way its trains run that comes nearest to where the rider gets off: the line's usual one, or a
+  // branch (either direction, when the ride doesn't say which).
+  const ways = geometries.flatMap((geometry) => [geometry, ...(geometry.branches ?? [])]).flatMap((way) => {
+    const board = boardIndexOn(way.stops, line);
+    if (board < 0 || board >= way.stops.length - 1) return [];
     const off = Math.min(...way.stops.slice(board + 1).map((stop) => distanceMeters(stop, { lat: line.alight.lat, lon: line.alight.lng })));
     return [{ way, off }];
   });
@@ -66,7 +86,7 @@ function lineReach(geometry: RouteGeometry, line: LegLine): LineReach | null {
   const { way } = ways.reduce((best, candidate) => (candidate.off < best.off ? candidate : best));
   const { stops } = way;
   const path = way.path && way.path.length > 1 ? way.path : stops;
-  const boardIndex = stops.findIndex((stop) => stop.stopId === line.boardStopId);
+  const boardIndex = boardIndexOn(stops, line);
   if (boardIndex < 0) return null;
   const alight = { lat: line.alight.lat, lon: line.alight.lng };
   let alightIndex = -1;
@@ -74,7 +94,8 @@ function lineReach(geometry: RouteGeometry, line: LegLine): LineReach | null {
     if (alightIndex < 0 || distanceMeters(stops[index]!, alight) < distanceMeters(stops[alightIndex]!, alight)) alightIndex = index;
   }
   if (alightIndex < 0) return null;
-  return { approach: splitPathAtStop(path, stops, boardIndex).behind, upToAlighting: splitPathAtStop(path, stops, alightIndex).behind };
+  const atAlighting = splitPathAtStop(path, stops, alightIndex);
+  return { approach: splitPathAtStop(path, stops, boardIndex).behind, beyond: atAlighting.ahead, upToAlighting: atAlighting.behind };
 }
 
 /**
@@ -113,13 +134,13 @@ export function useTripVehicles(itinerary: Itinerary | null | undefined, fallbac
     loadRef.current = load;
     void load();
     const timer = setInterval(() => { void load(); }, POLL_MS);
-    // The line's shape (cached for the session), once per ride.
-    void Promise.all(lines.map((line) => (line.directionId === 0 || line.directionId === 1
-      ? fetchRouteGeometry(line.source, line.directionId).then((geometry) => {
-        const reach = geometry ? lineReach(geometry, line) : null;
+    // The line's shape (cached for the session), once per ride; both directions' when the ride doesn't say which.
+    void Promise.all(lines.map((line) => Promise.all((line.directionId === 0 || line.directionId === 1 ? [line.directionId as 0 | 1] : [0, 1] as (0 | 1)[])
+      .map((direction) => fetchRouteGeometry(line.source, direction).catch(() => null)))
+      .then((geometries) => {
+        const reach = lineReach(geometries.filter((geometry): geometry is RouteGeometry => geometry != null), line);
         return reach ? ([line.key, reach] as const) : null;
-      })
-      : Promise.resolve(null)))).then((results) => {
+      }))).then((results) => {
       if (!cancelled) setGeometry({ key: linesKey, reaches: new Map(results.filter((result) => result !== null)) });
     });
     return () => {
@@ -142,8 +163,10 @@ export function useTripVehicles(itinerary: Itinerary | null | undefined, fallbac
   );
   const approachLines = useMemo(
     () => lines.flatMap((line) => {
-      const approach = reaches.get(line.key)?.approach;
-      return approach && approach.length > 1 ? [{ key: line.key, color: line.color, path: approach.map((point) => ({ lat: point.lat, lng: point.lon })) }] : [];
+      const reach = reaches.get(line.key);
+      // Before the rider's stop, and on past where they get off.
+      return ([[line.key, reach?.approach], [`${line.key}:beyond`, reach?.beyond]] as const).flatMap(([key, part]) => (
+        part && part.length > 1 ? [{ key, color: line.color, path: part.map((point) => ({ lat: point.lat, lng: point.lon })) }] : []));
     }),
     [lines, reaches],
   );

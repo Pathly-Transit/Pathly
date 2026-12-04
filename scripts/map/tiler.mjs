@@ -270,6 +270,41 @@ function area2(ring) {
   return sum;
 }
 
+/**
+ * Holes pulled off the rings they touch. Rounded to the tile's grid, a hole can share a corner with
+ * its polygon's outline (a pier on a river's edge) or with another hole; MapLibre on phones then
+ * fills the wrong side, painting the land around it blue, though the web map copes. Each shared
+ * corner of a hole moves one unit into the hole. `groups` are a polygon's rings: outline, then holes.
+ */
+export function separateTouchingHoles(groups) {
+  for (const rings of groups) {
+    if (rings.length < 2) continue;
+    const taken = new Set();
+    const mark = (ring) => { for (let i = 0; i < ring.length; i += 2) taken.add(`${ring[i]},${ring[i + 1]}`); };
+    mark(rings[0]);
+    for (const hole of rings.slice(1)) {
+      const n = hole.length / 2;
+      let cx = 0;
+      let cy = 0;
+      for (let i = 0; i < n; i += 1) {
+        cx += hole[2 * i] / n;
+        cy += hole[2 * i + 1] / n;
+      }
+      for (let i = 0; i < hole.length; i += 2) {
+        if (!taken.has(`${hole[i]},${hole[i + 1]}`)) continue;
+        const x = hole[i] + Math.sign(Math.round(cx) - hole[i]);
+        const y = hole[i + 1] + Math.sign(Math.round(cy) - hole[i + 1]);
+        if (!taken.has(`${x},${y}`)) {
+          hole[i] = x;
+          hole[i + 1] = y;
+        }
+      }
+      mark(hole);
+    }
+  }
+  return groups;
+}
+
 /** Wound as the tile spec asks: outer rings positive in tile coordinates, holes negative. */
 function wind(ring, outer) {
   if (area2(ring) > 0 === outer) return ring;
@@ -317,15 +352,18 @@ function encodeAt(store, features, z, x, y) {
         geometry = geometryCommands(GEOM_LINE, lines);
       }
     } else {
-      const rings = [];
+      const groups = [];
       let keepHoles = false;
       feature.parts.forEach((part, i) => {
         if (!feature.outer[i] && !keepHoles) return;
         const ring = quantize(part, minRank, ox, oy, k, true);
         const big = ring.length >= 6 && Math.abs(area2(ring)) / 2 > minArea;
         if (feature.outer[i]) keepHoles = big;
-        if (big) rings.push(wind(ring, feature.outer[i]));
+        if (!big) return;
+        if (feature.outer[i]) groups.push([wind(ring, true)]);
+        else groups.at(-1).push(wind(ring, false));
       });
+      const rings = separateTouchingHoles(groups).flat();
       if (rings.length) {
         type = GEOM_POLYGON;
         geometry = geometryCommands(GEOM_POLYGON, rings);

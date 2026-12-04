@@ -458,7 +458,7 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
         {/* The rider's saved places, under the trip's own markers. */}
         <SavedPlaceMarkers onPress={interactive ? extras?.openSavedPlace : undefined} zIndex={0} zoom={zoom} />
         {entrances.map(({ stop, index, shown }) => (
-          <EntranceMarker color={themedRouteColor(stop.color ?? colors.primary, isDark)} coordinate={toPoint(stop.point)} key={`entrance-${stop.point.lat},${stop.point.lng}`} onPress={interactive ? () => setSelected(index) : undefined} shown={shown} testID={`trip-map-entrance-${index}`} />
+          <EntranceMarker color={themedRouteColor(stop.color ?? colors.primary, isDark)} coordinate={toPoint(stop.point)} key={`entrance-${stop.point.lat},${stop.point.lng}`} onPress={interactive ? () => setSelected(index) : undefined} chosen={stop.chosen} shown={shown} testID={`trip-map-entrance-${index}`} />
         ))}
         {/* The rides' live vehicles, like Route View's, once they're zoomed apart. */}
         {vehicles.map((vehicle, index) => <LiveVehicleMarker key={`${vehicle.mode}-${vehicle.tripId}`} color={themedRouteColor(vehicle.color, isDark)} mode={vehicle.mode} onPress={onVehiclePress} order={index} shown={!overlapping.has(vehicle.tripId)} vehicle={vehicle} zIndex={3} />)}

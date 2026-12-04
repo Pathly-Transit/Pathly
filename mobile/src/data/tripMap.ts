@@ -86,6 +86,8 @@ export type TripMapStop = {
   label?: string;
   /** The transit leg a boarding, alighting, or in-between stop belongs to. */
   leg?: number;
+  /** An entrance the trip itself goes in or out by (drawn bigger than the station's others). */
+  chosen?: boolean;
 };
 
 export type TripMapProgressStop = TripMapStop & {
@@ -339,12 +341,16 @@ export function tripMapPoints(itinerary: Itinerary | null | undefined, origin?: 
       // ride it didn't match, the open data's nearest station's. A transfer's two legs can share a
       // station, whose entrances are drawn once.
       const ends = [[step.boardEntrances, step.from.location], [step.alightEntrances, step.to.location]] as const;
+      const used = legEntrances(steps, index);
+      const chosen = new Set([used.enter, used.exit].flatMap((entrance) => (entrance ? [`${entrance.lat},${entrance.lon}`] : [])));
       for (const [served, at] of ends) {
         const shown = served
           ? served.map((entrance) => ({ point: { lat: entrance.lat, lng: entrance.lon }, label: entranceLabel(entrance) }))
           : step.mode === 'subway' ? subwayEntrancesAt(at) : [];
         for (const entrance of shown) {
-          entrances.set(`${entrance.point.lat},${entrance.point.lng}`, { point: entrance.point, kind: 'entrance', color, label: entrance.label });
+          const key = `${entrance.point.lat},${entrance.point.lng}`;
+          const isChosen = chosen.has(key) || entrances.get(key)?.chosen === true;
+          entrances.set(key, { point: entrance.point, kind: 'entrance', color, label: entrance.label, ...(isChosen ? { chosen: true } : {}) });
         }
       }
     }

@@ -2,9 +2,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { act, fireEvent, render, renderHook } from '@testing-library/react-native';
 import { Linking } from 'react-native';
 
-import { SupportPopup, swipeDismissTarget } from '../src/components/SupportPopup';
-import { FEEDBACK_FORM_URL, MIN_GAP_MS, OPENS_BEFORE_ASKING, QUIET_AFTER_DISMISS_MS, resetNudgeLaunchForTests, shouldAskForSupport, USE_BEFORE_ASKING_MS, useSupportPopup, type NudgeState } from '../src/data/nudgePrompt';
-import { DONATION_URL } from '../src/data/supportPrompt';
+import { ratingMood, SupportPopup, swipeDismissTarget } from '../src/components/SupportPopup';
+import { throwDuration } from '../src/components/SwipePopup';
+import { FEEDBACK_FORM_URL, MIN_GAP_MS, OPENS_BEFORE_ASKING, QUIET_AFTER_ACTION_MS, QUIET_AFTER_DISMISS_MS, resetNudgeLaunchForTests, shouldAskForSupport, USE_BEFORE_ASKING_MS, useSupportPopup, type NudgeState } from '../src/data/nudgePrompt';
 import { itineraryNote, legNotes } from '../src/data/tripLive';
 import type { Itinerary, TransitStep } from '../src/data/tripPlanning';
 import { AppSettingsProvider } from '../src/theme/AppSettings';
@@ -40,30 +40,53 @@ describe('swipeDismissTarget', () => {
     expect(swipeDismissTarget(20, 0, 1.2, 0)).not.toBeNull();
   });
 
-  it('springs back from a small drag', () => {
+  it('springs back from a small drag, or one pulled back toward the middle', () => {
     expect(swipeDismissTarget(20, -15)).toBeNull();
+    expect(swipeDismissTarget(160, 0, -0.4, 0)).toBeNull();
+    expect(swipeDismissTarget(160, 0, 0.2, 0)).not.toBeNull();
+  });
+
+  it('throws at the speed it was let go, never too slow or abrupt', () => {
+    expect(throwDuration(300, 3)).toBe(300);
+    expect(throwDuration(800, 20)).toBe(180);
+    expect(throwDuration(800, 0)).toBe(360);
   });
 });
 
 describe('SupportPopup', () => {
-  it('offers support or a quick survey, with close and "Don’t ask again"', () => {
-    const handlers = { onDismiss: jest.fn(), onFeedback: jest.fn(), onNeverAsk: jest.fn(), onSupport: jest.fn() };
+  afterEach(() => jest.useRealTimers());
+
+  it('asks for stars first, then for feedback or "Don’t ask again"', () => {
+    jest.useFakeTimers();
+    const handlers = { onDismiss: jest.fn(), onFeedback: jest.fn(), onNeverAsk: jest.fn(), onRate: jest.fn() };
     const screen = render(<AppSettingsProvider><SupportPopup {...handlers} /></AppSettingsProvider>);
-    expect(screen.getByText('Enjoying Pathly?')).toBeTruthy();
+    expect(screen.getByText('How’s Pathly treating you?')).toBeTruthy();
     // Draggable: it carries the swipe handlers.
     expect(screen.getByTestId('support-popup').props.onResponderMove).toEqual(expect.any(Function));
-    fireEvent.press(screen.getByTestId('support-popup-support'));
+    expect(screen.queryByTestId('support-popup-feedback')).toBeNull();
+    fireEvent.press(screen.getByTestId('support-popup-star-4'));
+    expect(handlers.onRate).toHaveBeenCalledWith(4);
+    act(() => { jest.runAllTimers(); });
+    expect(screen.getByText('Thank you!')).toBeTruthy();
     fireEvent.press(screen.getByTestId('support-popup-feedback'));
-    fireEvent.press(screen.getByTestId('support-popup-close'));
     fireEvent.press(screen.getByTestId('support-popup-never'));
-    expect(handlers.onSupport).toHaveBeenCalledTimes(1);
+    fireEvent.press(screen.getByTestId('support-popup-close'));
     expect(handlers.onFeedback).toHaveBeenCalledTimes(1);
-    expect(handlers.onDismiss).toHaveBeenCalledTimes(1);
     expect(handlers.onNeverAsk).toHaveBeenCalledTimes(1);
+    expect(handlers.onDismiss).toHaveBeenCalledTimes(1);
     // Centered over a dimmed overlay; tapping the overlay closes it too.
     // (The card is the modal for screen readers, so the overlay is hidden from them; Close is their way out.)
     fireEvent.press(screen.getByTestId('support-popup-overlay', { includeHiddenElements: true }));
     expect(handlers.onDismiss).toHaveBeenCalledTimes(2);
+  });
+
+  it('answers a low rating with an apology', () => {
+    jest.useFakeTimers();
+    const screen = render(<AppSettingsProvider><SupportPopup onDismiss={jest.fn()} onFeedback={jest.fn()} onNeverAsk={jest.fn()} /></AppSettingsProvider>);
+    fireEvent.press(screen.getByTestId('support-popup-star-2'));
+    act(() => { jest.runAllTimers(); });
+    expect(screen.getByText('Sorry about that')).toBeTruthy();
+    expect([ratingMood(null), ratingMood(5), ratingMood(3), ratingMood(1)]).toEqual(['own', 'happy', 'curious', 'sad']);
   });
 });
 
@@ -95,16 +118,16 @@ describe('useSupportPopup', () => {
     expect(JSON.parse((await AsyncStorage.getItem(KEY))!).quietUntil).toBe(NOW + QUIET_AFTER_DISMISS_MS);
   });
 
-  it('opens the donation page or the survey', async () => {
+  it('opens the feedback form, and once rated rests for months', async () => {
     await seasoned();
     const { result } = renderHook(() => useSupportPopup(false, true, () => NOW));
     await act(async () => {});
-    await act(async () => result.current.support());
-    expect(Linking.openURL).toHaveBeenCalledWith(DONATION_URL);
-    expect(result.current.visible).toBe(false);
-    result.current.feedback();
+    await act(async () => result.current.feedback());
     expect(Linking.openURL).toHaveBeenCalledWith(FEEDBACK_FORM_URL);
-    await act(async () => {});
+    expect(result.current.visible).toBe(false);
+    await act(async () => result.current.rate(5));
+    await act(async () => result.current.dismiss());
+    expect(JSON.parse((await AsyncStorage.getItem(KEY))!)).toMatchObject({ rating: 5, quietUntil: NOW + QUIET_AFTER_ACTION_MS });
   });
 
   it('never shows with the Settings switch off ("Don’t ask again")', async () => {

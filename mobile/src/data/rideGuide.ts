@@ -1,5 +1,6 @@
 import { distanceMeters } from './enrouteNavigation';
 import type { RouteNotice } from './routeNotices';
+import type { StationEntrance } from './stationEntrances';
 import { makesStops, rideMinutes, type RoutePrediction, type ServiceAlert } from './transit';
 import type { Itinerary, LatLng, TransitStep, TripMode, TripStep } from './tripPlanning';
 import { auth, callable } from '../lib/firebase';
@@ -43,8 +44,11 @@ export type RideGuideRequest = {
   departures: readonly RoutePrediction[];
   /** Which of `departures` Route View had picked. */
   selectedDeparture: number;
-  /** The walk to the boarding stop, when Route View knows it. */
-  walk?: { minutes: number; path: readonly { lat: number; lon: number }[] } | null;
+  /**
+   * The walk to the boarding stop, when Route View knows it: to a station, its street part ends at
+   * `entrance`, the way in Route View marked, one of the station's `entrances`.
+   */
+  walk?: { minutes: number; path: readonly { lat: number; lon: number }[]; entrance?: StationEntrance; entrances?: readonly StationEntrance[] } | null;
   /** Route View's alerts and coming-up notices for this line (delays left to the departure's own note). */
   notices: readonly RouteNotice[];
   /** When the departures' minutes were counted from (ms). */
@@ -186,7 +190,10 @@ export function rideGuideItinerary(request: RideGuideRequest, alightIndex: numbe
   const walkMs = walk ? walk.minutes * MINUTE_MS : 0;
   if (walk) {
     const walkPath = walk.path.map(toLatLng);
-    steps.push({ kind: 'walk', durationSeconds: walk.minutes * 60, distanceMeters: Math.round(pathLength(walkPath)), toName: board.name, path: walkPath });
+    // Through the station's way in, then on inside to the platform: the map draws that last part thin.
+    if (walk.entrance) transit.boardEntrances = walk.entrances?.length ? [...walk.entrances] : [walk.entrance];
+    const path = walk.entrance ? [...walkPath, transit.from.location] : walkPath;
+    steps.push({ kind: 'walk', durationSeconds: walk.minutes * 60, distanceMeters: Math.round(pathLength(walkPath)), toName: board.name, path });
   }
   steps.push(transit);
 

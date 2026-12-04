@@ -19,7 +19,7 @@ export function SystemNoticeBanner({ notice, onDismiss }: { notice: SystemNotice
   return (
     <SwipePopup onDismiss={onDismiss} testID="system-notice">
       <View accessibilityLabel={notice.accessibilityLabel} accessible={true} style={styles.copy}>
-        <View style={styles.icon}><Icon color={colors.primary} name="calendar" size={20} /></View>
+        <View style={styles.icon}><Icon color={colors.primary} name="calendar" size={26} /></View>
         <Text style={styles.text}>{notice.text}</Text>
       </View>
       <PressableScale accessibilityLabel="Dismiss reminder" accessibilityRole="button" onPress={onDismiss} style={styles.button} testID="system-notice-close">
@@ -30,9 +30,9 @@ export function SystemNoticeBanner({ notice, onDismiss }: { notice: SystemNotice
 }
 
 const createStyles = (colors: Palette) => StyleSheet.create({
-  copy: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  icon: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20, backgroundColor: colors.blueSoft },
-  text: { minWidth: 0, flex: 1, color: colors.ink, ...typography.bodyStrong },
-  button: { alignSelf: 'flex-end', minHeight: 40, justifyContent: 'center', marginTop: 12, paddingHorizontal: 16, borderRadius: radii.pill, backgroundColor: colors.primary },
-  buttonText: { color: colors.onPrimary, fontFamily: fontFamilies.extraBold, fontSize: 13 },
+  copy: { alignSelf: 'stretch', alignItems: 'center', gap: 10 },
+  icon: { width: 56, height: 56, alignItems: 'center', justifyContent: 'center', borderRadius: 28, backgroundColor: colors.blueSoft },
+  text: { color: colors.ink, ...typography.bodyStrong, textAlign: 'center' },
+  button: { alignSelf: 'stretch', minHeight: 46, alignItems: 'center', justifyContent: 'center', marginTop: 16, marginBottom: 6, borderRadius: radii.pill, backgroundColor: colors.primary },
+  buttonText: { color: colors.onPrimary, fontFamily: fontFamilies.extraBold, fontSize: 15 },
 });

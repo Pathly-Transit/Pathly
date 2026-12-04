@@ -1,8 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking } from 'react-native';
 
-import { DONATION_URL } from './supportPrompt';
 
 /** Where "Give feedback" goes: the team's rider survey. */
 export const FEEDBACK_FORM_URL = 'https://forms.gle/x8KJ7RWahqvnqEKe7';
@@ -17,10 +16,10 @@ export const USE_BEFORE_ASKING_MS = 3 * DAY_MS;
 export const MIN_GAP_MS = 7 * DAY_MS;
 /** After a swipe or close, the ask rests this long. */
 export const QUIET_AFTER_DISMISS_MS = 21 * DAY_MS;
-/** After a tip or the survey, it rests longer: the rider already helped. */
+/** Once rated, or after feedback, it rests longer: the rider already helped. */
 export const QUIET_AFTER_ACTION_MS = 90 * DAY_MS;
 
-export type NudgeState = { opens: number; firstOpenAt: number; lastShownAt: number; quietUntil: number };
+export type NudgeState = { opens: number; firstOpenAt: number; lastShownAt: number; quietUntil: number; rating?: number };
 
 const EMPTY: NudgeState = { opens: 0, firstOpenAt: 0, lastShownAt: 0, quietUntil: 0 };
 
@@ -60,12 +59,12 @@ export function resetNudgeLaunchForTests(): void {
 }
 
 /**
- * The home screen's occasional popup asking the rider to support Pathly or take a quick feedback
- * survey. `paused` holds it back (a trip to resume takes that spot); `enabled` is the rider's
+ * The home screen's occasional popup asking the rider to rate Pathly, then to leave feedback. `paused` holds it back (a trip to resume takes that spot); `enabled` is the rider's
  * Settings switch (Notifications -> Feedback & support popups), which "Don't ask again" turns off.
  */
 export function useSupportPopup(paused: boolean, enabled: boolean, now = Date.now) {
   const [visible, setVisible] = useState(false);
+  const rated = useRef(false);
 
   useEffect(() => {
     if (paused || countedThisLaunch) return undefined;
@@ -91,17 +90,19 @@ export function useSupportPopup(paused: boolean, enabled: boolean, now = Date.no
     await writeState({ ...state, quietUntil: now() + quietMs });
   }, [now]);
 
-  const open = (url: string) => {
-    void rest(QUIET_AFTER_ACTION_MS);
-    void Linking.openURL(url).catch(() => undefined);
-  };
-
   return {
     visible: visible && enabled && !paused,
-    /** Swiped away or closed: asks again some weeks later. */
-    dismiss: () => void rest(QUIET_AFTER_DISMISS_MS),
-    support: () => open(DONATION_URL),
-    feedback: () => open(FEEDBACK_FORM_URL),
+    /** Swiped away or closed: asks again some weeks later, or some months once rated. */
+    dismiss: () => void rest(rated.current ? QUIET_AFTER_ACTION_MS : QUIET_AFTER_DISMISS_MS),
+    /** Stars tapped: kept on this phone only. */
+    rate: (stars: number) => {
+      rated.current = true;
+      void readState().then((state) => writeState({ ...state, rating: stars }));
+    },
+    feedback: () => {
+      void rest(QUIET_AFTER_ACTION_MS);
+      void Linking.openURL(FEEDBACK_FORM_URL).catch(() => undefined);
+    },
     /** Hides it now; the caller turns the Settings switch off so it never comes back. */
     hide: () => setVisible(false),
   };

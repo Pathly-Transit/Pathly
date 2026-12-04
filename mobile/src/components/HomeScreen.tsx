@@ -315,6 +315,12 @@ export function HomeScreen() {
   const activeView = useMemo<ActiveView>(() => requestedView ?? (
     trip.status === 'active' || trip.status === 'recovery' ? tripView : { name: 'home' }
   ), [requestedView, trip.status, tripView]);
+  // Opening Pathly with a trip under way goes to it once; Home shown with no trip stays Home, so a
+  // trip that starts or comes back in the background never pulls the rider off where they are.
+  const tripUid = user?.uid;
+  useEffect(() => {
+    if (requestedView === null && tripUid && trip.status === 'idle') setActiveView({ name: 'home' });
+  }, [requestedView, trip.status, tripUid]);
   const [savedPlaceState, setSavedPlaceState] = useState<{ uid: string; locations: readonly SavedLocation[] } | null>(null);
   const savedLocations = savedPlaceState && savedPlaceState.uid === uid ? savedPlaceState.locations : NO_SAVED_LOCATIONS;
   const { height } = useViewportSize();
@@ -569,7 +575,8 @@ export function HomeScreen() {
   const toggleSavedRoute = useCallback((route: RouteDetail) => {
     if (uid && !isCurrentAccount()) return;
     const id = route.liveSource ? `${route.liveSource.agencyId}:${route.liveSource.routeId}` : route.id;
-    const saved = route.liveSource && uid ? savedRouteFrom(route, 'off') : null;
+    // A starred line's service alerts are on, at all times until the bell changes them.
+    const saved = route.liveSource && uid ? savedRouteFrom(route, 'all') : null;
     if (!saved || !uid) {
       setLocalSavedRouteIds((current) => toggleItem(current, id));
       return;
@@ -578,10 +585,19 @@ export function HomeScreen() {
     const existing = accountRoutes.find((entry) => entry.id === id);
     const intent = { value: !(pendingStars.current.get(key)?.value ?? existing?.favorite ?? false) };
     pendingStars.current.set(key, intent);
+    // Starring keeps alerts the rider already set with the bell, else turns them on; unstarring stops them.
     void writeAccount(`route:${id}`, (owner) => intent.value
-      ? existing && existing.alerts !== 'off' ? setRouteFavorite(owner, id, true) : saveRoute(owner, { ...saved, ...existing, favorite: true })
-      : existing && existing.alerts !== 'off' ? setRouteFavorite(owner, id, false) : removeSavedRoute(owner, id), { serialize: false }).then(
-      () => { if (pendingStars.current.get(key) === intent) pendingStars.current.delete(key); },
+      ? existing && existing.alerts !== 'off' ? setRouteFavorite(owner, id, true) : saveRoute(owner, { ...saved, ...existing, alerts: 'all', favorite: true })
+      : removeSavedRoute(owner, id), { serialize: false }).then(
+      () => {
+        if (pendingStars.current.get(key) === intent) pendingStars.current.delete(key);
+        // Pushes need the phone's permission, asked the first time.
+        if (intent.value) {
+          void registerForRouteAlerts(uid).catch(() => false).then((registered) => {
+            if (!registered && isCurrentAccount()) feedback('Saved. Turn on notifications for Pathly in Settings to get this line’s alerts.');
+          });
+        }
+      },
       (error) => { if (pendingStars.current.get(key) !== intent) return; pendingStars.current.delete(key); if (!(error instanceof AccountWriteCancelled)) feedback('Favorite could not be updated. Check your connection and try again.'); },
     );
   }, [accountRoutes, feedback, isCurrentAccount, uid, writeAccount]);
@@ -1548,9 +1564,9 @@ export function HomeScreen() {
             {popupPreview === 'holiday' ? <SystemNoticeBanner notice={PREVIEW_NOTICE} onDismiss={() => setPopupPreview(null)} /> : null}
             {popupPreview === 'arrival' ? <SupportCard onDismiss={() => setPopupPreview(null)} onDonate={() => setPopupPreview(null)} /> : null}
             {popupPreview === 'support' ? (
-              <SupportPopup onDismiss={() => setPopupPreview(null)} onFeedback={() => setPopupPreview(null)} onNeverAsk={() => setPopupPreview(null)} onSupport={() => setPopupPreview(null)} />
+              <SupportPopup onDismiss={() => setPopupPreview(null)} onFeedback={() => setPopupPreview(null)} onNeverAsk={() => setPopupPreview(null)} />
             ) : null}
-            {/* The occasional ask to support Pathly or share feedback, once the rider has used it a while. */}
+            {/* The occasional ask to rate Pathly and share feedback, once the rider has used it a while. */}
             {supportPopup.visible && !systemNotice.notice && !popupPreview ? (
               <SupportPopup
                 onDismiss={supportPopup.dismiss}
@@ -1560,7 +1576,7 @@ export function HomeScreen() {
                   // The Settings switch (Notifications -> Feedback & support popups) can turn them back on.
                   updatePreferences({ supportPrompts: false });
                 }}
-                onSupport={supportPopup.support}
+                onRate={supportPopup.rate}
               />
             ) : null}
           </View>

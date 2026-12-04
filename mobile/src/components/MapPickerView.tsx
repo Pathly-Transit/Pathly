@@ -115,8 +115,8 @@ export function MapPickerView({ location, locationKnown = false, onCancel, onPic
           <MapControlButton accessibilityLabel="Back" icon="back" onPress={onCancel} testID="map-picker-back" />
         </SafeAreaView>
         <View style={[styles.locateButton, thumb.anchor(16), { bottom: bottomInset + 16 + thumb.mapBottomClearance }]}>
-          <CurrentLocationButton onPress={() => setRecenterRequest((count) => count + 1)} selected={false} testID="map-picker-locate" />
           <MapLayersButton />
+          <CurrentLocationButton onPress={() => setRecenterRequest((count) => count + 1)} selected={false} testID="map-picker-locate" />
           <MapCompassButton />
         </View>
         <SafeAreaView edges={['bottom']} pointerEvents="box-none" onLayout={(event) => setBottomInset(event.nativeEvent.layout.height)} style={styles.bottomBar}>

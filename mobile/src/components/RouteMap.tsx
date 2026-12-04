@@ -411,6 +411,9 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
   // The ones that could show stay mounted, so each fades in and out.
   const entranceKey = (entrance: StationEntrance) => `${entrance.lat},${entrance.lon}`;
   const shownEntranceKeys = new Set(shownEntrances.map(entranceKey));
+  // The way in the rider's walk goes by is drawn bigger than the station's others.
+  const walkEnd = walkPath?.at(-1);
+  const isChosen = (entrance: StationEntrance) => walkEnd != null && distanceMeters(walkEnd, entrance) <= 3;
   const mapEntrances = [...new Map([...(atStation ? focusStop?.entrances ?? [] : []), ...entrances].map((entrance) => [entranceKey(entrance), entrance])).values()];
   useEffect(() => {
     if (!ready || !entranceStop || entrances.length === 0) return;
@@ -521,7 +524,7 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
         );
       })}
       {mapEntrances.map((entrance) => (
-        <EntranceMarker key={`entrance-${entranceKey(entrance)}`} accessibilityLabel={entranceLabel(entrance)} color={color} coordinate={toPoint(entrance)} shown={shownEntranceKeys.has(entranceKey(entrance))} testID="route-entrance" />
+        <EntranceMarker key={`entrance-${entranceKey(entrance)}`} accessibilityLabel={entranceLabel(entrance)} color={color} chosen={isChosen(entrance)} coordinate={toPoint(entrance)} shown={shownEntranceKeys.has(entranceKey(entrance))} testID="route-entrance" />
       ))}
       {exploreFrom ? (
         <MapMarker accessibilityLabel="Exploring from here" coordinate={exploreFrom} testID="route-explore-dot" zIndex={3}>
