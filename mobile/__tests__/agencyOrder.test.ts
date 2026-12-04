@@ -26,6 +26,6 @@ it('moves agencies and repairs a saved order', () => {
   expect(reordered(DEFAULT_AGENCY_ORDER, DEFAULT_AGENCY_ORDER.indexOf('LIRR'), DEFAULT_AGENCY_ORDER.indexOf('LIRR') - 1).slice(0, 4)).toEqual(['MTA Subway', 'PATH', 'LIRR', 'MTA Bus']);
   expect(reordered(DEFAULT_AGENCY_ORDER, 0, -1)).toEqual(DEFAULT_AGENCY_ORDER);
   expect(normalizeAgencyOrder('bad')).toEqual(DEFAULT_AGENCY_ORDER);
-  expect(normalizeAgencyOrder(['LIRR', 'LIRR', 'Amtrak', 'MTA Subway'])).toEqual(['LIRR', 'Metro-North Railroad', 'NICE Bus', 'Suffolk County Transit', 'NYC Ferry', 'Staten Island Ferry', 'MTA Subway', 'PATH', 'MTA Bus']);
+  expect(normalizeAgencyOrder(['LIRR', 'LIRR', 'Amtrak', 'MTA Subway'])).toEqual(['LIRR', 'Metro-North Railroad', 'NJ Transit Rail', 'NJ Transit Bus', 'NICE Bus', 'Suffolk County Transit', 'NYC Ferry', 'Staten Island Ferry', 'MTA Subway', 'PATH', 'MTA Bus']);
   expect(parsePreferences('{"nearby":{"ranked":false,"agencyOrder":7}}').nearby).toEqual({ ranked: false, agencyOrder: [...DEFAULT_AGENCY_ORDER] });
 });

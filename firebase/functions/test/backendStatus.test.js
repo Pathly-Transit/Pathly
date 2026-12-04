@@ -13,6 +13,7 @@ test.beforeEach(() => resetCallableSecurityForTests());
 test.afterEach(() => {
   delete process.env.SWIFTLY_API_KEY;
   delete process.env.MTA_BUS_TIME_API_KEY;
+  delete process.env.NJ_TRANSIT_PASSWORD;
 });
 
 test('rejects a non-admin before doing any work', async () => {
@@ -47,6 +48,7 @@ test('rejects an unverified allowlisted caller before reading backend status', a
 test('reports one entry per agency with snapshot age and live feed health', async () => {
   process.env.SWIFTLY_API_KEY = 'test-key';
   process.env.MTA_BUS_TIME_API_KEY = 'test-bus-key';
+  process.env.NJ_TRANSIT_PASSWORD = 'test-njt';
   const agencies = await collectBackendStatus({
     readSnapshot: published,
     readLastRefresh: async () => ({ at: '2026-10-14T05:00:00Z', ok: true, result: 'unchanged' }),

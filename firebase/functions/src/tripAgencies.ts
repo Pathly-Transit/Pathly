@@ -29,6 +29,9 @@ export const isMetroNorth = (agency: string) => /metro[\s-]*north|\bmnr\b/i.test
 /** PATH: Google names it "PATH" or by the Port Authority's full name for it. */
 export const isPath = (agency: string) => /^path$|port authority trans[\s-]*hudson/i.test(agency.trim());
 
+/** NJ Transit: Google writes it "NJ TRANSIT" or "NJ Transit", sometimes "New Jersey Transit". */
+export const isNjTransit = (agency: string) => /nj\s*transit|new jersey transit/i.test(agency);
+
 type StepLine = { line?: { name?: string; shortName?: string } };
 
 /**
@@ -50,6 +53,8 @@ export function agencyIdsForStep(step: Pick<TransitStep, 'agency' | 'mode'> & St
   if (name === LIRR_AGENCY) return ['lirr'];
   if (isMetroNorth(name)) return ['metronorth'];
   if (isPath(name)) return ['path'];
+  // Its light rail lines are in the bus feed; its trains in the rail feed.
+  if (isNjTransit(name)) return step.mode === 'rail' ? ['njtrail', 'njtbus'] : ['njtbus', 'njtrail'];
   // The Staten Island Railway comes as an NYCT rail line; its timetable is the subway feed's SI.
   if (name === NYCT_AGENCY && (step.mode === 'subway' || step.mode === 'rail')) return ['subway'];
   if (((name === NYCT_AGENCY || name === MTA_AGENCY) && step.mode === 'bus') || isMtaBusCompany(name)) return [...MTA_BUS_AGENCY_IDS];

@@ -16,7 +16,7 @@ export const isPath = (agency: string) => /^path$|port authority trans[\s-]*huds
 export function transitModeForAgency(agency: string): TransitMode {
   // PATH rides like the subway.
   if (agency === 'MTA Subway' || isPath(agency)) return 'subway';
-  if (agency === 'LIRR' || /metro[\s-]*north|\bmnr\b/i.test(agency)) return 'rail';
+  if (agency === 'LIRR' || /metro[\s-]*north|\bmnr\b/i.test(agency) || agency === 'NJ Transit Rail') return 'rail';
   if (agency === 'NYC Ferry' || agency === 'Staten Island Ferry') return 'ferry';
   return 'bus';
 }

@@ -14,7 +14,7 @@ import { SERVICE_AREA_FALLBACK } from '../data/serviceArea';
 import { prefetchRouteGeometry, type LineTransfer } from '../data/routeGeometry';
 import { removeSavedRoute, saveRoute, savedRouteFrom, savedRouteToRouteDetail, setRouteAlerts, setRouteFavorite, subscribeToSavedRoutes, type AlertHours, type RouteAlertSetting, type SavedRoute } from '../data/savedRoutes';
 import { registerForRouteAlerts } from '../lib/notifications';
-import { EMPTY_LINE_LAYERS, lineLayerRouteKey, loadMapLines, readLineLayerChoice, writeLineLayerChoice, type LineLayerChoice, type LineLayerRoute, type MapLine } from '../data/lineLayers';
+import { EMPTY_LINE_LAYERS, loadMapLines, readLineLayerChoice, writeLineLayerChoice, type LineLayerChoice, type MapLine } from '../data/lineLayers';
 import type { SearchPlace } from '../data/placesSearch';
 import { TransitLiveProvider, useTransitLive } from '../data/TransitLiveContext';
 import { riderLocation, type Itinerary, type ResumePlanRequest, type TripMode } from '../data/tripPlanning';
@@ -540,19 +540,6 @@ export function HomeScreen() {
     setLineChoice(choice);
     void writeLineLayerChoice(choice);
   }, []);
-  // Lines offered one by one: saved lines first, then nearby ones, each once.
-  const layerCandidates = useMemo(() => {
-    const savedRoutes = savedRouteIds.map((id) => routes.find((route) => route.id === id) ?? accountRouteDetails.get(id)).filter((route): route is RouteDetail => route != null);
-    const seen = new Set<string>();
-    return [...savedRoutes, ...nearbyRoutes].flatMap((route): (LineLayerRoute & { agency: string })[] => {
-      if (!route.liveSource) return [];
-      const candidate = { agencyId: route.liveSource.agencyId, routeId: route.liveSource.routeId, shortName: route.shortName, color: route.color, agency: route.agency };
-      const key = lineLayerRouteKey(candidate);
-      if (seen.has(key)) return [];
-      seen.add(key);
-      return [candidate];
-    });
-  }, [accountRouteDetails, nearbyRoutes, savedRouteIds]);
 
   // Resolves either kind of id a card/pin/favorite can hold: the demo catalog's own (routeById)
   // or a dynamically-discovered one — so opening, pinning, or favoriting works the same way
@@ -995,7 +982,7 @@ export function HomeScreen() {
       <ScreenTransition depth={activeView.name === 'home' ? 0 : activeView.name === 'search' ? 1 : 2} group="home" key={transitionKey}>{node}</ScreenTransition>
       </MapExtrasProvider>
       </SavedPlacesProvider>
-      <LineLayersSheet choice={lineChoice} lines={layerCandidates} onChange={changeLineChoice} onClose={() => setLayersOpen(false)} visible={layersOpen} />
+      <LineLayersSheet choice={lineChoice} onChange={changeLineChoice} onClose={() => setLayersOpen(false)} visible={layersOpen} />
       <StopRoutesSheet onClose={() => setStopRoutesFor(null)} onOpenRoute={openRouteAtMapStop} stop={stopRoutesFor} />
       <SavedPlaceDetailsSheet
         onClose={() => setMapPlaces([])}

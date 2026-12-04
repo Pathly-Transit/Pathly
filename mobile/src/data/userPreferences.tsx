@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { useAuth } from '../auth/AuthContext';
 import type { TransitMode } from '../components/RouteBadge';
 import { DEFAULT_AGENCY_ORDER, normalizeAgencyOrder, type RankedAgency } from './agencyOrder';
+import { normalizeRiderAgencies, type RiderAgencyId } from './riderAgencies';
 import type { FareType } from './tripPlanning';
 import type { Units } from './units';
 
@@ -32,6 +33,8 @@ export type UserPreferences = {
   };
   /** How Nearby orders lines: by the rider's ranking of agencies (agencyOrder.ts), or with `ranked` off, closest first. */
   nearby: { ranked: boolean; agencyOrder: RankedAgency[] };
+  /** The agencies the rider takes most (riderAgencies.ts), picked in onboarding; none until they pick. */
+  agencies: RiderAgencyId[];
   /** Miles and feet, or kilometers and meters. */
   units: Units;
   stepFree: boolean;
@@ -59,6 +62,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   notifications: { enabled: true, serviceAlerts: true, tripReminders: true, disruptions: true },
   travel: { modes: [...ALL_TRANSIT_MODES], allowWalking: true, fewerTransfers: false, maxWalkMinutes: null, maxTransfers: null, walkOnlyMaxMinutes: 40, fareType: 'full' },
   nearby: { ranked: true, agencyOrder: [...DEFAULT_AGENCY_ORDER] },
+  agencies: [],
   units: 'us',
   stepFree: false,
   shareRides: false,
@@ -107,6 +111,7 @@ export function parsePreferences(text: string | null): UserPreferences {
       ranked: isBoolean(saved.nearby?.ranked) ? saved.nearby.ranked : base.nearby.ranked,
       agencyOrder: normalizeAgencyOrder(saved.nearby?.agencyOrder),
     },
+    agencies: normalizeRiderAgencies(saved.agencies),
     units: saved.units === 'metric' || saved.units === 'us' ? saved.units : base.units,
     stepFree: isBoolean(saved.stepFree) ? saved.stepFree : base.stepFree,
     shareRides: isBoolean(saved.shareRides) ? saved.shareRides : base.shareRides,
@@ -119,6 +124,7 @@ export type PreferencesPatch = {
   notifications?: Partial<UserPreferences['notifications']>;
   travel?: Partial<UserPreferences['travel']>;
   nearby?: Partial<UserPreferences['nearby']>;
+  agencies?: RiderAgencyId[];
   units?: Units;
   stepFree?: boolean;
   shareRides?: boolean;
@@ -131,6 +137,7 @@ export function applyPreferencesPatch(current: UserPreferences, patch: Preferenc
     notifications: { ...current.notifications, ...patch.notifications },
     travel: { ...current.travel, ...patch.travel },
     nearby: { ...current.nearby, ...patch.nearby },
+    agencies: patch.agencies ?? current.agencies,
     units: patch.units ?? current.units,
     stepFree: patch.stepFree ?? current.stepFree,
     shareRides: patch.shareRides ?? current.shareRides,

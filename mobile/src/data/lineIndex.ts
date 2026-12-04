@@ -78,16 +78,21 @@ const AGENCY_MODE: Record<AgencyId, Mode> = {
   nice: 'bus', suffolk: 'bus', bx: 'bus', bk: 'bus', mn: 'bus', qn: 'bus', si: 'bus', busco: 'bus',
   // PATH rides like the subway.
   path: 'subway',
+  njtrail: 'rail',
+  // Its light rail lines ride in the bus feed; searched for by name like a bus's code.
+  njtbus: 'bus',
 };
 // Rail, subway and ferry lines come first: they're what people search for by name.
 const MODE_RANK: Record<Mode, number> = { subway: 0, rail: 0, ferry: 1, bus: 2 };
 
 /** Words that say which kind of line is meant, and the agencies or modes they narrow to. */
 const FILTER_WORDS: { words: readonly string[]; keep: (line: IndexedLine) => boolean }[] = [
-  { words: ['subway', 'train', 'trains', 'metro', 'mta subway'], keep: (line) => line.agencyId === 'subway' || line.agencyId === 'lirr' || line.agencyId === 'metronorth' || line.agencyId === 'path' },
+  { words: ['subway', 'train', 'trains', 'metro', 'mta subway'], keep: (line) => line.agencyId === 'subway' || line.agencyId === 'lirr' || line.agencyId === 'metronorth' || line.agencyId === 'path' || line.agencyId === 'njtrail' },
   { words: ['lirr', 'long island rail road', 'long island railroad'], keep: (line) => line.agencyId === 'lirr' },
   { words: ['metro north', 'metronorth', 'mnr'], keep: (line) => line.agencyId === 'metronorth' },
-  { words: ['rail', 'railroad', 'commuter rail'], keep: (line) => line.agencyId === 'lirr' || line.agencyId === 'metronorth' },
+  { words: ['rail', 'railroad', 'commuter rail'], keep: (line) => line.agencyId === 'lirr' || line.agencyId === 'metronorth' || line.agencyId === 'njtrail' },
+  { words: ['nj transit', 'njt', 'njtransit', 'new jersey transit'], keep: (line) => line.agencyId === 'njtrail' || line.agencyId === 'njtbus' },
+  { words: ['light rail', 'hblr', 'hudson bergen', 'river line', 'riverline'], keep: (line) => line.agencyId === 'njtbus' && /light rail|hblr|river\s*line|newark/i.test(`${line.shortName} ${line.routeName}`) },
   { words: ['path', 'path train', 'port authority trans hudson'], keep: (line) => line.agencyId === 'path' },
   { words: ['bus', 'buses'], keep: (line) => AGENCY_MODE[line.agencyId] === 'bus' },
   { words: ['ferry', 'ferries', 'boat'], keep: (line) => AGENCY_MODE[line.agencyId] === 'ferry' },
@@ -134,7 +139,7 @@ function uniqueLines(lines: readonly IndexedLine[]): IndexedLine[] {
  * words that narrow the kind ("train", "bus", "ferry", "LIRR", "NICE", "SBS", "express bus"); a
  * kind on its own ("ferry") lists every line of that kind.
  */
-export function searchLineIndex(index: readonly IndexedLine[], query: string): IndexedLine[] {
+export function searchLineIndex(index: readonly IndexedLine[], query: string, preferred: ReadonlySet<string> = new Set()): IndexedLine[] {
   let text = ` ${normalize(query)} `;
   const filters: ((line: IndexedLine) => boolean)[] = [];
   // Longest phrases first, so "express bus" and "select bus" win over "bus".
@@ -151,7 +156,7 @@ export function searchLineIndex(index: readonly IndexedLine[], query: string): I
   const candidates = index.filter((line) => filters.every((keep) => keep(line)));
   if (tokens.length === 0) {
     if (filters.length === 0) return [];
-    return uniqueLines(sortLines(candidates.map((line) => ({ line, score: 1 })))).slice(0, MAX_BROWSE_RESULTS);
+    return uniqueLines(sortLines(candidates.map((line) => ({ line, score: 1 })), preferred)).slice(0, MAX_BROWSE_RESULTS);
   }
 
   const code = compactCode(tokens.join(''));
@@ -172,11 +177,13 @@ export function searchLineIndex(index: readonly IndexedLine[], query: string): I
     else if (tokens.every((token) => (token.length >= 2 && nameWords.some((word) => word.startsWith(token))) || codes.includes(compactCode(token)))) score = 30;
     return score > 0 ? [{ line, score }] : [];
   });
-  return uniqueLines(sortLines(scored)).slice(0, MAX_RESULTS);
+  return uniqueLines(sortLines(scored, preferred)).slice(0, MAX_RESULTS);
 }
 
-function sortLines(scored: { line: IndexedLine; score: number }[]): IndexedLine[] {
+/** Best match first; among equal matches, the agencies the rider takes most (`preferred` agency ids). */
+function sortLines(scored: { line: IndexedLine; score: number }[], preferred: ReadonlySet<string> = new Set()): IndexedLine[] {
   return scored.sort((a, b) => b.score - a.score
+    || Number(preferred.has(b.line.agencyId)) - Number(preferred.has(a.line.agencyId))
     || MODE_RANK[AGENCY_MODE[a.line.agencyId]] - MODE_RANK[AGENCY_MODE[b.line.agencyId]]
     || a.line.shortName.length - b.line.shortName.length
     || a.line.shortName.localeCompare(b.line.shortName, undefined, { numeric: true }))

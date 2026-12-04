@@ -948,10 +948,15 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                         </View>
                       </Collapsible>
                     </>
-                  ) : (
+                  ) : stopCountLabel(leg) ? (
                     <View style={styles.timelineRow}>
                       <Rail color={tint(leg.color)} />
                       <Text style={styles.direction}>{stopCountLabel(leg)}</Text>
+                    </View>
+                  ) : (
+                    // One stop: just a short stretch of line between the two.
+                    <View style={[styles.timelineRow, styles.oneStopGap]} testID={`${testPrefix}-one-stop-${index}`}>
+                      <Rail color={tint(leg.color)} />
                     </View>
                   )}
                   {endStopPicker?.legIndex === index ? (
@@ -1077,6 +1082,7 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   directionPillText: { fontFamily: fontFamilies.bold, fontSize: 11 },
   segmentDurationLive: { flexDirection: 'row', alignItems: 'flex-start' },
   timelineRow: { flexDirection: 'row', alignItems: 'stretch' },
+  oneStopGap: { height: 6 },
   rail: { width: 22, alignItems: 'center', justifyContent: 'center' },
   railLine: { position: 'absolute', left: 9, width: 4 },
   // Each reaches a point into the next row: Android rounds row edges and would leave a hairline gap.

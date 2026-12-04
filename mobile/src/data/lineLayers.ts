@@ -5,8 +5,7 @@ import type { LiveSource } from './transit';
 
 type AgencyId = LiveSource['agencyId'];
 
-/** The home map's "show every line" switches: one per agency the rider knows, not per feed. */
-/** The kinds of transit the Layers sheet sorts agencies into, in the order it lists them. */
+/** The kinds of transit an agency runs, for its stops on the map. */
 export const LINE_LAYER_MODES = [
   { id: 'train', label: 'Trains' },
   { id: 'bus', label: 'Buses' },
@@ -15,18 +14,37 @@ export const LINE_LAYER_MODES = [
 
 export type LineLayerMode = (typeof LINE_LAYER_MODES)[number]['id'];
 
-/** Each agency the rider can switch on as a whole, grouped by mode (busiest first within one). */
+/**
+ * The areas the Layers sheet groups agencies by, busiest first; the rider's own agencies
+ * (riderAgencies.ts) bring theirs to the top.
+ */
+export const LINE_LAYER_AREAS = [
+  { id: 'nyc', label: 'New York City' },
+  { id: 'nj', label: 'New Jersey' },
+  { id: 'li', label: 'Long Island' },
+  { id: 'north', label: 'Hudson Valley and Connecticut' },
+] as const;
+
+export type LineLayerAreaId = (typeof LINE_LAYER_AREAS)[number]['id'];
+
+/**
+ * The home map's "show every line" switches: one per agency the rider knows, not per feed, by the
+ * area it serves (busiest first within one). `logo` is the feed whose agency logo stands for it.
+ */
 export const LINE_LAYER_GROUPS = [
-  { id: 'subway', mode: 'train', label: 'MTA Subway', icon: 'subway', agencies: ['subway'] },
-  { id: 'path', mode: 'train', label: 'PATH', icon: 'subway', agencies: ['path'] },
-  { id: 'lirr', mode: 'train', label: 'LIRR', icon: 'rail', agencies: ['lirr'] },
-  { id: 'metronorth', mode: 'train', label: 'Metro-North', icon: 'rail', agencies: ['metronorth'] },
-  { id: 'bus', mode: 'bus', label: 'MTA Buses', icon: 'bus', agencies: ['bx', 'bk', 'mn', 'qn', 'si', 'busco'] },
-  { id: 'nice', mode: 'bus', label: 'NICE Buses', icon: 'bus', agencies: ['nice'] },
-  { id: 'suffolk', mode: 'bus', label: 'Suffolk Buses', icon: 'bus', agencies: ['suffolk'] },
+  { id: 'subway', area: 'nyc', mode: 'train', label: 'MTA Subway', icon: 'subway', logo: 'subway', agencies: ['subway'] },
+  { id: 'bus', area: 'nyc', mode: 'bus', label: 'MTA Bus', icon: 'bus', logo: 'bx', agencies: ['bx', 'bk', 'mn', 'qn', 'si', 'busco'] },
   // One switch for both: riders think of the Staten Island Ferry as one of the city's ferries.
-  { id: 'ferry', mode: 'ferry', label: 'NYC Ferries', icon: 'ferry', agencies: ['nycferry', 'siferry'] },
-] as const satisfies readonly { id: string; mode: LineLayerMode; label: string; icon: string; agencies: readonly AgencyId[] }[];
+  { id: 'ferry', area: 'nyc', mode: 'ferry', label: 'NYC Ferry and Staten Island Ferry', icon: 'ferry', logo: 'nycferry', agencies: ['nycferry', 'siferry'] },
+  { id: 'path', area: 'nj', mode: 'train', label: 'PATH', icon: 'subway', logo: 'path', agencies: ['path'] },
+  { id: 'njtrail', area: 'nj', mode: 'train', label: 'NJ Transit Rail', icon: 'rail', logo: 'njtrail', agencies: ['njtrail'] },
+  // NJ Transit's bus feed carries its light rail lines too.
+  { id: 'njtbus', area: 'nj', mode: 'bus', label: 'NJ Transit Bus and Light Rail', icon: 'bus', logo: 'njtbus', agencies: ['njtbus'] },
+  { id: 'lirr', area: 'li', mode: 'train', label: 'LIRR', icon: 'rail', logo: 'lirr', agencies: ['lirr'] },
+  { id: 'nice', area: 'li', mode: 'bus', label: 'NICE Bus', icon: 'bus', logo: 'nice', agencies: ['nice'] },
+  { id: 'suffolk', area: 'li', mode: 'bus', label: 'Suffolk Transit', icon: 'bus', logo: 'suffolk', agencies: ['suffolk'] },
+  { id: 'metronorth', area: 'north', mode: 'train', label: 'Metro-North', icon: 'rail', logo: 'metronorth', agencies: ['metronorth'] },
+] as const satisfies readonly { id: string; area: LineLayerAreaId; mode: LineLayerMode; label: string; icon: string; logo: AgencyId; agencies: readonly AgencyId[] }[];
 
 export type LineLayerGroupId = (typeof LINE_LAYER_GROUPS)[number]['id'];
 

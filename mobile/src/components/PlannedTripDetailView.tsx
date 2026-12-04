@@ -193,8 +193,8 @@ function departureFields(options: readonly LegDepartureOption[], step: TransitSt
   const firstThere = lines.length > 1 ? firstToArrive(options) : undefined;
   const row = (option: LegDepartureOption): TripDetailDeparture => {
     const line = lines.length > 1 ? lines.find(({ key }) => key === option.lineKey) : undefined;
-    // Several lines' times side by side read best as how soon each leaves, like Home's cards.
-    const wait = line && now !== undefined ? departureDisplay((Date.parse(option.departs) - now) / 60_000, new Date(now)) : null;
+    // How soon each leaves, like Home's cards; one leaving an hour or more away reads as its clock time.
+    const wait = now !== undefined ? departureDisplay((Date.parse(option.departs) - now) / 60_000, new Date(now)) : null;
     return {
       key: departureChoiceKey(option),
       time: formatTripClock(option.departs),

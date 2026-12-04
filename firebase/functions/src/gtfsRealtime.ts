@@ -1,4 +1,5 @@
 import { transit_realtime } from 'gtfs-realtime-bindings';
+import { fetchUpstream } from './njTransitApi';
 import { logUpstreamRequest } from './upstreamUsage';
 
 // One real GTFS-RT fetch already contains every route on that feed — getRouteStatus calls this
@@ -146,7 +147,7 @@ export function fetchRealtimeFeed(feedUrl: string, headers?: Record<string, stri
     const startedAt = Date.now();
     let response: Response;
     try {
-      response = await fetch(feedUrl, { headers, signal: AbortSignal.timeout(FEED_TIMEOUT_MS) });
+      response = await fetchUpstream(feedUrl, { headers, signal: AbortSignal.timeout(FEED_TIMEOUT_MS) });
     } catch (error) {
       logUpstreamRequest(feedUrl, 'feed', startedAt, undefined, error);
       throw error;

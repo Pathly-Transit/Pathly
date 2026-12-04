@@ -73,6 +73,8 @@ const FALLBACK_AGENCY_NAMES: Record<AgencyId, string> = {
   nycferry: NYC_FERRY_AGENCY,
   siferry: 'New York City Department of Transportation',
   path: 'PATH',
+  njtrail: 'NJ Transit',
+  njtbus: 'NJ Transit',
 };
 
 export type NetworkRoute = {

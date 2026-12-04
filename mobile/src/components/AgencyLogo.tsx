@@ -21,15 +21,26 @@ const METRO_NORTH_LOGO = MTA_LOGO
   .replace('viewBox="0 0 47 51"', 'viewBox="0 0 184 51"')
   .replace('</svg>', '<g fill="#0039A6" font-family="Helvetica, Arial, sans-serif" font-weight="700"><text font-size="21" x="54" y="23">Metro-North</text><text font-size="21" x="54" y="45">Railroad</text></g></svg>');
 
-/** MTA blue and the Port Authority's black, printed white on dark maps (as the agencies do on dark backgrounds). */
-const DARK_INKS = /#0039A6|#231F20/gi;
+/**
+ * NJ Transit's name as its signs set it, in its navy with the orange rule under "NJ". Composed here,
+ * not copied: swap in the official artwork if it's added.
+ */
+const NJ_TRANSIT_LOGO = '<svg viewBox="0 0 120 28" xmlns="http://www.w3.org/2000/svg"><g fill="#1A2D5A" font-family="Helvetica, Arial, sans-serif" font-weight="700" font-style="italic"><text font-size="22" x="0" y="20">NJ</text><text font-size="15" x="32" y="20">TRANSIT</text></g><rect fill="#F7941D" height="3" width="28" x="0" y="24"/></svg>';
+
+/** MTA blue, the Port Authority's black and NJ Transit's navy, printed white on dark maps (as the agencies do on dark backgrounds). */
+const DARK_INKS = /#0039A6|#231F20|#1A2D5A/gi;
+
+/** A box a logo is shrunk to fit inside (never grown). */
+type LogoFit = { width: number; height: number };
+const fitScale = (width: number, height: number, fit?: LogoFit) => (fit ? Math.min(1, fit.width / width, fit.height / height) : 1);
 
 /** A transparent SVG logo `height` tall, its width from the viewBox. */
 function svgLogo(xml: string, height: number) {
   const [, , w, h] = (xml.match(/viewBox="([^"]+)"/)?.[1] ?? '0 0 1 1').split(' ').map(Number);
   const width = (height * (w ?? 1)) / (h ?? 1);
-  return function SvgLogo(isDark: boolean) {
-    return <SvgXml height={height} width={width} xml={isDark ? xml.replace(DARK_INKS, '#FFFFFF') : xml} />;
+  return function SvgLogo(isDark: boolean, fit?: LogoFit) {
+    const scale = fitScale(width, height, fit);
+    return <SvgXml height={height * scale} width={width * scale} xml={isDark ? xml.replace(DARK_INKS, '#FFFFFF') : xml} />;
   };
 }
 
@@ -37,18 +48,24 @@ function svgLogo(xml: string, height: number) {
  * Each agency's official logo, on a transparent background; the Staten Island Ferry has none.
  * The MTA bus and subway agencies share the MTA mark; the LIRR and Metro-North have their own.
  */
-const logos: Partial<Record<AgencyId, { name: string; render: (isDark: boolean) => ReactElement }>> = {};
+const logos: Partial<Record<AgencyId, { name: string; render: (isDark: boolean, fit?: LogoFit) => ReactElement }>> = {};
 const mta = { name: 'MTA', render: svgLogo(MTA_LOGO, 20) };
 for (const id of ['subway', 'bx', 'bk', 'mn', 'qn', 'si', 'busco'] as const) logos[id] = mta;
 logos.lirr = { name: 'Long Island Rail Road', render: svgLogo(LIRR_LOGO, 18) };
 logos.metronorth = { name: 'Metro-North Railroad', render: svgLogo(METRO_NORTH_LOGO, 22) };
 logos.nice = { name: 'NICE', render: svgLogo(NICE_LOGO, 22) };
+const njt = { name: 'NJ Transit', render: svgLogo(NJ_TRANSIT_LOGO, 20) };
+logos.njtrail = njt;
+logos.njtbus = njt;
 logos.nycferry = { name: 'NYC Ferry', render: svgLogo(NYC_FERRY_LOGO, 26) };
 // PATH is the Port Authority's: its own P is each line's badge (RouteBadge.tsx).
 logos.path = { name: 'Port Authority of New York and New Jersey', render: svgLogo(PANYNJ_LOGO, 30) };
 logos.suffolk = {
   name: 'Suffolk County Transit',
-  render: () => <Image accessibilityIgnoresInvertColors={true} resizeMode="contain" source={require('../../assets/agency-logos/suffolk.png')} style={{ height: 24, width: (24 * 490) / 230 }} />,
+  render: (_isDark, fit) => {
+    const scale = fitScale((24 * 490) / 230, 24, fit);
+    return <Image accessibilityIgnoresInvertColors={true} resizeMode="contain" source={require('../../assets/agency-logos/suffolk.png')} style={{ height: 24 * scale, width: ((24 * 490) / 230) * scale }} />;
+  },
 };
 
 export function hasAgencyLogo(agencyId: AgencyId | undefined): boolean {
@@ -56,13 +73,13 @@ export function hasAgencyLogo(agencyId: AgencyId | undefined): boolean {
 }
 
 /** The agency's logo, or nothing. */
-export function AgencyLogo({ agencyId, style, testID }: { agencyId: AgencyId | undefined; style?: StyleProp<ViewStyle>; testID?: string }) {
+export function AgencyLogo({ agencyId, fit, style, testID }: { agencyId: AgencyId | undefined; fit?: LogoFit; style?: StyleProp<ViewStyle>; testID?: string }) {
   const { isDark } = useTheme();
   const logo = agencyId ? logos[agencyId] : undefined;
   if (!logo) return null;
   return (
     <View accessibilityLabel={logo.name} accessible={true} style={[styles.logo, style]} testID={testID}>
-      {logo.render(isDark)}
+      {logo.render(isDark, fit)}
     </View>
   );
 }

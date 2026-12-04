@@ -250,6 +250,17 @@ describe('RouteMap', () => {
     expect(walk.props.coordinates).toEqual(walkPath.map((point) => ({ latitude: point.lat, longitude: point.lon })));
     expect(walk.props.dotted).toBe(true);
   });
+
+  it('names a tapped entrance above it, as the trip map does during GO, and drops it on a tap elsewhere', () => {
+    const withEntrances = stops.map((stop, index) => (index === 0 ? { ...stop, entrances: [{ lat: 40.9004, lon: -73.2003, kind: 'stair' as const, access: 'both' as const, corner: 'NE' as const }] } : stop));
+    const screen = render(<RouteMap color="#A626AA" entranceFocus={{ stopId: '0', key: 1 }} focusStopId="0" mode="subway" stops={withEntrances as never} vehicles={[]} />);
+    const hidden = { includeHiddenElements: true };
+    expect(screen.queryByTestId('route-entrance-label', hidden)).toBeNull();
+    fireEvent.press(screen.getAllByTestId('route-entrance', hidden)[0]!);
+    expect(screen.getByTestId('route-entrance-label', hidden)).toBeTruthy();
+    fireEvent.press(screen.getByTestId('route-map', hidden));
+    expect(screen.queryByTestId('route-entrance-label', hidden)).toBeNull();
+  });
 });
 
 describe('badgeLabel', () => {

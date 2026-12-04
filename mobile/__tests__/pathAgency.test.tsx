@@ -132,14 +132,14 @@ describe('PATH on the home cards', () => {
 });
 
 describe('PATH on the map', () => {
-  it('is its own switch in the layers sheet, with no NJ Transit groups', () => {
+  it('is its own switch in the layers sheet, under New Jersey with NJ Transit', () => {
     const onChange = jest.fn();
-    render(<AppSettingsProvider><LineLayersSheet choice={EMPTY_LINE_LAYERS} lines={[]} onChange={onChange} onClose={() => {}} visible={true} /></AppSettingsProvider>);
+    render(<AppSettingsProvider><LineLayersSheet choice={EMPTY_LINE_LAYERS} onChange={onChange} onClose={() => {}} visible={true} /></AppSettingsProvider>);
     expect(screen.getByText('PATH')).toBeTruthy();
-    expect(screen.queryByText(/NJ Transit/)).toBeNull();
+    expect(screen.getByText('NJ Transit Rail')).toBeTruthy();
     fireEvent(screen.getByTestId('line-layer-group-path'), 'valueChange', true);
     expect(onChange).toHaveBeenCalledWith({ groups: ['path'], routes: [] });
-    expect(LINE_LAYER_GROUPS.some((group) => (group.id as string).startsWith('njt'))).toBe(false);
+    expect(LINE_LAYER_GROUPS.filter((group) => group.area === 'nj').map((group) => group.id)).toEqual(['path', 'njtrail', 'njtbus']);
   });
 
   it('covers New Jersey in the service area, with room to browse past it', () => {

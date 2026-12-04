@@ -18,6 +18,7 @@ import {
   updateDisplayName,
 } from '../data/accountData';
 import { DEFAULT_AGENCY_ORDER } from '../data/agencyOrder';
+import { orderWithPicks } from '../data/riderAgencies';
 import type { Units } from '../data/units';
 import { searchLineIndex, useLineIndex, type IndexedLine } from '../data/lineIndex';
 import { clearAlertInbox, subscribeToAlertInbox, type AlertInboxEntry } from '../data/alertInbox';
@@ -38,6 +39,7 @@ import { Card, ChoiceRow, createStyles as createProfileStyles, SettingRow, Toggl
 import { Icon } from './Icon';
 import { PressableScale } from './PressableScale';
 import { ReorderList } from './ReorderList';
+import { AgencyPicker } from './AgencyPicker';
 import { badgeLabel, RouteBadge, transitModeForAgency, type TransitMode } from './RouteBadge';
 import { radii } from '../theme/shape';
 
@@ -158,6 +160,8 @@ const INBOX_AGENCY_NAMES: Record<string, string> = {
   nycferry: 'NYC Ferry',
   siferry: 'Staten Island Ferry',
   path: 'PATH',
+  njtrail: 'NJ Transit Rail',
+  njtbus: 'NJ Transit Bus',
 };
 
 /**
@@ -624,6 +628,8 @@ export function walkOnlyLabel(minutes: number | null) {
   return minutes === null ? 'Off' : `Up to ${minutes} min`;
 }
 
+const agencyPickerPad = { paddingVertical: 14, paddingHorizontal: 8 } as const;
+
 const UNIT_LABELS: Record<Units, string> = { us: 'Miles and feet', metric: 'Kilometers and meters' };
 
 /** Which agencies' lines lead Nearby: a switch between the rider's ranking and closest first, and the ranking itself. */
@@ -636,6 +642,21 @@ function NearbyOrder({ onFeedback }: PageProps) {
   const changed = agencyOrder.some((agency, index) => agency !== DEFAULT_AGENCY_ORDER[index]);
   return (
     <>
+      <Text style={profile.sectionLabel}>What you ride</Text>
+      <Card>
+        <View style={agencyPickerPad}>
+          <AgencyPicker
+            onChange={(next) => {
+              // Picked agencies move to the top of the ranking below, keeping their order there.
+              updatePreferences({ agencies: next, nearby: { agencyOrder: orderWithPicks(agencyOrder, next) } });
+              onFeedback(next.length > 0 ? 'Your agencies come first' : 'No agencies picked');
+            }}
+            selected={preferences.agencies}
+            testID="settings-agency"
+          />
+        </View>
+      </Card>
+      <Text style={profile.note} testID="settings-agency-note">Lines from these lead Nearby, map routes and search.</Text>
       <Text style={profile.sectionLabel}>Nearby order</Text>
       <Card>
         <ToggleRow label="Rank agencies" onChange={(value) => { updatePreferences({ nearby: { ranked: value } }); onFeedback(value ? 'Nearby follows your ranking' : 'Nearby shows the closest lines first'); }} testID="toggle-rank-agencies" value={ranked} />

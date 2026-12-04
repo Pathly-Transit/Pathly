@@ -18,6 +18,7 @@ import { searchLineIndex, useLineIndex, type IndexedLine } from '../data/lineInd
 import { onePathLinePerColor } from '../data/pathLines';
 import { searchTransitRoutes } from '../data/nearbyTransit';
 import { formatDistanceAway } from '../data/units';
+import { pickedAgencyIds } from '../data/riderAgencies';
 import { useUserPreferences } from '../data/userPreferences';
 import { addressAfterName, fetchPlaceDetails, placeDistanceMeters, type PlaceKind, type SearchPlace } from '../data/placesSearch';
 import { locationToPlace, recordSearch, removeSearch, subscribeToSearches, type SavedLocation } from '../data/userData';
@@ -53,7 +54,10 @@ function useLineSearch(query: string, near: { latitude: number; longitude: numbe
   const trimmed = query.trim();
   const searchable = enabled && trimmed.length > 0 && trimmed.length <= MAX_LINE_QUERY_LENGTH;
   const { latitude, longitude } = near ?? SERVICE_AREA_FALLBACK;
-  const local = useMemo(() => (index && searchable ? searchLineIndex(index, trimmed) : null), [index, searchable, trimmed]);
+  // Among equally good matches, the agencies the rider takes most come first.
+  const { agencies } = useUserPreferences().preferences;
+  const preferred = useMemo(() => pickedAgencyIds(agencies), [agencies]);
+  const local = useMemo(() => (index && searchable ? searchLineIndex(index, trimmed, preferred) : null), [index, preferred, searchable, trimmed]);
   useEffect(() => {
     if (!searchable || index) return undefined;
     let cancelled = false;

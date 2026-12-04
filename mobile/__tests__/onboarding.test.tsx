@@ -51,7 +51,27 @@ describe('onboarding gate', () => {
 });
 
 describe('OnboardingScreen', () => {
-  const show = (onDone = jest.fn()) => render(<AppSettingsProvider><OnboardingScreen onDone={onDone} /></AppSettingsProvider>);
+  // The places page, past the agencies page (skipped).
+  const show = (onDone = jest.fn()) => {
+    const view = render(<AppSettingsProvider><OnboardingScreen onDone={onDone} /></AppSettingsProvider>);
+    fireEvent.press(screen.getByTestId('onboarding-agencies-done'));
+    return view;
+  };
+
+  it('first asks which agencies the rider takes, as pills, then goes on to places', () => {
+    const onDone = jest.fn();
+    render(<AppSettingsProvider><OnboardingScreen onDone={onDone} /></AppSettingsProvider>);
+    expect(screen.getByTestId('onboarding-agencies')).toBeTruthy();
+    expect(screen.getByTestId('onboarding-agency-mta')).toHaveTextContent('MTA');
+    expect(screen.getByTestId('onboarding-agency-njt')).toHaveTextContent('NJ Transit');
+    expect(screen.getByTestId('onboarding-agencies-done')).toHaveTextContent('Not sure, skip');
+    fireEvent.press(screen.getByTestId('onboarding-agency-lirr'));
+    expect(screen.getByTestId('onboarding-agency-lirr')).toHaveProp('accessibilityState', { checked: true });
+    expect(screen.getByTestId('onboarding-agencies-done')).toHaveTextContent('Continue');
+    fireEvent.press(screen.getByTestId('onboarding-agencies-done'));
+    expect(screen.getByTestId('onboarding-home')).toBeTruthy();
+    expect(onDone).not.toHaveBeenCalled();
+  });
 
   it('offers home, work and school, each optional', () => {
     const onDone = jest.fn();

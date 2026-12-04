@@ -238,6 +238,8 @@ const OWN_TRANSFER_KIND: Record<NonNullable<RouteDetail['liveSource']>['agencyId
   busco: { agency: 'MTA Bus', mode: 'bus' },
   nycferry: { agency: 'NYC Ferry', mode: 'ferry' },
   siferry: { agency: 'Staten Island Ferry', mode: 'ferry' },
+  njtrail: { agency: 'NJ Transit', mode: 'rail' },
+  njtbus: { agency: 'NJ Transit', mode: 'bus' },
   path: { agency: 'PATH', mode: 'subway' },
 };
 
@@ -557,15 +559,22 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
   const geometryDirectionId: 0 | 1 | undefined = route.liveSource
     ? (activeDirectionIndex === route.liveSource.direction1Index ? 1 : 0)
     : undefined;
-  const [geometryStatus, setGeometryStatus] = useState<{ status: 'loading' | 'error' } | { status: 'loaded'; geometry: RouteGeometry }>({ status: 'loading' });
+  // While the other direction loads, `previous` keeps the line the map was showing, so the map stays
+  // up (and glides to the new direction) instead of blanking.
+  const [geometryStatus, setGeometryStatus] = useState<{ status: 'loading'; previous?: { geometry: RouteGeometry; directionId: 0 | 1; line: string } } | { status: 'error' } | { status: 'loaded'; geometry: RouteGeometry; directionId: 0 | 1; line: string }>({ status: 'loading' });
   useEffect(() => {
     if (!route.liveSource || geometryDirectionId === undefined) return undefined;
     let cancelled = false;
     const load = async () => {
-      setGeometryStatus({ status: 'loading' });
+      const line = `${liveSourceAgencyId}:${liveSourceRouteId}`;
+      setGeometryStatus((current) => {
+        // Only this line's other direction: another line's map isn't held.
+        const previous = current.status === 'loaded' ? { geometry: current.geometry, directionId: current.directionId, line: current.line } : current.status === 'loading' ? current.previous : undefined;
+        return previous?.line === line ? { status: 'loading', previous } : { status: 'loading' };
+      });
       const geometry = await fetchRouteGeometry(route.liveSource!, geometryDirectionId);
       if (cancelled) return;
-      setGeometryStatus(geometry ? { status: 'loaded', geometry } : { status: 'error' });
+      setGeometryStatus(geometry ? { status: 'loaded', geometry, directionId: geometryDirectionId, line } : { status: 'error' });
     };
     load();
     return () => {
@@ -630,6 +639,18 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
     : wholeRoute ? { stops: lineGeometry.stops, path: lineGeometry.path, boardIndex: 0 }
       : departureRun(lineGeometry, boardStopId, boardStopName, pickedStopMinutes);
   const geometryStops = shownRun?.stops ?? [];
+  // While the other direction's line loads, the map keeps showing the one it had (and stays
+  // mounted), so switching direction glides the camera rather than blanking the map.
+  const previousGeometry = geometryStatus.status === 'loading' && route.liveSource ? geometryStatus.previous : undefined;
+  const previousDirection = previousGeometry && route.liveSource ? route.directions[previousGeometry.directionId === 1 ? route.liveSource.direction1Index : 1 - route.liveSource.direction1Index] : undefined;
+  const mapView = shownRun
+    ? { run: shownRun, directionId: geometryDirectionId, stopId: activeDirection.stopId, stopName: activeDirection.stopName }
+    : previousGeometry && previousDirection ? {
+      run: wholeRoute ? { stops: previousGeometry.geometry.stops, path: previousGeometry.geometry.path, boardIndex: 0 } : departureRun(previousGeometry.geometry, previousDirection.stopId, previousDirection.stopName, undefined),
+      directionId: previousGeometry.directionId,
+      stopId: previousDirection.stopId,
+      stopName: previousDirection.stopName,
+    } : null;
   const vehicleHeadsign = [
     activePredictions.find((prediction) => prediction.headsign)?.headsign,
     geometryStatus.status === 'loaded' ? geometryStatus.geometry.headsign : null,
@@ -785,17 +806,17 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
       />
       {mapGlow}
     </>
-  ) : geometryStatus.status === 'loaded' && shownRun ? (
+  ) : mapView ? (
     <>
       <RouteMap
         centerOnUserRequest={centerOnUserRequest}
         color={routeColor}
-        directionId={geometryDirectionId}
+        directionId={mapView.directionId}
         exploreFrom={wholeRoute ? undefined : exploreFrom}
         // Clear of the back button, line title and top-right buttons, and the GO button at the bottom.
         fitPadding={{ top: insets.top + 8 + MAP_CONTROL_SIZE * 2 + 50, right: MAP_CONTROL_SIZE + 28, bottom: goAction ? 60 + 16 + 34 : 48, left: 48 }}
-        focusStopId={wholeRoute ? undefined : activeDirection.stopId}
-        focusStopName={wholeRoute ? undefined : activeDirection.stopName}
+        focusStopId={wholeRoute ? undefined : mapView.stopId}
+        focusStopName={wholeRoute ? undefined : mapView.stopName}
         lineKey={route.liveSource ? `${route.liveSource.agencyId}:${route.liveSource.routeId}` : undefined}
         mode={vehicleIcon}
         onOpenStop={onOpenStop ? (stop) => {
@@ -808,8 +829,8 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
         selectedVehicleId={selectedVehicle?.tripId ?? null}
         settling={liveStatus.status === 'loading'}
         // The agency's real track/street shape for this direction, served with the stop list.
-        path={shownRun.path}
-        stops={shownRun.stops}
+        path={mapView.run.path}
+        stops={mapView.run.stops}
         userLocation={locationKnown ? location : undefined}
         vehicles={vehicles}
         walkPath={walkPath ?? undefined}

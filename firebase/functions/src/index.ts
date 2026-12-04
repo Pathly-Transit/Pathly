@@ -75,8 +75,14 @@ const googleMapsApiKey = defineSecret('GOOGLE_MAPS_API_KEY');
 const swiftlyApiKey = defineSecret('SWIFTLY_API_KEY');
 /** Set once with: firebase functions:secrets:set MTA_BUS_TIME_API_KEY. MTA Bus Time's live feed for every NYC city bus. */
 const mtaBusTimeApiKey = defineSecret('MTA_BUS_TIME_API_KEY');
+/**
+ * Set once with: firebase functions:secrets:set NJ_TRANSIT_USERNAME (and NJ_TRANSIT_PASSWORD). NJ Transit's
+ * developer account, traded for the token its rail and bus APIs take (njTransitApi.ts).
+ */
+const njTransitUsername = defineSecret('NJ_TRANSIT_USERNAME');
+const njTransitPassword = defineSecret('NJ_TRANSIT_PASSWORD');
 /** Every secret a live feed may need. */
-const liveFeedSecrets = [swiftlyApiKey, mtaBusTimeApiKey];
+const liveFeedSecrets = [swiftlyApiKey, mtaBusTimeApiKey, njTransitUsername, njTransitPassword];
 
 // Keep false until web and native releases are producing valid App Check tokens. This is
 // version-controlled deliberately so a deploy from a machine missing local config cannot
@@ -165,6 +171,8 @@ export const refreshGtfsStaticData = onSchedule(
     serviceAccount: GTFS_WRITER_SERVICE_ACCOUNT,
     timeZone: 'America/New_York',
     timeoutSeconds: 1800,
+    // NJ Transit's timetables come from its token-authenticated API.
+    secrets: [njTransitUsername, njTransitPassword],
   },
   async () => {
     try {
@@ -290,8 +298,8 @@ export const sendRouteAlerts = onSchedule(
     schedule: '*/5 * * * *',
     timeZone: 'America/New_York',
     timeoutSeconds: 240,
-    // NICE and Suffolk's alerts come from Swiftly.
-    secrets: [swiftlyApiKey],
+    // NICE and Suffolk's alerts come from Swiftly; NJ Transit's from its own API.
+    secrets: [swiftlyApiKey, njTransitUsername, njTransitPassword],
   },
   async () => {
     const { sent } = await sendSavedRouteAlerts();

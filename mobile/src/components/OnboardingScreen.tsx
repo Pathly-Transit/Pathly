@@ -3,11 +3,14 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useAuth } from '../auth/AuthContext';
+import { orderWithPicks, type RiderAgencyId } from '../data/riderAgencies';
+import { useUserPreferences } from '../data/userPreferences';
 import { findLabeledLocation, saveLabeledLocation, subscribeToSavedLocations, type SavedLocation } from '../data/userData';
 import { ThemedStatusBar, useTheme, useThemedStyles } from '../theme/AppSettings';
 import type { Palette } from '../theme/colors';
 import { fontFamilies, typography } from '../theme/typography';
 import { radii } from '../theme/shape';
+import { AgencyPicker } from './AgencyPicker';
 import { Icon } from './Icon';
 import { Mascot } from './Mascot';
 import { PressableScale } from './PressableScale';
@@ -24,10 +27,44 @@ type PlaceLabel = (typeof ROWS)[number]['label'];
 const MAX_SAVED_LOCATIONS = 50;
 
 /**
- * A new account's first page, between sign-up and the app: its usual places, each optional. Asked
- * once; after that, Favorites are added from Settings or the star, with no reminders.
+ * A new account's first pages, between sign-up and the app: the agencies it rides most, then its
+ * usual places, each optional. Asked once; after that, both are changed in Settings.
  */
 export function OnboardingScreen({ onDone }: { onDone: () => void }) {
+  const [step, setStep] = useState<'agencies' | 'places'>('agencies');
+  if (step === 'agencies') return <AgencyStep onDone={() => setStep('places')} />;
+  return <PlacesStep onDone={onDone} />;
+}
+
+/** Which agencies the rider takes most, as pills; they lead Nearby, Layers and search from then on. */
+function AgencyStep({ onDone }: { onDone: () => void }) {
+  const styles = useThemedStyles(createStyles);
+  const { preferences, savePreferences } = useUserPreferences();
+  const [picked, setPicked] = useState<RiderAgencyId[]>(preferences.agencies);
+  const finish = () => {
+    if (picked.length > 0) void savePreferences({ agencies: picked, nearby: { agencyOrder: orderWithPicks(preferences.nearby.agencyOrder, picked) } }).catch(() => undefined);
+    onDone();
+  };
+  return (
+    <View style={styles.viewport}>
+      <SafeAreaView edges={['top', 'bottom']} style={styles.screen} testID="onboarding-agencies">
+        <ThemedStatusBar />
+        <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+          <Mascot mood="happy" size={76} style={[styles.mascot, styles.centered]} />
+          <Text style={[styles.heading, styles.centeredText]}>What do you ride most?</Text>
+          <Text style={[styles.body, styles.centeredText, styles.pickerIntro]}>Pick any you know. Pathly shows them first. You can change this anytime in Settings.</Text>
+          <AgencyPicker onChange={setPicked} selected={picked} testID="onboarding-agency" />
+          <PressableScale accessibilityRole="button" onPress={finish} style={[styles.done, picked.length > 0 && styles.doneFilled]} testID="onboarding-agencies-done">
+            <Text style={picked.length > 0 ? styles.doneFilledText : styles.doneText}>{picked.length > 0 ? 'Continue' : 'Not sure, skip'}</Text>
+          </PressableScale>
+        </ScrollView>
+      </SafeAreaView>
+    </View>
+  );
+}
+
+/** The rider's usual places, each optional. */
+function PlacesStep({ onDone }: { onDone: () => void }) {
   const styles = useThemedStyles(createStyles);
   const { colors } = useTheme();
   const { user } = useAuth();
@@ -101,6 +138,9 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   screen: { width: '100%', maxWidth: 540, flex: 1, paddingHorizontal: 24, backgroundColor: colors.background },
   content: { flexGrow: 1, justifyContent: 'center', paddingVertical: 32 },
   mascot: { marginBottom: 18 },
+  centered: { alignSelf: 'center' },
+  centeredText: { textAlign: 'center' },
+  pickerIntro: { marginBottom: 24 },
   heading: { marginBottom: 12, color: colors.ink, ...typography.screenHeading },
   body: { color: colors.mutedInk, ...typography.body },
   rows: { marginTop: 20, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },

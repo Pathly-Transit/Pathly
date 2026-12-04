@@ -1,5 +1,6 @@
 import { AGENCY_CONFIGS, type AgencyId } from './gtfsAgencies';
 import { fetchFeedEntities } from './gtfsRealtime';
+import { fetchUpstream } from './njTransitApi';
 import { logUpstreamRequest } from './upstreamUsage';
 import { readLastRefreshOutcome, readSnapshotSummary, type GtfsRefreshOutcome, type GtfsSnapshotSummary } from './gtfsSnapshots';
 
@@ -35,7 +36,8 @@ const cachedProbeFetch: typeof fetch = async (input, init) => {
   const startedAt = Date.now();
   let response: Response;
   try {
-    response = await fetch(input, init);
+    // An NJ Transit call (njt://) is a token-authenticated POST: njTransitApi.ts.
+    response = await (typeof input === 'string' ? fetchUpstream(input, init) : fetch(input, init));
   } catch (error) {
     logUpstreamRequest(url, 'health_check', startedAt, undefined, error);
     throw error;

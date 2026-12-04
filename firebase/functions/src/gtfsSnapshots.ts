@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { fetchUpstream, njtConfigured, type NjtSystem } from './njTransitApi';
 import { createReadStream, existsSync } from 'node:fs';
 import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -1025,7 +1026,7 @@ async function downloadArchive(
   maxBytes: number,
   headers: Record<string, string> = {},
 ): Promise<{ archive: Buffer; sourceLastModified: string | null }> {
-  const response = await fetch(sourceUrl, {
+  const response = await fetchUpstream(sourceUrl, {
     headers: { 'User-Agent': 'Pathly-GTFS-Refresh/1.0', ...headers },
     // Sources are version-controlled HTTPS URLs. Refuse redirects so a compromised upstream
     // cannot turn the scheduled server-side fetch into a request to an internal endpoint.
@@ -1740,6 +1741,12 @@ export async function readSnapshotSummary(agencyId: AgencyId): Promise<GtfsSnaps
 export async function refreshAllGtfsSnapshots(): Promise<void> {
   const failures: { agencyId: AgencyId; message: string }[] = [];
   for (const agencyId of Object.keys(AGENCY_CONFIGS) as AgencyId[]) {
+    // NJ Transit's timetables need its developer account: until it's set, they're skipped, not failed.
+    const njt = /^njt:\/\/(rail|bus)\//.exec(AGENCY_CONFIGS[agencyId].staticFeedUrl);
+    if (njt && !njtConfigured(njt[1] as NjtSystem)) {
+      logger.info('GTFS snapshot refresh skipped: no NJ Transit developer account', { agencyId, event: 'gtfs_refresh_skipped' });
+      continue;
+    }
     try {
       const result = await refreshGtfsSnapshot(agencyId);
       await recordRefreshOutcome(agencyId, { at: new Date().toISOString(), ok: true, result });

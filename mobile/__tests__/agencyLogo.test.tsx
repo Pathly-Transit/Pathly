@@ -23,7 +23,7 @@ describe('AgencyLogo', () => {
 describe('LineLayersSheet', () => {
   it('offers Metro-North as its own agency switch, next to the LIRR', () => {
     const onChange = jest.fn();
-    render(<AppSettingsProvider><LineLayersSheet choice={EMPTY_LINE_LAYERS} lines={[]} onChange={onChange} onClose={() => {}} visible={true} /></AppSettingsProvider>);
+    render(<AppSettingsProvider><LineLayersSheet choice={EMPTY_LINE_LAYERS} onChange={onChange} onClose={() => {}} visible={true} /></AppSettingsProvider>);
     expect(screen.getByText('Metro-North')).toBeTruthy();
     expect(screen.getByTestId('line-layer-group-lirr')).toBeTruthy();
     fireEvent(screen.getByTestId('line-layer-group-metronorth'), 'valueChange', true);

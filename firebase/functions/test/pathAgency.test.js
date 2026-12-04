@@ -210,8 +210,8 @@ test('Google\'s PATH legs map to PATH and ride with the subway', () => {
   const step = (agency, mode, line) => ({ agency: { name: agency }, mode, line: { name: line } });
   assert.deepEqual(agencyIdsForStep(step('PATH', 'subway', 'NWK-WTC')), ['path']);
   assert.deepEqual(agencyIdsForStep(step('Port Authority Trans-Hudson', 'rail', 'HOB-33')), ['path']);
-  // NJ Transit isn't a Pathly agency: its legs keep Google's details.
-  assert.deepEqual(agencyIdsForStep(step('NJ Transit', 'rail', 'Northeast Corridor')), []);
+  // NJ Transit's trains are its own agency now; PATH still isn't confused with it.
+  assert.deepEqual(agencyIdsForStep(step('NJ Transit', 'rail', 'Northeast Corridor')), ['njtrail', 'njtbus']);
   assert.equal(modeForAgency(step('PATH', 'rail', 'HOB-WTC')), 'subway');
   assert.equal(modeForAgency(step('Long Island Rail Road', 'rail', 'Babylon Branch')), 'rail');
 });

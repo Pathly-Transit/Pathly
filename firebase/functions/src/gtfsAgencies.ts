@@ -10,8 +10,9 @@
  */
 
 import type { GtfsSnapshotLimits } from './gtfsSnapshots';
+import { njtUrl } from './njTransitApi';
 
-export type AgencyId = 'lirr' | 'metronorth' | 'subway' | 'nice' | 'suffolk' | BusAgencyId | 'nycferry' | 'siferry' | 'path';
+export type AgencyId = 'lirr' | 'metronorth' | 'subway' | 'nice' | 'suffolk' | BusAgencyId | 'nycferry' | 'siferry' | 'path' | 'njtrail' | 'njtbus';
 /** NYC Transit's five borough bus feeds and MTA Bus Company: one agency per published feed. */
 export type BusAgencyId = 'bx' | 'bk' | 'mn' | 'qn' | 'si' | 'busco';
 export const MTA_BUS_AGENCY_IDS: readonly BusAgencyId[] = ['bx', 'bk', 'mn', 'qn', 'si', 'busco'];
@@ -94,7 +95,7 @@ export type AgencyConfig = {
    */
   alertFeedRequests?: () => FeedRequest[];
   /** Secret (an env var at runtime) the live feed needs; a feed without one is public. */
-  liveFeedSecret?: 'SWIFTLY_API_KEY' | 'MTA_BUS_TIME_API_KEY';
+  liveFeedSecret?: 'SWIFTLY_API_KEY' | 'MTA_BUS_TIME_API_KEY' | 'NJ_TRANSIT_PASSWORD';
   /** Some agencies split their GTFS-RT feed by line group (subway) or by feed type (Swiftly-hosted agencies' trip-updates/vehicle-positions); most publish one combined feed for the whole system (LIRR). */
   feedRequestsForRoute(routeId: string): FeedRequest[];
 };
@@ -341,6 +342,45 @@ export const AGENCY_CONFIGS: Record<AgencyId, AgencyConfig> = {
     realtimeTripIdsMatchStatic: false,
     stopBounds: { south: 40.70, north: 40.76, west: -74.17, east: -73.98 },
     feedRequestsForRoute: () => [{ url: PATH_FEED_URL }],
+  },
+  /**
+   * NJ Transit's trains and its buses (which include the Hudson-Bergen, Newark and River LINE light
+   * rail) are two separate APIs, each with its own static GTFS and live feeds, all behind a token
+   * (njTransitApi.ts). Neither has a committed static_data/ copy: both wait for the refresh job's
+   * first published snapshot.
+   */
+  njtrail: {
+    id: 'njtrail',
+    displayName: 'NJ Transit Rail',
+    dataDir: 'njtrail',
+    staticFeedUrl: njtUrl('rail', 'getGTFS'),
+    // A station is one stop_id for both directions; direction_id decides.
+    directionalStops: false,
+    // Not yet sampled against the live feed: the timetable pads only after the last live train.
+    realtimeTripIdsMatchStatic: false,
+    onDemandRouteFiles: true,
+    // Every rail line's stations, from Port Jervis and Spring Valley down to Atlantic City and Philadelphia.
+    stopBounds: { south: 39.3, north: 41.4, west: -75.25, east: -73.95 },
+    liveFeedSecret: 'NJ_TRANSIT_PASSWORD',
+    feedRequestsForRoute: () => [{ url: njtUrl('rail', 'getTripUpdates') }, { url: njtUrl('rail', 'getVehiclePositions') }],
+    alertFeedRequests: () => [{ url: njtUrl('rail', 'getAlerts') }],
+  },
+  njtbus: {
+    id: 'njtbus',
+    displayName: 'NJ Transit Bus',
+    dataDir: 'njtbus',
+    staticFeedUrl: njtUrl('bus', 'getGTFS'),
+    // One stop_id per side of the street, like the MTA's buses.
+    directionalStops: true,
+    realtimeTripIdsMatchStatic: false,
+    // Statewide, and bigger than any one MTA borough's feed.
+    snapshotLimits: { archiveBytes: 64 * 1024 * 1024, extractedBytes: 800 * 1024 * 1024, stopTimeRows: 12_000_000 },
+    onDemandRouteFiles: true,
+    // Cape May to the New York state line, and its buses into Manhattan's Port Authority.
+    stopBounds: { south: 38.9, north: 41.4, west: -75.6, east: -73.9 },
+    liveFeedSecret: 'NJ_TRANSIT_PASSWORD',
+    feedRequestsForRoute: () => [{ url: njtUrl('bus', 'getTripUpdates') }, { url: njtUrl('bus', 'getVehiclePositions') }],
+    alertFeedRequests: () => [{ url: njtUrl('bus', 'getAlerts') }],
   },
 };
 

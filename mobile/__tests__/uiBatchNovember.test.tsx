@@ -212,43 +212,58 @@ describe('Home reminder for system-wide holidays', () => {
 });
 
 describe('Layers popup', () => {
-  it('sorts agencies under Trains, Buses, and Ferries, then "Show nearby & saved lines"', () => {
+  it('groups agencies by the area they serve, MTA Subway and MTA Bus side by side, with a line search', () => {
     const screen = render(
       <AppSettingsProvider>
-        <LineLayersSheet choice={{ groups: [], routes: [] }} lines={[{ agencyId: 'suffolk', routeId: '51', shortName: '51', color: '#C43D4B', agency: 'Suffolk County Transit' }]} onChange={jest.fn()} onClose={jest.fn()} visible={true} />
+        <LineLayersSheet choice={{ groups: [], routes: [] }} onChange={jest.fn()} onClose={jest.fn()} visible={true} />
       </AppSettingsProvider>,
     );
-    expect(screen.getByTestId('line-layers-mode-train')).toHaveTextContent('Trains');
-    expect(screen.getByTestId('line-layers-mode-bus')).toHaveTextContent('Buses');
-    expect(screen.getByTestId('line-layers-mode-ferry')).toHaveTextContent('Ferries');
-    expect(screen.getByTestId('line-layers-nearby-heading')).toHaveTextContent('Show nearby and saved lines');
-    expect(screen.queryByText('SHOW EVERY LINE')).toBeNull();
-    expect(screen.queryByText('LINES')).toBeNull();
+    expect(screen.getByTestId('line-layers-area-nyc')).toHaveTextContent('New York City');
+    expect(screen.getByTestId('line-layers-area-nj')).toHaveTextContent('New Jersey');
+    expect(screen.getByTestId('line-layers-area-li')).toHaveTextContent('Long Island');
+    expect(screen.getByTestId('line-layers-area-north')).toHaveTextContent('Hudson Valley and Connecticut');
+    expect(LINE_LAYER_GROUPS.filter((group) => group.area === 'nyc').map((group) => group.id)).toEqual(['subway', 'bus', 'ferry']);
+    expect(LINE_LAYER_GROUPS.filter((group) => group.area === 'li').map((group) => group.id)).toEqual(['lirr', 'nice', 'suffolk']);
+    expect(screen.getByTestId('line-layer-logo-subway')).toBeTruthy();
+    expect(screen.getByTestId('line-layers-search')).toBeTruthy();
+    expect(screen.queryByText('Show nearby and saved lines')).toBeNull();
   });
 
-  it('switches one agency, or every agency of a mode at once', () => {
+  it('lists the lines already switched on, so they can be switched off', () => {
     const onChange = jest.fn();
     const screen = render(
       <AppSettingsProvider>
-        <LineLayersSheet choice={{ groups: ['lirr'], routes: [] }} lines={[]} onChange={onChange} onClose={jest.fn()} visible={true} />
+        <LineLayersSheet choice={{ groups: [], routes: [{ agencyId: 'suffolk', routeId: '51', shortName: '51', color: '#C43D4B' }] }} onChange={onChange} onClose={jest.fn()} visible={true} />
+      </AppSettingsProvider>,
+    );
+    expect(screen.getByTestId('line-layers-on')).toBeTruthy();
+    fireEvent(screen.getByTestId('line-layer-route-suffolk:51'), 'valueChange', false);
+    expect(onChange).toHaveBeenLastCalledWith({ groups: [], routes: [] });
+  });
+
+  it('switches one agency, or every agency of an area at once', () => {
+    const onChange = jest.fn();
+    const screen = render(
+      <AppSettingsProvider>
+        <LineLayersSheet choice={{ groups: ['lirr'], routes: [] }} onChange={onChange} onClose={jest.fn()} visible={true} />
       </AppSettingsProvider>,
     );
     fireEvent(screen.getByTestId('line-layer-group-nice'), 'valueChange', true);
     expect(onChange).toHaveBeenLastCalledWith({ groups: ['lirr', 'nice'], routes: [] });
-    expect(screen.getByTestId('line-layers-mode-train-all')).toHaveTextContent('Show all');
-    fireEvent.press(screen.getByTestId('line-layers-mode-train-all'));
-    expect(onChange).toHaveBeenLastCalledWith({ groups: ['lirr', 'subway', 'path', 'metronorth'], routes: [] });
+    expect(screen.getByTestId('line-layers-area-li-all')).toHaveTextContent('Show all');
+    fireEvent.press(screen.getByTestId('line-layers-area-li-all'));
+    expect(onChange).toHaveBeenLastCalledWith({ groups: ['lirr', 'nice', 'suffolk'], routes: [] });
   });
 
-  it('hides a whole mode when all of its agencies are on', () => {
+  it('hides a whole area when all of its agencies are on', () => {
     const onChange = jest.fn();
     const screen = render(
       <AppSettingsProvider>
-        <LineLayersSheet choice={{ groups: ['ferry', 'lirr'], routes: [] }} lines={[]} onChange={onChange} onClose={jest.fn()} visible={true} />
+        <LineLayersSheet choice={{ groups: ['subway', 'bus', 'ferry', 'lirr'], routes: [] }} onChange={onChange} onClose={jest.fn()} visible={true} />
       </AppSettingsProvider>,
     );
-    expect(screen.getByTestId('line-layers-mode-ferry-all')).toHaveTextContent('Hide all');
-    fireEvent.press(screen.getByTestId('line-layers-mode-ferry-all'));
+    expect(screen.getByTestId('line-layers-area-nyc-all')).toHaveTextContent('Hide all');
+    fireEvent.press(screen.getByTestId('line-layers-area-nyc-all'));
     expect(onChange).toHaveBeenLastCalledWith({ groups: ['lirr'], routes: [] });
   });
 });
@@ -256,13 +271,13 @@ describe('Layers popup', () => {
 describe('Ferry layers', () => {
   it('shows the Staten Island Ferry under the one NYC Ferries switch', () => {
     const ferries = LINE_LAYER_GROUPS.filter((group) => group.mode === 'ferry');
-    expect(ferries.map((group) => group.label)).toEqual(['NYC Ferries']);
+    expect(ferries.map((group) => group.label)).toEqual(['NYC Ferry and Staten Island Ferry']);
     expect(ferries[0]?.agencies).toEqual(['nycferry', 'siferry']);
   });
 
   it('carries an old Staten Island Ferry switch over to NYC Ferry', () => {
     const old = { groups: ['lirr', 'siferry'], routes: [] } as never;
-    expect(migrateLineLayerChoice(old)).toEqual({ groups: ['lirr', 'ferry'], routes: [] });
+    expect(migrateLineLayerChoice(old)).toEqual({ groups: ['ferry', 'lirr'], routes: [] });
     const both = { groups: ['ferry', 'siferry'], routes: [] } as never;
     expect(migrateLineLayerChoice(both)).toEqual({ groups: ['ferry'], routes: [] });
   });

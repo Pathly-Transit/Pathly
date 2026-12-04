@@ -33,6 +33,8 @@ const AGENCY_MODES: Record<AgencyId, StopSuggestion['mode']> = {
   nycferry: 'ferry', siferry: 'ferry',
   // PATH is signed like the subway.
   path: 'subway',
+  njtrail: 'rail',
+  njtbus: 'bus',
 };
 
 const WORD_FORMS: Record<string, string> = { street: 'st', avenue: 'av', ave: 'av', road: 'rd', boulevard: 'blvd', place: 'pl', parkway: 'pkwy', square: 'sq', station: 'sta' };

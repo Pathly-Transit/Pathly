@@ -35,6 +35,12 @@ const FOCUS_ZOOM = 13;
 const FOCUS_MS = 400;
 /** A vehicle farther than this (straight line) isn't framed with the rider's stop: the map would open zoomed out past both. */
 const FRAME_VEHICLE_METERS = 4_000;
+/** Switching direction frames the rider with the stop when they're within this of it. */
+const DIRECTION_RIDER_METERS = 2_500;
+/** After a direction switch, a vehicle reported this soon is still framed with the stop. */
+const DIRECTION_VEHICLE_WAIT_MS = 8_000;
+/** A direction switch's pan, a little slower than a tap's so it reads as one glide. */
+const DIRECTION_PAN_MS = 650;
 const ROUTE_FIT_PADDING = { top: 90, right: 40, bottom: 60, left: 40 };
 /** The closest a framing may zoom (~1.3 km across), so a bus right by the stop isn't framed at street level. */
 const FRAME_MAX_ZOOM = 15.5;
@@ -261,6 +267,8 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
   const [ready, setReady] = useState(false);
   const [zoom, setZoom] = useState(initialCamera.zoom);
   const [selectedStop, setSelectedStop] = useState<GeometryStop | null>(null);
+  // A tapped entrance shows its name above it, as on the trip map during GO.
+  const [selectedEntrance, setSelectedEntrance] = useState<StationEntrance | null>(null);
   // Stop dots are drawn only once they're zoomed apart (stopDeclutter.ts); the rider's stop always is.
   const revealZoom = useMemo(() => stopRevealZoom(stops.map((stop) => ({ lat: stop.lat, lng: stop.lon }))), [stops]);
   // Only for dropping vehicles not heard from in 5 minutes; each marker ticks its own age.
@@ -357,6 +365,39 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
   // Once the rider sees the map it stays put, except for another stop: a fix or a vehicle found
   // later mustn't move it.
   const shownFor = useRef<string | null>(null);
+  // Switching direction glides to that direction's next vehicle coming, its stop and the rider.
+  // A switch mid-glide starts the next one from wherever the camera is, so it never jumps.
+  const shownDirection = useRef(directionId);
+  const directionVehicleUntil = useRef(0);
+  const frameDirection = (): boolean => {
+    if (!focusStop) return false;
+    const vehicle = approachingVehicle(line.behindPoints, shownVehicles);
+    const near = vehicle && distanceMeters(vehicle, focusStop) <= FRAME_VEHICLE_METERS ? vehicle : null;
+    const rider = walkOrigin && distanceMeters({ lat: walkOrigin.latitude, lon: walkOrigin.longitude }, focusStop) <= DIRECTION_RIDER_METERS ? walkOrigin : null;
+    const points = [toPoint(focusStop), ...(near ? [{ latitude: near.lat, longitude: near.lon }] : []), ...(rider ? [rider] : [])];
+    if (points.length === 1) mapRef.current?.easeTo({ center: points[0]!, zoom: FOCUS_ZOOM, durationMs: DIRECTION_PAN_MS });
+    else mapRef.current?.fitPoints(points, { padding: fitPadding, durationMs: DIRECTION_PAN_MS, maxZoom: FRAME_MAX_ZOOM });
+    return near != null;
+  };
+  useEffect(() => {
+    if (!ready || shownDirection.current === directionId) return;
+    shownDirection.current = directionId;
+    if (!focusStop) return;
+    riderMovedMap.current = false;
+    followRider.current = false;
+    framedVehicle.current = true;
+    // The stop-follow below must not frame this stop again.
+    shownFor.current = stopKey(focusStop);
+    directionVehicleUntil.current = frameDirection() ? 0 : Date.now() + DIRECTION_VEHICLE_WAIT_MS;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the direction; the rest is read then
+  }, [ready, directionId, focusStop?.stopId]);
+  // The new direction's vehicles often report a moment after the switch: frame the one coming then.
+  useEffect(() => {
+    if (!ready || riderMovedMap.current || directionVehicleUntil.current < Date.now()) return;
+    if (frameDirection()) directionVehicleUntil.current = 0;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- re-checked as vehicles report
+  }, [vehicles]);
+
   // The nearest stop (and whether the rider is near it) often resolves after the page opens; follow
   // them until the rider pans. Keyed on near/far, not every GPS fix.
   useEffect(() => {
@@ -411,6 +452,7 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
   // The ones that could show stay mounted, so each fades in and out.
   const entranceKey = (entrance: StationEntrance) => `${entrance.lat},${entrance.lon}`;
   const shownEntranceKeys = new Set(shownEntrances.map(entranceKey));
+  if (selectedEntrance) shownEntranceKeys.add(entranceKey(selectedEntrance));
   // The way in the rider's walk goes by is drawn bigger than the station's others.
   const walkEnd = walkPath?.at(-1);
   const isChosen = (entrance: StationEntrance) => walkEnd != null && distanceMeters(walkEnd, entrance) <= 3;
@@ -461,6 +503,7 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
       onCameraIdle={onCameraIdle}
       onPress={() => {
         setSelectedStop(null);
+        setSelectedEntrance(null);
         clearStop();
       }}
       onStopPress={onStopPress}
@@ -491,7 +534,10 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
       <MapCircles
         circles={circles}
         id="route-stops"
-        onPress={(key) => setSelectedStop(stops[Number(key)] ?? null)}
+        onPress={(key) => {
+          setSelectedEntrance(null);
+          setSelectedStop(stops[Number(key)] ?? null);
+        }}
         testID="route-stops"
         zIndex={3}
       />
@@ -524,8 +570,19 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
         );
       })}
       {mapEntrances.map((entrance) => (
-        <EntranceMarker key={`entrance-${entranceKey(entrance)}`} accessibilityLabel={entranceLabel(entrance)} color={color} chosen={isChosen(entrance)} coordinate={toPoint(entrance)} shown={shownEntranceKeys.has(entranceKey(entrance))} testID="route-entrance" />
+        <EntranceMarker key={`entrance-${entranceKey(entrance)}`} accessibilityLabel={entranceLabel(entrance)} color={color} chosen={isChosen(entrance)} coordinate={toPoint(entrance)} onPress={() => {
+          setSelectedStop(null);
+          setSelectedEntrance(entrance);
+        }} shown={shownEntranceKeys.has(entranceKey(entrance))} testID="route-entrance" />
       ))}
+      {selectedEntrance && mapEntrances.some((entrance) => entranceKey(entrance) === entranceKey(selectedEntrance)) ? (
+        // The tapped entrance's name, in the trip map's label.
+        <MapMarker anchor="bottom" coordinate={toPoint(selectedEntrance)} offset={[0, -14]} testID="route-entrance-label" zIndex={4}>
+          <View style={[styles.entranceLabel, { backgroundColor: colors.surface, shadowColor: colors.shadow }]}>
+            <Text numberOfLines={1} style={[styles.entranceLabelText, { color: colors.ink }]}>{entranceLabel(selectedEntrance)}</Text>
+          </View>
+        </MapMarker>
+      ) : null}
       {exploreFrom ? (
         <MapMarker accessibilityLabel="Exploring from here" coordinate={exploreFrom} testID="route-explore-dot" zIndex={3}>
           <View style={[styles.exploreDot, { backgroundColor: colors.searchCenter, shadowColor: colors.searchCenter }]} />
@@ -555,6 +612,9 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
 const styles = StyleSheet.create({
   // The home map's purple explore dot, as it looks there.
   exploreDot: { width: 17, height: 17, borderWidth: 3, borderRadius: 8.5, borderColor: '#FFFFFF', shadowOpacity: 0.32, shadowRadius: 5, shadowOffset: { width: 0, height: 0 }, elevation: 3 },
+  // The trip map's stop label (TripMap.tsx).
+  entranceLabel: { maxWidth: 240, paddingVertical: 6, paddingHorizontal: 10, borderRadius: 12, shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.2, shadowRadius: 6, elevation: 4 },
+  entranceLabelText: { fontFamily: fontFamilies.bold, fontSize: 13 },
   stopCallout: {
     maxWidth: 240,
     flexDirection: 'row',

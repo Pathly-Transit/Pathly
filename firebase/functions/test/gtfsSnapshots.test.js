@@ -1144,7 +1144,9 @@ test('refreshes every agency successfully in one scheduled run', async () => {
   try {
     await refreshAllGtfsSnapshots();
     for (const agencyId of Object.keys(AGENCY_CONFIGS)) {
-      assert.equal(fakeBucket.objects.has(`gtfs/v1/${agencyId}/current.json`), true);
+      // NJ Transit waits for its developer account (none set here).
+      const waitsForAccount = AGENCY_CONFIGS[agencyId].staticFeedUrl.startsWith('njt://');
+      assert.equal(fakeBucket.objects.has(`gtfs/v1/${agencyId}/current.json`), !waitsForAccount);
     }
   } finally {
     global.fetch = originalFetch;

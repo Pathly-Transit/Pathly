@@ -11,6 +11,8 @@ export const DEFAULT_AGENCY_ORDER = [
   'MTA Bus',
   'LIRR',
   'Metro-North Railroad',
+  'NJ Transit Rail',
+  'NJ Transit Bus',
   'NICE Bus',
   'Suffolk County Transit',
   'NYC Ferry',

@@ -399,9 +399,9 @@ export function describeRouteAt(agencyId: AgencyId, route: NearbyRouteInfo, lat:
 
 const MAX_ROUTE_RESULTS = 12;
 // Words a rider might search a line by besides its own names: its mode ("ferry", "bus", "train").
-const MODE_WORDS: Record<AgencyId, string> = { subway: 'subway train', lirr: 'rail train', metronorth: 'metro north railroad commuter rail train mnr', nycferry: 'ferry boat', siferry: 'ferry boat', nice: 'bus', suffolk: 'bus', bx: 'bus', bk: 'bus', mn: 'bus', qn: 'bus', si: 'bus', busco: 'bus', path: 'path subway train port authority trans hudson' };
+const MODE_WORDS: Record<AgencyId, string> = { subway: 'subway train', lirr: 'rail train', metronorth: 'metro north railroad commuter rail train mnr', nycferry: 'ferry boat', siferry: 'ferry boat', nice: 'bus', suffolk: 'bus', bx: 'bus', bk: 'bus', mn: 'bus', qn: 'bus', si: 'bus', busco: 'bus', path: 'path subway train port authority trans hudson', njtrail: 'nj transit njt new jersey rail train commuter rail', njtbus: 'nj transit njt new jersey bus light rail' };
 // Rail, subway and ferry lines come before buses: they're what people search for by name.
-const MODE_RANK: Record<AgencyId, number> = { subway: 0, lirr: 0, metronorth: 0, nycferry: 1, siferry: 1, nice: 2, suffolk: 2, bx: 2, bk: 2, mn: 2, qn: 2, si: 2, busco: 2, path: 0 };
+const MODE_RANK: Record<AgencyId, number> = { subway: 0, lirr: 0, metronorth: 0, nycferry: 1, siferry: 1, nice: 2, suffolk: 2, bx: 2, bk: 2, mn: 2, qn: 2, si: 2, busco: 2, path: 0, njtrail: 0, njtbus: 2 };
 const routeSearchText = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
 /**
