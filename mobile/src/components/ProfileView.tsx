@@ -26,6 +26,8 @@ import { Card, ChoiceRow, createStyles, Header } from './SettingsKit';
 import { BeanAvatarEditor } from '../avatars/BeanAvatarEditor';
 import { DestinationPinEditor } from './DestinationPinEditor';
 import { DestinationPinMarker } from './DestinationPinMarker';
+import { WidgetSettings } from './WidgetSettings';
+import { WIDGETS_SUPPORTED } from '../widgets/widgetBridge';
 
 type ProfileViewProps = {
   onBack: () => void;
@@ -89,7 +91,7 @@ function SavedPlacesSettings({ locations, onAdd, onEdit }: SavedPlacesSettingsPr
     </>
   );
 }
-type SettingsRoute = 'hub' | 'avatar' | 'pin' | 'appearance' | 'account' | 'inbox' | 'notifications' | 'accessibility' | 'privacy' | 'travel' | 'places' | 'maps' | 'faq' | 'about';
+type SettingsRoute = 'hub' | 'avatar' | 'pin' | 'appearance' | 'account' | 'inbox' | 'notifications' | 'accessibility' | 'privacy' | 'travel' | 'widget' | 'places' | 'maps' | 'faq' | 'about';
 
 /**
  * The hub's rows, in order, as unlabeled cards: you and how the app looks and behaves, then your
@@ -106,6 +108,7 @@ const hubCards: readonly (readonly HubRow[])[] = [
   [
     { id: 'travel', title: 'Preferences', detail: 'Nearby order, modes, units and fares', icon: 'travel' },
     { id: 'accessibility', title: 'Accessibility', detail: 'Text size, motion, contrast, step-free', icon: 'accessibility' },
+    { id: 'widget', title: 'Home Screen Widget', detail: 'Your lines and times at a glance', icon: 'time' },
     { id: 'places', title: 'Favorites', detail: 'Home, work and your lists', icon: 'favorite' },
     { id: 'maps', title: 'Offline Maps', detail: 'MTA maps, saved for offline', icon: 'map' },
   ],
@@ -292,6 +295,7 @@ export function ProfileView({ initialRoute, onBack, onOpenAdminTools, savedPlace
             {route === 'accessibility' ? <AccessibilitySettings onFeedback={setFeedback} /> : null}
             {route === 'privacy' ? <PrivacySettings onFeedback={setFeedback} /> : null}
             {route === 'travel' ? <TravelSettings onFeedback={setFeedback} /> : null}
+            {route === 'widget' ? <WidgetSettings onFeedback={setFeedback} /> : null}
             {route === 'places' ? (savedPlaces ? <SavedPlacesSettings {...savedPlaces} /> : <Text style={styles.intro}>Sign in to add favorites like home and work.</Text>) : null}
             {route === 'maps' ? <OfficialMapsSettings onFeedback={setFeedback} /> : null}
             {route === 'faq' ? <FaqSettings /> : null}
@@ -316,7 +320,7 @@ export function ProfileView({ initialRoute, onBack, onOpenAdminTools, savedPlace
             <Text numberOfLines={2} style={styles.heroName}>{guest ? 'Guest' : user?.displayName || 'Pathly Rider'}</Text>
             {guest ? <Text style={styles.heroDetail} testID="profile-guest-note">Create an account to save favorites and your Pathling</Text> : joinedOn ? <Text style={styles.heroDetail} testID="profile-since">{joinedOn}</Text> : null}
           </View>
-          {hubCards.map((rows) => <View key={rows[0]!.id} style={styles.hubCard}><Card>{rows.filter((item) => !guest || !ACCOUNT_ONLY_ROWS.has(item.id)).map((item) => <PressableScale accessibilityHint={item.detail} accessibilityLabel={item.title} accessibilityRole="button" key={item.id} onPress={() => openHubRow(item.id)} style={styles.settingRow} testID={`settings-row-${item.id}`}><View style={styles.rowIcon}><Icon name={item.icon} size={19} /></View><View style={styles.rowCopy}><Text style={styles.settingText}>{item.title}</Text></View><Icon color={colors.mutedInk} name="forward" size={20} /></PressableScale>)}</Card></View>)}
+          {hubCards.map((rows) => <View key={rows[0]!.id} style={styles.hubCard}><Card>{rows.filter((item) => (!guest || !ACCOUNT_ONLY_ROWS.has(item.id)) && (item.id !== 'widget' || WIDGETS_SUPPORTED)).map((item) => <PressableScale accessibilityHint={item.detail} accessibilityLabel={item.title} accessibilityRole="button" key={item.id} onPress={() => openHubRow(item.id)} style={styles.settingRow} testID={`settings-row-${item.id}`}><View style={styles.rowIcon}><Icon name={item.icon} size={19} /></View><View style={styles.rowCopy}><Text style={styles.settingText}>{item.title}</Text></View><Icon color={colors.mutedInk} name="forward" size={20} /></PressableScale>)}</Card></View>)}
           {onOpenAdminTools ? <View style={styles.hubCard}><Card><PressableScale accessibilityLabel="Admin tools" accessibilityRole="button" onPress={onOpenAdminTools} style={styles.settingRow} testID="settings-row-admin"><View style={styles.rowIcon}><Icon name="crosshair" size={19} /></View><View style={styles.rowCopy}><Text style={styles.settingText}>Admin tools</Text></View><Icon color={colors.mutedInk} name="forward" size={20} /></PressableScale></Card></View> : null}
           <PressableScale accessibilityRole="button" onPress={guest ? leaveGuest : () => { void signOutUser(); }} style={styles.signOut} testID="sign-out"><Text style={styles.signOutText}>{guest ? 'Sign in or create account' : 'Sign out'}</Text></PressableScale>
         </ScrollView>

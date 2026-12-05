@@ -21,6 +21,7 @@ import { useOnboarding } from './src/hooks/useOnboarding';
 import { prewarmLocation } from './src/hooks/useCurrentLocation';
 import { DebugProvider } from './src/debug/DebugContext';
 import { AppSettingsProvider } from './src/theme/AppSettings';
+import { WidgetSync } from './src/widgets/WidgetSync';
 
 function AppContent() {
   const { initializing, user } = useAuth();
@@ -31,7 +32,12 @@ function AppContent() {
   // A new account's first page, once: its usual places, then the app.
   if (onboarding.state === 'loading') return <LoadingScreen />;
   if (onboarding.state === 'pending') return <OnboardingScreen onDone={onboarding.finish} />;
-  return <HomeScreen />;
+  return (
+    <>
+      <WidgetSync />
+      <HomeScreen />
+    </>
+  );
 }
 
 export default function App() {

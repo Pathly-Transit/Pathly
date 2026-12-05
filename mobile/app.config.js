@@ -16,6 +16,12 @@ const localGoogleServices = path.join(__dirname, 'google-services.json');
 const googleServicesFile =
   process.env.GOOGLE_SERVICES_JSON ?? (fs.existsSync(localGoogleServices) ? './google-services.json' : undefined);
 
+// The Android widgets letter their text in Nunito like the app; the plugin copies these into the build.
+const widgetFont = (weight) => {
+  const relative = path.relative(__dirname, require.resolve(`@expo-google-fonts/nunito/${weight}/Nunito_${weight}.ttf`)).split(path.sep).join('/');
+  return relative.startsWith('../') ? relative : `./${relative}`;
+};
+
 module.exports = {
   expo: {
     name: 'Pathly',
@@ -44,6 +50,12 @@ module.exports = {
       infoPlist: {
         ITSAppUsesNonExemptEncryption: false,
       },
+      // The professor's team, which signs the app and its home screen widget (targets/widget).
+      appleTeamId: 'MRANRL5SNC',
+      // Shared with the widget: its rows, times and sign-in (src/widgets/widgetBridge.ios.ts).
+      entitlements: {
+        'com.apple.security.application-groups': ['group.com.mpaxos.pathly'],
+      },
     },
     android: {
       // Permanent once the app is uploaded to Google Play.
@@ -68,6 +80,40 @@ module.exports = {
       ['expo-notifications', { color: '#0B4F9C' }],
       // Every map draws Pathly's own vector tiles with MapLibre Native (src/map/): no map API key.
       '@maplibre/maplibre-react-native',
+      // iOS home screen widgets, written in SwiftUI under targets/.
+      '@bacons/apple-targets',
+      // Android home screen widgets, drawn from JavaScript (src/widgets/androidWidgets.tsx).
+      [
+        'react-native-android-widget',
+        {
+          fonts: [widgetFont('800ExtraBold'), widgetFont('900Black')],
+          widgets: [
+            {
+              name: 'PathlySmall',
+              label: 'Next departure',
+              description: 'Your first line at its stop',
+              minWidth: '110dp',
+              minHeight: '110dp',
+              targetCellWidth: 2,
+              targetCellHeight: 2,
+              resizeMode: 'none',
+              // Android's shortest: the widget also refreshes when tapped.
+              updatePeriodMillis: 1800000,
+            },
+            {
+              name: 'PathlyWide',
+              label: 'Your lines',
+              description: 'Up to three lines with their next times',
+              minWidth: '250dp',
+              minHeight: '110dp',
+              targetCellWidth: 4,
+              targetCellHeight: 2,
+              resizeMode: 'horizontal',
+              updatePeriodMillis: 1800000,
+            },
+          ],
+        },
+      ],
       [
         'expo-splash-screen',
         {
