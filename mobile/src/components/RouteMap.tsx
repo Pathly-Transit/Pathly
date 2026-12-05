@@ -110,6 +110,8 @@ type RouteMapProps = {
   onUserPan?: () => void;
   /** Detailed track geometry when known (e.g. GTFS shapes); otherwise the line joins the stops. */
   path?: readonly { lat: number; lon: number }[];
+  /** The usual stretch today's trains skip for a detour (lineDetour.ts): drawn faint and dotted under the line. */
+  skippedPath?: readonly { lat: number; lon: number }[];
   /** Live vehicles are still loading: the map waits a moment to open on the one coming. */
   settling?: boolean;
   stops: readonly GeometryStop[];
@@ -240,7 +242,7 @@ export function LiveVehicleMarker({ color, mode, onPosition, onPress, order, pro
 }
 
 /** Real route map: actual stop positions, the real line, and live vehicles — for any route with a live feed. */
-export function RouteMap({ centerOnUserRequest = 0, color, directionId, entranceFocus, exploreFrom, fitPadding = ROUTE_FIT_PADDING, focusStopId, focusStopName, lineKey, mode = 'rail', onOpenStop, onSelectedVehiclePosition, onUserPan, onVehiclePress, path, selectedVehicleId = null, settling = false, showRouteRequest = 0, stops, testID = 'route-map', userLocation, vehicles, walkPath }: RouteMapProps) {
+export function RouteMap({ centerOnUserRequest = 0, color, directionId, entranceFocus, exploreFrom, fitPadding = ROUTE_FIT_PADDING, focusStopId, focusStopName, lineKey, mode = 'rail', onOpenStop, onSelectedVehiclePosition, onUserPan, onVehiclePress, path, selectedVehicleId = null, settling = false, skippedPath, showRouteRequest = 0, stops, testID = 'route-map', userLocation, vehicles, walkPath }: RouteMapProps) {
   const mapRef = useRef<MapCanvasRef>(null);
   // Where the selected vehicle is on the screen, found again whenever the map comes to rest.
   const projectVehicle = useCallback((point: MapPoint) => mapRef.current?.pointForCoordinate(point) ?? Promise.resolve(null), []);
@@ -522,6 +524,7 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
     >
       {/* The lines the rider switched on, under this one. */}
       <MapExtraLayers except={ownLine} faint={true} stop={tappedStop} />
+      {skippedPath && skippedPath.length > 1 ? <MapPolyline color={withAlpha(color, BEHIND_LINE_ALPHA)} coordinates={skippedPath.map(toPoint)} dotted={true} id="route-line-skipped" testID="route-line-skipped" width={LINE_WIDTH - 2} zIndex={0} /> : null}
       {line.behind.length > 1 ? <MapPolyline color={withAlpha(color, BEHIND_LINE_ALPHA)} coordinates={line.behind} id="route-line-behind" testID="route-line-behind" width={LINE_WIDTH} zIndex={0} /> : null}
       <MapPolyline color={color} coordinates={line.ahead} id="route-line" testID="route-line" width={LINE_WIDTH} zIndex={1} />
       {connectors.map((join, index) => (

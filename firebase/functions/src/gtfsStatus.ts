@@ -6,7 +6,8 @@ import { agencyConfig, type AgencyId } from './gtfsAgencies';
 import { getRouteGeometry } from './gtfsDiscovery';
 import type { RouteGeometry } from './gtfsGeometry';
 import { fetchRealtimeFeed, sourceFreshness, timestampMilliseconds } from './gtfsRealtime';
-import { loadAgencyStaticData } from './gtfsStaticData';
+import { loadAgencyShapes, loadAgencyStaticData } from './gtfsStaticData';
+import { detourWays, liveDetours, trackFinder, type LiveDetour } from './liveDetours';
 
 export type GtfsStopStatus = {
   stopId: string;
@@ -51,7 +52,12 @@ export type GtfsRouteStatus = {
   routeName: string;
   trips: GtfsTripStatus[];
   vehicles: GtfsVehicleStatus[];
+  /** Where live trains run off the usual line today (liveDetours.ts); only for trains placed by their stops. */
+  detours?: LiveDetour[];
 };
+
+/** Each agency's track lookup, kept so the shapes are searched once per pair of stops. */
+const trackFinders = new Map<AgencyId, ReturnType<typeof trackFinder>>();
 
 /**
  * A route's live feeds, or none when its agency doesn't know which feed carries it (a subway
@@ -171,15 +177,31 @@ export async function getRouteStatus(agencyId: AgencyId, routeId: string): Promi
     });
   }
 
-  if (stopReports.length > 0) vehicles.push(...await vehiclesAtStops(agencyId, routeId, stopReports, trips));
-  return { routeId, routeName: route.name, trips, vehicles };
+  if (!config.positionsFromStops) return { routeId, routeName: route.name, trips, vehicles };
+  const geometryOf = (directionId: 0 | 1): Promise<RouteGeometry | null> => getRouteGeometry(agencyId, routeId, directionId).catch(() => null);
+  const geometry = await Promise.all([geometryOf(0), geometryOf(1)]) as [RouteGeometry | null, RouteGeometry | null];
+  let track = trackFinders.get(agencyId);
+  if (!track) {
+    track = trackFinder(() => loadAgencyShapes(agencyId));
+    trackFinders.set(agencyId, track);
+  }
+  const detours = liveDetours(trips, geometry, track);
+  if (stopReports.length > 0) vehicles.push(...vehiclesAtStops(agencyId, stopReports, trips, geometry, detours));
+  return { routeId, routeName: route.name, trips, vehicles, ...(detours.length > 0 ? { detours } : {}) };
 }
 
 /** Trains placed by the stop each reports (estimatedPositions.ts), in the direction of its platform. */
-async function vehiclesAtStops(agencyId: AgencyId, routeId: string, reports: readonly transit_realtime.VehiclePosition[], trips: readonly GtfsTripStatus[]): Promise<GtfsVehicleStatus[]> {
+function vehiclesAtStops(agencyId: AgencyId, reports: readonly transit_realtime.VehiclePosition[], trips: readonly GtfsTripStatus[], geometry: readonly [RouteGeometry | null, RouteGeometry | null], detours: readonly LiveDetour[]): GtfsVehicleStatus[] {
   const { stopsById } = loadAgencyStaticData(agencyId);
-  const geometryOf = (directionId: 0 | 1): Promise<RouteGeometry | null> => getRouteGeometry(agencyId, routeId, directionId).catch(() => null);
-  const geometry = await Promise.all([geometryOf(0), geometryOf(1)]);
+  // A train on a detour is placed along it: its ways come first, so a stop on both reads as the detour's.
+  const onDetour = new Set(detours.flatMap((detour) => detour.stops.slice(detour.from ? 1 : 0, detour.to ? -1 : undefined).map((stop) => stop.stopId)));
+  const withDetours = ([0, 1] as const).map((directionId): RouteGeometry | null => {
+    const usual = geometry[directionId];
+    const ways = detourWays(detours, directionId);
+    if (ways.length === 0) return usual;
+    const [first, ...rest] = ways;
+    return { headsign: first!.headsign, stops: first!.stops, path: first!.path, branches: [...rest, ...(usual ? [usual, ...(usual.branches ?? [])] : [])] };
+  });
   const tripsByRun = new Map(trips.map((trip) => [`${trip.tripId}@${trip.serviceDate ?? ''}`, trip]));
   const nowMs = Date.now();
   return reports.flatMap((vehicle): GtfsVehicleStatus[] => {
@@ -188,8 +210,11 @@ async function vehiclesAtStops(agencyId: AgencyId, routeId: string, reports: rea
     const stop = stopsById.get(stopId);
     const directionId = platformDirection(stopId);
     if (!stop || directionId === null) return [];
-    const arrival = tripsByRun.get(`${tripId}@${vehicle.trip!.startDate ?? ''}`)?.stops.find((update) => update.stopId === stopId)?.scheduledTime;
-    const at = estimatedPosition({ stopId, status: vehicle.currentStatus, stop, arrivesAt: arrival ? Date.parse(arrival) : null }, geometry[directionId] ?? null, nowMs);
+    const trip = tripsByRun.get(`${tripId}@${vehicle.trip!.startDate ?? ''}`);
+    const arrival = trip?.stops.find((update) => update.stopId === stopId)?.scheduledTime;
+    const detoured = onDetour.has(stopId) || (trip?.stops.some((update) => onDetour.has(update.stopId)) ?? false);
+    const ways = detoured ? withDetours[directionId] : geometry[directionId];
+    const at = estimatedPosition({ stopId, status: vehicle.currentStatus, stop, arrivesAt: arrival ? Date.parse(arrival) : null }, ways ?? null, nowMs);
     return [{
       tripId,
       directionId,

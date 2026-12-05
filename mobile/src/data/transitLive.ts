@@ -28,6 +28,18 @@ export type RouteLiveVehicle = {
     feed: { lat: number; lon: number; updatedAt: number | null };
   };
 };
+/**
+ * A stretch where today's trains leave the line: they leave after `from` and rejoin at `to` (null when
+ * they start or end off it), calling at `stops` between, along `path`. Stop ids are the subway's
+ * platforms ("A42S").
+ */
+export type LineDetour = {
+  directionId: number;
+  from: string | null;
+  to: string | null;
+  stops: readonly { stopId: string; name: string; lat: number; lon: number }[];
+  path: readonly { lat: number; lon: number }[];
+};
 type VehicleRidersResponse = { count: number; avatars: unknown[]; you: boolean; feed: { lat: number; lon: number; timestamp: number | null } };
 export type DirectionPrediction = {
   minutes: number;
@@ -67,6 +79,8 @@ type RouteLiveStatusResponse = {
   stopPredictions: StopPredictions;
   /** Absent from functions deployed before service alerts were added. */
   alerts?: ServiceAlert[];
+  /** Absent when the line runs as usual, and from functions deployed before detours were added. */
+  detours?: LineDetour[];
 };
 
 export type RouteLiveData = {
@@ -81,6 +95,8 @@ export type RouteLiveData = {
   vehicles: readonly RouteLiveVehicle[];
   /** MTA service alerts in effect on the route (empty when there are none, or the agency isn't covered). */
   alerts?: readonly ServiceAlert[];
+  /** Where live trains run off the usual line today (the subway's weekend work); none when it runs as usual. */
+  detours?: readonly LineDetour[];
   /** When this data was fetched (epoch ms), so countdowns can be aged between polls. */
   fetchedAt: number;
   /**
@@ -221,6 +237,7 @@ function toRouteLiveData(data: RouteLiveStatusResponse & { nearestStop?: Nearest
       towardDirection0: withStopMinutes(data.stopPredictions.towardDirection0, data.stopPredictions.rideTimes),
     },
     alerts: data.alerts ?? [],
+    ...(data.detours && data.detours.length > 0 ? { detours: data.detours } : {}),
     vehicles: data.vehicles.map((vehicle) => ({
       tripId: vehicle.tripId,
       directionId: vehicle.directionId,

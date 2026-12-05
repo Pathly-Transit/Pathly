@@ -14,6 +14,7 @@ import type { RideFix } from '../data/rideDetection';
 import { useRideTracking, type RideTracking } from '../data/rideTracking';
 import { useServiceOutlook } from '../data/serviceOutlook';
 import { focusStopIndex, withAlpha } from '../data/routeDirection';
+import { detourNotice, withDetour } from '../data/lineDetour';
 import { departureRun } from '../data/lineRuns';
 import { nearestEntrance } from '../data/stationEntrances';
 import { useWalkingPath, walkingMinutes } from '../data/walkingPath';
@@ -651,6 +652,9 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
       stopId: previousDirection.stopId,
       stopName: previousDirection.stopName,
     } : null;
+  // Today's trains off their usual track (weekend work): the map draws the way they run, the usual
+  // stretch faint under it, so trains placed by their stops sit on a line.
+  const detoured = mapView ? withDetour(mapView.run, liveStatus.status === 'loaded' ? liveStatus.data.detours : undefined, mapView.directionId) : null;
   const vehicleHeadsign = [
     activePredictions.find((prediction) => prediction.headsign)?.headsign,
     geometryStatus.status === 'loaded' ? geometryStatus.geometry.headsign : null,
@@ -658,7 +662,7 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
   ].find((name): name is string => !!name && !/bound$/i.test(name.trim())) ?? activeDestination;
   // Delays on the shown direction's tracked departures, then MTA alerts, under the time cards.
   // The whole line shows no departures, so only its alerts, not one stop's delays.
-  const notices = routeNotices(route, wholeRoute ? [] : activePredictions, vehicleIcon);
+  const notices = [...(detoured ? [detourNotice(detoured)] : []), ...routeNotices(route, wholeRoute ? [] : activePredictions, vehicleIcon)];
   // Holidays and winter weather coming up, in a pill of their own beside any alert.
   const outlook = useServiceOutlook(now, route.liveSource);
   // Pills that would read as the same thing (several "Upcoming service change") are one pill.
@@ -829,8 +833,9 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
         selectedVehicleId={selectedVehicle?.tripId ?? null}
         settling={liveStatus.status === 'loading'}
         // The agency's real track/street shape for this direction, served with the stop list.
-        path={mapView.run.path}
-        stops={mapView.run.stops}
+        path={detoured ? detoured.path : mapView.run.path}
+        skippedPath={detoured?.skippedPath}
+        stops={detoured ? detoured.stops : mapView.run.stops}
         userLocation={locationKnown ? location : undefined}
         vehicles={vehicles}
         walkPath={walkPath ?? undefined}
