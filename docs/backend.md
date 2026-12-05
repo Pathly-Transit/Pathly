@@ -132,7 +132,7 @@ PATH's published feed (Trillium's copy of the Port Authority's) ended its servic
 4. Run the job a second time and confirm that every agency logs unchanged.
 5. Wait up to five minutes, use the signed-in nearby-transit flow, and confirm a `gtfs_snapshot_hydrated` event (with `prepared: true`) for each agency.
 
-Set up alerts on `gtfs_refresh_failed`, `gtfs_snapshot_fallback`, `gtfs_snapshot_derived_failed`, and `gtfs_service_expiring`. Also alert if no complete refresh (`gtfs_refresh_completed`) succeeds within 26 hours.
+Set up alerts on `gtfs_refresh_failed`, `gtfs_snapshot_fallback`, `gtfs_snapshot_derived_failed`, and `gtfs_service_expiring`. `gtfs_service_expiring` is logged only when a feed has 3 days of service or fewer left, which means the agency has stopped extending it. Also alert if no complete refresh (`gtfs_refresh_completed`) succeeds within 26 hours.
 
 A single slow cold start can log up to one `gtfs_snapshot_fallback` per agency and then recover by itself. So the fallback alert uses the `pathly_gtfs_snapshot_fallback` log-based metric and fires only when there are more than 8 events across all functions in an hour.
 

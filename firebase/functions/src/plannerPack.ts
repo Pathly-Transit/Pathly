@@ -174,9 +174,9 @@ export function releasePackedAgency(agencyId: AgencyId): void {
 }
 
 /** Every stop of a packed agency, by name and place. */
-export function* packedStops({ timetable }: PackedAgency): Generator<{ name: string; lat: number; lon: number }> {
+export function* packedStops({ timetable }: PackedAgency): Generator<{ stopId: string; name: string; lat: number; lon: number }> {
   for (let index = 0; index < timetable.stopIds.length; index += 1) {
-    yield { name: timetable.stopNames[index]!, lat: timetable.stopLat[index]! / 1e6, lon: timetable.stopLon[index]! / 1e6 };
+    yield { stopId: timetable.stopIds[index]!, name: timetable.stopNames[index]!, lat: timetable.stopLat[index]! / 1e6, lon: timetable.stopLon[index]! / 1e6 };
   }
 }
 

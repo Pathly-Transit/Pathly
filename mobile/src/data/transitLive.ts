@@ -39,6 +39,9 @@ export type LineDetour = {
   to: string | null;
   stops: readonly { stopId: string; name: string; lat: number; lon: number }[];
   path: readonly { lat: number; lon: number }[];
+  /** The usual stops they skip, and that stretch of the usual track; absent from functions deployed before they were added. */
+  skipped?: readonly { stopId: string; name: string; lat: number; lon: number }[];
+  skippedPath?: readonly { lat: number; lon: number }[];
 };
 type VehicleRidersResponse = { count: number; avatars: unknown[]; you: boolean; feed: { lat: number; lon: number; timestamp: number | null } };
 export type DirectionPrediction = {

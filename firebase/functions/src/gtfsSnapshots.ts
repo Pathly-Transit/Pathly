@@ -1303,6 +1303,12 @@ async function tryPublishDerived(
   }
 }
 
+/**
+ * Days of published service left at which a refresh warns (and the alert on it emails): a few
+ * nightly refreshes from riders seeing no timetable at all.
+ */
+const SERVICE_ENDING_WARNING_DAYS = 3;
+
 export async function refreshGtfsSnapshot(agencyId: AgencyId): Promise<'published' | 'unchanged' | 'waiting for start date'> {
   const config = AGENCY_CONFIGS[agencyId];
   // Capture the publication generation before the network fetch. A slower invocation that
@@ -1322,7 +1328,9 @@ export async function refreshGtfsSnapshot(agencyId: AgencyId): Promise<'publishe
   }
   validateAgencySnapshotContract(agencyId, extracted);
   const daysOfServiceRemaining = assertGtfsServiceIsCurrent(extracted);
-  if (daysOfServiceRemaining <= 14) {
+  // Only when it's serious: agencies keep extending feeds that cover a few weeks (the subway's
+  // only ever covers one), so a feed this close to its end means renewals stopped coming.
+  if (daysOfServiceRemaining <= SERVICE_ENDING_WARNING_DAYS) {
     logger.warn('GTFS source feed is nearing the end of published service', {
       agencyId,
       daysOfServiceRemaining,

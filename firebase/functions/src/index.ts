@@ -30,7 +30,7 @@ import {
   searchRoutes,
   type StopTransfer,
 } from './gtfsDiscovery';
-import { AGENCY_CONFIGS, type AgencyId } from './gtfsAgencies';
+import { AGENCY_CONFIGS, agencyConfig, type AgencyId } from './gtfsAgencies';
 import { getStopPredictions } from './gtfsSchedule';
 import { readLineIndex, readMapLines, refreshAllGtfsSnapshots, saveLineIndex, saveMapLines } from './gtfsSnapshots';
 import { availableAgencyIds, isAgencyAvailable, loadAgencyStaticData, loadGlobalStopRouteIndex, prepareAgencyStaticData } from './gtfsStaticData';
@@ -40,7 +40,7 @@ import { isKeepWarmCall, keepWarm, pingFunctions } from './keepWarm';
 import { getLineAlerts, getRouteAlerts } from './gtfsAlerts';
 import { sendSavedRouteAlerts } from './routeAlerts';
 import { parsePushInstallationRequest, updatePushInstallation as savePushInstallation } from './pushInstallations';
-import { getRouteStatus } from './gtfsStatus';
+import { getAgencyDetours, getRouteStatus } from './gtfsStatus';
 import { isInServiceArea } from './serviceArea';
 import { lookupStations, prepareStopSearch, saveStopSearchIndex, searchStops, type StationLookup } from './stopSearch';
 import { createFareEstimator } from './tripFares';
@@ -118,6 +118,8 @@ const RATE_LIMITS = {
   getRouteGeometry: { userPerMinute: 120 },
   // The home map's line layers: one call per agency switched on.
   getAgencyLines: { userPerMinute: 30 },
+  // Maps ask every two minutes while they show the agency's lines.
+  getLineDetours: { userPerMinute: 10 },
   getAccessibleStops: { userPerMinute: 30 },
   // Each plan runs Pathly's own planner (several timetable searches) on a transit instance.
   planTrip: { userPerMinute: 20 },
@@ -153,6 +155,11 @@ let tripAlertsLookup: Parameters<typeof addLiveStatus>[5];
 /** Unit-test dependency injection only. */
 export function setTripAlertsLookupForTests(lookup: typeof tripAlertsLookup): void {
   tripAlertsLookup = lookup;
+}
+let tripDetoursLookup: Parameters<typeof addLiveStatus>[6];
+/** Unit-test dependency injection only. */
+export function setTripDetoursLookupForTests(lookup: typeof tripDetoursLookup): void {
+  tripDetoursLookup = lookup;
 }
 
 /** Refresh official static feeds daily; each agency publishes atomically and retries safely. */
@@ -258,6 +265,18 @@ async function lirrStops(): Promise<Iterable<{ name: string; lat: number; lon: n
   if (packed) return packedStops(packed);
   await prepareAgencyStaticData('lirr');
   return loadAgencyStaticData('lirr').stopsById.values();
+}
+
+/** NJ Transit's rail stations, for matching a ride's stations to their fares; none until its timetable is published. */
+async function njtRailStops(): Promise<Iterable<{ stopId: string; name: string; lat: number; lon: number }>> {
+  const packed = await packedAgency('njtrail').catch(() => null);
+  if (packed) return packedStops(packed);
+  try {
+    await prepareAgencyStaticData('njtrail');
+    return [...loadAgencyStaticData('njtrail').stopsById.entries()].map(([stopId, stop]) => ({ stopId, name: stop.name, lat: stop.lat, lon: stop.lon }));
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -780,6 +799,18 @@ export const getAgencyLines = onCall<{ agencyId: AgencyId }>(protectedCallableOp
 });
 
 /**
+ * Where the agency's trains run off their usual lines right now (gtfsStatus.ts), for maps drawing
+ * all its lines. Client call: httpsCallable(functions, 'getLineDetours')({ agencyId }).
+ */
+export const getLineDetours = onCall<{ agencyId: AgencyId }>({ ...liveStatusCallableOptions, minInstances: 0, secrets: liveFeedSecrets }, async (request) => {
+  await enforceCallableSecurity(request, 'getLineDetours', RATE_LIMITS.getLineDetours);
+  const agencyId = requiredAgencyId(request.data?.agencyId);
+  if (!agencyConfig(agencyId).positionsFromStops) return { detours: [] };
+  await prepareAgencyStaticData(agencyId);
+  return { detours: await getAgencyDetours(agencyId) };
+});
+
+/**
  * The agency's stops a wheelchair user can board at, for route view's wheelchair marks.
  * Client call: httpsCallable(functions, 'getAccessibleStops')({ agencyId }).
  */
@@ -1017,11 +1048,11 @@ export const planTrip = onCall<PlanTripRequest & PlannerWarmupRequest, Promise<{
   // CPUs (which need at least 4 GiB here) and room to finish that first load let it warm up.
   { ...protectedCallableOptions, cpu: 2, memory: '4GiB', secrets: [googleMapsApiKey, ...liveFeedSecrets], timeoutSeconds: 300 },
   async (request) => {
-    if (await calledToKeepWarm(request)) return keepWarm(() => Promise.all([lirrStops(), warmTripPlanner({ rehearse: true })]));
+    if (await calledToKeepWarm(request)) return keepWarm(() => Promise.all([lirrStops(), njtRailStops(), warmTripPlanner({ rehearse: true })]));
     await enforceCallableSecurity(request, 'planTrip', RATE_LIMITS.planTrip);
     // Opening search warms an instance, so it's loading while the rider picks a destination.
     if (request.data?.warmup === true) {
-      await Promise.all([lirrStops(), warmTripPlanner({ origin: warmupOrigin(request.data), rehearse: request.data.rehearse === true })]);
+      await Promise.all([lirrStops(), njtRailStops(), warmTripPlanner({ origin: warmupOrigin(request.data), rehearse: request.data.rehearse === true })]);
       return { warmed: true };
     }
     const nowMs = Date.now();
@@ -1030,7 +1061,8 @@ export const planTrip = onCall<PlanTripRequest & PlannerWarmupRequest, Promise<{
     if (![origin, destination].every((point) => isInServiceArea(point.lat, point.lng))) throw outOfArea();
 
     // Fares come from the agencies' published fare rules; the LIRR's depend on each station's zone.
-    const estimateFare = createFareEstimator(await lirrStops());
+    const [lirr, njtRail] = await Promise.all([lirrStops(), njtRailStops()]);
+    const estimateFare = createFareEstimator(lirr, njtRail);
     const planStartedMs = Date.now();
     let itineraries: Itinerary[];
     try {
@@ -1044,13 +1076,13 @@ export const planTrip = onCall<PlanTripRequest & PlannerWarmupRequest, Promise<{
     if (walkOnly) itineraries.push(walkOnly);
     // Each leg against the agencies' live feeds: cancelled trips, live times, missed connections.
     const recoveryCoverage = recoveryCoverageFor(itineraries);
-    const checked = await addLiveStatus(itineraries, TRIP_LIVE_BUDGET_MS, nowMs, tripLiveLookup, undefined, tripAlertsLookup);
+    const checked = await addLiveStatus(itineraries, TRIP_LIVE_BUDGET_MS, nowMs, tripLiveLookup, undefined, tripAlertsLookup, tripDetoursLookup);
     const checkedMs = Date.now();
     // A line that's suspended or delayed: plan around it too, and offer what runs normally first.
     const avoidRoutes = disruptedLines(checked);
     if (avoidRoutes.size > 0) {
       const around = await transitPlanner({ request: trip, origin, destination, nowMs, estimateFare, avoidRoutes })
-        .then((found) => addLiveStatus(found, TRIP_LIVE_BUDGET_MS, nowMs, tripLiveLookup, undefined, tripAlertsLookup))
+        .then((found) => addLiveStatus(found, TRIP_LIVE_BUDGET_MS, nowMs, tripLiveLookup, undefined, tripAlertsLookup, tripDetoursLookup))
         .catch(() => []);
       checked.push(...around);
       const byArrival = (a: Itinerary, b: Itinerary) => Date.parse(a.arrivalTime) - Date.parse(b.arrivalTime);

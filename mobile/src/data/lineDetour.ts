@@ -78,3 +78,40 @@ export function detourNotice(detoured: DetouredRun): RouteNotice {
     detail: `${skipping}The usual line is drawn faint on the map.`,
   };
 }
+
+export type DetouredGeometry = { geometry: RouteGeometry; detour: DetouredRun };
+
+/**
+ * The line in `directionId` as today's trains run it: its usual way (and any branch the detour
+ * leaves) with the detour in place of the stops they skip, so the stop list, the departures' stop
+ * times and GO follow the trains. Null when no live detour leaves it.
+ */
+export function detourGeometry(geometry: RouteGeometry, detours: readonly LineDetour[] | undefined, directionId: number | undefined): DetouredGeometry | null {
+  const main = withDetour(geometry, detours, directionId);
+  if (!main) return null;
+  const branches = geometry.branches?.map((branch) => {
+    const detoured = withDetour(branch, detours, directionId);
+    return detoured ? { ...branch, stops: detoured.stops, path: detoured.path ?? branch.path } : branch;
+  });
+  return {
+    geometry: { ...geometry, stops: main.stops, path: main.path ?? geometry.path, ...(branches ? { branches } : {}) },
+    detour: main,
+  };
+}
+
+/** The stop the rider would board at, when today's trains skip it: matched by station, else by name. */
+export function skippedRiderStop(detour: DetouredRun, stopId: string | undefined, stopName: string | undefined): GeometryStop | null {
+  return detour.skippedStops.find((stop) => (stopId ? stationOf(stop.stopId) === stationOf(stopId) : false) || (!!stopName && stop.name === stopName)) ?? null;
+}
+
+/** For a rider whose stop the trains skip: said first, so they don't wait there. */
+export function skippedStopNotice(stop: GeometryStop, detoured: DetouredRun): RouteNotice {
+  const via = detoured.detourStops.length > 0 ? ` They're running via ${detoured.detourStops[0]!.name} instead.` : '';
+  return {
+    kind: 'alert',
+    label: 'Not stopping here',
+    warning: true,
+    title: `Trains aren't stopping at ${stop.name} right now`,
+    detail: `Live trains are skipping it.${via} Check another stop or line before you go.`,
+  };
+}

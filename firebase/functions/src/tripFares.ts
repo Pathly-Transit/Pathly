@@ -1,8 +1,9 @@
 import { haversineMeters } from './geo';
 import { metroNorthFare } from './metroNorthFares';
-import { isMetroNorth, isNycFerry, isPath, isStatenIslandFerry, isSuffolk, LIRR_AGENCY } from './tripAgencies';
+import { NJT_BUS_ONE_ZONE_CENTS, NJT_BUS_ONE_ZONE_REDUCED_CENTS, njtLightRail, njtRailAreaFinder, njtRailFare, type NjtRailStop } from './njTransitFares';
+import { isMetroNorth, isNjTransit, isNycFerry, isPath, isStatenIslandFerry, isSuffolk, LIRR_AGENCY } from './tripAgencies';
 import type { GtfsStop } from './gtfsFeed';
-import type { FareEstimator, FareLine, TransitStep, TripFare } from './tripPlanning';
+import type { FareEstimator, FareLine, TransitStep, TripFare, TripStop } from './tripPlanning';
 
 /**
  * Fares for every itinerary Pathly plans, from the agencies' published fare rules.
@@ -19,6 +20,7 @@ import type { FareEstimator, FareLine, TransitStep, TripFare } from './tripPlann
  *     its own ticket with no transfers to or from other systems.
  *   - Staten Island Ferry: free (NYC DOT).
  *   - Metro-North: the MTA's fare charts (metroNorthFares.ts).
+ *   - NJ Transit: rail station-to-station, light rail and one-zone bus fares (njTransitFares.ts).
  *   - PATH: $3.25 from May 3, 2026, and $0.25 more on the first Sunday of January 2027, 2028 and 2029
  *     (Port Authority, Approved_Fare_Changes_PATH.pdf), its own fare with no transfers to or from others.
  *
@@ -164,8 +166,12 @@ function fareLineLabel(step: TransitStep, system: string): string {
   return step.mode === 'subway' ? `${system} ${name} train` : step.mode === 'bus' ? `${system} ${name} bus` : `${system} ${name}`;
 }
 
-/** Builds the estimator over the LIRR stations (GTFS stops), for matching Google's stops to zones. */
-export function createFareEstimator(lirrStops: Iterable<Pick<GtfsStop, 'name' | 'lat' | 'lon'>>): FareEstimator {
+/**
+ * Builds the estimator over the LIRR stations (GTFS stops), for matching Google's stops to zones, and
+ * NJ Transit's rail stops, for matching stations to their fares.
+ */
+export function createFareEstimator(lirrStops: Iterable<Pick<GtfsStop, 'name' | 'lat' | 'lon'>>, njtRailStops: Iterable<NjtRailStop> = []): FareEstimator {
+  const njtAreaOf = njtRailAreaFinder(njtRailStops);
   const stations = [...lirrStops].filter((stop) => LIRR_STATION_ZONES[stop.name] !== undefined);
   const zoneAt = (location: { lat: number; lng: number }): LirrZone | undefined => {
     let best: { zone: LirrZone; meters: number } | undefined;
@@ -183,6 +189,8 @@ export function createFareEstimator(lirrStops: Iterable<Pick<GtfsStop, 'name' | 
     // Said on a line that stays at its full price, so a discount rider doesn't think it was forgotten.
     const noDiscount = (note: string) => (rider === 'full' || reduced ? note : `No discount for this fare type. ${note}`);
     let cents = 0;
+    // A ride priced at its least (an NJ Transit bus, by zone): the total is "from" that.
+    let atLeast = false;
     const lines: FareLine[] = [];
     const addLine = (label: string, lineCents: number, note?: string) => {
       lines.push({ label, text: dollars(lineCents), ...(note ? { note } : {}) });
@@ -295,6 +303,44 @@ export function createFareEstimator(lirrStops: Iterable<Pick<GtfsStop, 'name' | 
         continue;
       }
 
+      if (isNjTransit(step.agency.name)) {
+        const light = njtLightRail(step);
+        if (light) {
+          const lightCents = reduced ? light.reducedCents : light.cents;
+          cents += lightCents;
+          addLine(light.name, lightCents, reducedNote('One fare a ride'));
+          continue;
+        }
+        if (step.mode === 'rail') {
+          // A change of trains (at Secaucus, say) is one ticket through, when NJ Transit sells one;
+          // else each train's own.
+          let last = index;
+          while (steps[last + 1]?.mode === 'rail' && isNjTransit(steps[last + 1]!.agency.name) && !njtLightRail(steps[last + 1]!)) last += 1;
+          const tickets: { from: TransitStep; to: TransitStep }[] = [];
+          const through = njtThrough(step.from, steps[last]!.to);
+          if (through) tickets.push({ from: step, to: steps[last]! });
+          else for (let leg = index; leg <= last; leg += 1) tickets.push({ from: steps[leg]!, to: steps[leg]! });
+          for (const ticket of tickets) {
+            const fare = njtThrough(ticket.from.from, ticket.to.to);
+            if (!fare) return undefined;
+            const railCents = reduced ? fare.reducedCents : fare.cents;
+            if (railCents === null) return undefined;
+            cents += railCents;
+            addLine(`NJ Transit, ${ticket.from.from.name.trim()} to ${ticket.to.to.name.trim()}`, railCents, reduced ? 'Reduced fare' : noDiscount('One-way fare'));
+          }
+          index = last;
+          continue;
+        }
+        if (step.mode === 'bus') {
+          const busCents = reduced ? NJT_BUS_ONE_ZONE_REDUCED_CENTS : NJT_BUS_ONE_ZONE_CENTS;
+          cents += busCents;
+          atLeast = true;
+          lines.push({ label: fareLineLabel(step, 'NJ Transit'), text: `From ${dollars(busCents)}`, note: reducedNote('One zone. Longer rides cost more for each zone') });
+          continue;
+        }
+        return undefined;
+      }
+
       // Free, and it doesn't use up a transfer either.
       if (isStatenIslandFerry(step)) {
         addLine('Staten Island Ferry', 0, 'Always free');
@@ -312,6 +358,12 @@ export function createFareEstimator(lirrStops: Iterable<Pick<GtfsStop, 'name' | 
       // An agency without a fare the app knows: no honest estimate.
       return undefined;
     }
-    return { text: dollars(cents), cents, currency: 'USD', estimated: true, lines };
+    return { text: atLeast ? `From ${dollars(cents)}` : dollars(cents), cents, currency: 'USD', estimated: true, lines };
   };
+
+  /** The one-way NJ Transit rail fare between two stations, or null when either has none or no through ticket. */
+  function njtThrough(from: TripStop, to: TripStop) {
+    const [fromArea, toArea] = [njtAreaOf(from), njtAreaOf(to)];
+    return fromArea === undefined || toArea === undefined ? null : njtRailFare(fromArea, toArea);
+  }
 }

@@ -227,3 +227,27 @@ function vehiclesAtStops(agencyId: AgencyId, reports: readonly transit_realtime.
     }];
   });
 }
+
+/** One line's detour as a map draws it: where trains run today, and the usual stretch they skip. */
+export type MapDetour = Pick<LiveDetour, 'directionId' | 'path' | 'skippedPath'> & { routeId: string };
+
+/** The agency-wide answer is shared this long: the feeds behind it change every half minute or so. */
+const AGENCY_DETOURS_TTL_MS = 60_000;
+const agencyDetoursCache = new Map<AgencyId, { expiresAt: number; promise: Promise<MapDetour[]> }>();
+
+/**
+ * Every line's live detours on an agency whose trains are placed by their stops (the subway), for
+ * maps that draw all its lines. Empty for any other agency: their vehicles report where they are.
+ */
+export function getAgencyDetours(agencyId: AgencyId): Promise<MapDetour[]> {
+  if (!agencyConfig(agencyId).positionsFromStops) return Promise.resolve([]);
+  const cached = agencyDetoursCache.get(agencyId);
+  if (cached && cached.expiresAt > Date.now()) return cached.promise;
+  const promise = Promise.all([...loadAgencyStaticData(agencyId).routesById.keys()].map(async (routeId) => {
+    const status = await getRouteStatus(agencyId, routeId).catch(() => null);
+    return (status?.detours ?? []).map(({ directionId, path, skippedPath }) => ({ routeId, directionId, path, skippedPath }));
+  })).then((lines) => lines.flat());
+  agencyDetoursCache.set(agencyId, { expiresAt: Date.now() + AGENCY_DETOURS_TTL_MS, promise });
+  promise.catch(() => agencyDetoursCache.delete(agencyId));
+  return promise;
+}

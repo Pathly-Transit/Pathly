@@ -1,4 +1,5 @@
-import { detourNotice, withDetour } from '../src/data/lineDetour';
+import { detourGeometry, detourNotice, skippedRiderStop, skippedStopNotice, withDetour } from '../src/data/lineDetour';
+import { splitAroundSkipped } from '../src/data/lineDetours';
 import type { LineDetour } from '../src/data/transitLive';
 
 // The F southbound in Brooklyn, running due south; the A heads east from Jay St.
@@ -49,5 +50,40 @@ describe('withDetour', () => {
     const notice = detourNotice(withDetour({ stops: usual, path }, [toEuclid], 1)!);
     expect(notice.title).toBe('Running via Hoyt-Schermerhorn Sts to Euclid Av');
     expect(notice.detail).toBe('Trains are skipping Bergen St to Carroll St right now. The usual line is drawn faint on the map.');
+  });
+});
+
+describe('detourGeometry', () => {
+  const geometry = { headsign: 'Coney Island', stops: usual, path };
+
+  it('is the line as trains run today, for the stop list, its times and GO', () => {
+    const today = detourGeometry(geometry, [toEuclid], 1)!;
+    expect(today.geometry.stops.map((stop) => stop.name)).toEqual(['York St', 'Jay St', 'Hoyt-Schermerhorn Sts', 'Euclid Av']);
+    expect(today.geometry.headsign).toBe('Coney Island');
+    expect(detourGeometry(geometry, [toEuclid], 0)).toBeNull();
+  });
+
+  it('finds the rider\'s stop among the skipped ones by station or name, and says not to wait there', () => {
+    const { detour } = detourGeometry(geometry, [toEuclid], 1)!;
+    expect(skippedRiderStop(detour, 'F20N', undefined)?.name).toBe('Bergen St');
+    expect(skippedRiderStop(detour, undefined, 'Carroll St')?.name).toBe('Carroll St');
+    expect(skippedRiderStop(detour, 'F18S', 'York St')).toBeNull();
+    const notice = skippedStopNotice(skippedRiderStop(detour, 'F20S', 'Bergen St')!, detour);
+    expect(notice.title).toBe("Trains aren't stopping at Bergen St right now");
+    expect(notice.warning).toBe(true);
+  });
+});
+
+describe('splitAroundSkipped', () => {
+  const line = [40.70, 40.69, 40.68, 40.67].map((latitude) => ({ latitude, longitude: -73.99 }));
+
+  it('draws the line as usual up to where trains leave it, and the rest as skipped', () => {
+    const { kept, skipped } = splitAroundSkipped(line, [[{ lat: 40.69, lon: -73.99 }, { lat: 40.67, lon: -73.99 }]]);
+    expect(kept).toEqual([line.slice(0, 2)]);
+    expect(skipped).toEqual([line.slice(1)]);
+  });
+
+  it('keeps a line without a skipped stretch whole', () => {
+    expect(splitAroundSkipped(line, [])).toEqual({ kept: [line], skipped: [] });
   });
 });

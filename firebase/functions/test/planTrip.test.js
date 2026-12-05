@@ -4,7 +4,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const { consumeTokenBucket, resetCallableSecurityForTests, setSharedRateLimitConsumerForTests } = require('../lib/callableSecurity');
-const { planTrip, requiredPlanTripRequest, setTransitPlannerForTests, setTripAlertsLookupForTests, setTripLiveLookupForTests } = require('../lib');
+const { planTrip, requiredPlanTripRequest, setTransitPlannerForTests, setTripAlertsLookupForTests, setTripDetoursLookupForTests, setTripLiveLookupForTests } = require('../lib');
 const { SERVICE_AREA_BOUNDS } = require('../lib/serviceArea');
 const { resetGtfsSnapshotStateForTests, setGtfsSnapshotBucketForTests } = require('../lib/gtfsSnapshots');
 const { resetGtfsStaticDataForTests } = require('../lib/gtfsStaticData');
@@ -42,6 +42,7 @@ test.beforeEach(() => {
     throw new Error('no outside request is expected');
   };
   setTripAlertsLookupForTests(async () => []);
+  setTripDetoursLookupForTests(async () => []);
   setTripLiveLookupForTests(async () => undefined);
   setTransitPlannerForTests(async (input) => {
     planned.push(input);

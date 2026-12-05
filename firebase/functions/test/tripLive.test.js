@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { addConnections, addLiveStatus, alertAffectsLeg, isSameTrip, legLiveFrom, plannedLegLive, liveTripStatus } = require('../lib/tripLive');
+const { addConnections, addLiveStatus, alertAffectsLeg, detourAffectingLeg, disruptedLines, isSameTrip, legDisruption, legLiveFrom, plannedLegLive, liveTripStatus } = require('../lib/tripLive');
 
 const at = (minutes) => new Date(Date.UTC(2026, 9, 26, 16, 0) + minutes * 60_000).toISOString();
 const seconds = (minutes) => Math.round(Date.parse(at(minutes)) / 1000);
@@ -188,4 +188,40 @@ test('only alerts that touch the ride itself are kept for it', () => {
   assert.equal(alertAffectsLeg(alert({ stopIds: ['board'] }), ride, ref), true, 'where the rider boards');
   assert.equal(alertAffectsLeg(alert({ stopIds: ['mid'] }), ride, ref), true, 'a stop on the way');
   assert.equal(alertAffectsLeg(alert({ stopIds: ['A27N'] }), ride, { ...ref, boardStopId: 'A27S' }), true, "a subway platform's station");
+});
+
+// The F southbound sent along the A after Jay St, skipping Bergen St and Carroll St.
+const detourStop = (stopId, name) => ({ stopId, name, lat: 40.69, lon: -73.99 });
+const F_DETOUR = {
+  directionId: 1,
+  from: 'A41S',
+  to: null,
+  stops: [detourStop('A41S', 'Jay St'), detourStop('A42S', 'Hoyt-Schermerhorn Sts'), detourStop('A55S', 'Euclid Av')],
+  path: [],
+  skipped: [detourStop('F20S', 'Bergen St'), detourStop('F21S', 'Carroll St')],
+  skippedPath: [],
+};
+const F_REF = { agencyId: 'subway', routeId: 'F', boardStopId: 'F18S', alightStopId: 'F21S', stopIdsBetween: ['A41S', 'F20S'] };
+
+test('a ride to a station live trains are skipping is told where they run instead', () => {
+  const alert = detourAffectingLeg([F_DETOUR], F_REF);
+  assert.equal(alert.header, 'Trains are running via Hoyt-Schermerhorn Sts to Euclid Av');
+  assert.equal(alert.description, "Live trains aren't stopping at Bergen St, Carroll St right now, so this ride won't go as planned.");
+  assert.equal(alert.warning, true);
+  assert.equal(detourAffectingLeg([F_DETOUR], { ...F_REF, alightStopId: 'A41S', stopIdsBetween: [] }), null, 'a ride that gets off before the detour');
+  assert.equal(detourAffectingLeg([F_DETOUR], { ...F_REF, boardStopId: 'F21N', alightStopId: 'F18N' }), null, 'the other direction');
+});
+
+test('a soon ride through a detour is out, so the planner looks around its line; a later one is left to the timetable', async () => {
+  const now = Date.parse(at(0));
+  const onF = { liveRoute: { agencyId: 'subway', routeId: 'F' } };
+  const soon = transit(10, 30, onF);
+  const later = transit(240, 260, onF);
+  const refs = new Map([[soon, F_REF], [later, F_REF]]);
+  const [trip] = await addLiveStatus([{ steps: [soon, later] }], 200, now, async () => undefined, (step) => refs.get(step), async () => [], async () => [F_DETOUR]);
+  assert.equal(legDisruption(trip.steps[0]), 'out');
+  assert.equal(trip.steps[0].alerts[0].label, 'Detour');
+  assert.equal(legDisruption(trip.steps[1]), null);
+  assert.equal(trip.steps[1].alerts, undefined);
+  assert.deepEqual([...disruptedLines([trip])], ['subway:F']);
 });

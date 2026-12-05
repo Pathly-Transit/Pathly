@@ -3,6 +3,8 @@ import type { transit_realtime } from 'gtfs-realtime-bindings';
 import { agencyConfig, type AgencyId } from './gtfsAgencies';
 import { alertLabel, getLineAlerts, type LineAlert } from './gtfsAlerts';
 import { fetchRealtimeFeed } from './gtfsRealtime';
+import { getRouteStatus } from './gtfsStatus';
+import type { LiveDetour } from './liveDetours';
 import type { LegAlert, LegConnection, LegLive, TransitStep, WalkStep } from './tripPlanning';
 import { observeSelectedRun } from './tripLiveSelection';
 import type { TripLegObservation } from './tripLiveTypes';
@@ -275,6 +277,38 @@ export function orderByDisruption<T extends { id: string; arrivalTime: string; s
   return [...near, ...delayed, ...clean.filter((itinerary) => !near.includes(itinerary)), ...cancelled].slice(0, max);
 }
 
+/** A line's live detours (liveDetours.ts): only where trains are placed by their stops (the subway). */
+async function routeDetours(ref: LiveTripRef): Promise<readonly LiveDetour[]> {
+  if (!agencyConfig(ref.agencyId).positionsFromStops) return [];
+  return (await getRouteStatus(ref.agencyId, ref.routeId)).detours ?? [];
+}
+
+const stopSpan = (stops: readonly { name: string }[]) => (stops.length > 1 ? `${stops[0]!.name} to ${stops.at(-1)!.name}` : stops[0]?.name ?? '');
+
+/**
+ * The detour that leaves out one of this ride's stations, as the alert the trip shows: live trains
+ * aren't calling where the rider boards, rides through or gets off. Null when none does.
+ */
+export function detourAffectingLeg(detours: readonly LiveDetour[], ref: LiveTripRef): LegAlert | null {
+  const direction = ref.directionId ?? (/S$/.test(ref.boardStopId) ? 1 : /N$/.test(ref.boardStopId) ? 0 : null);
+  const rideStations = [ref.boardStopId, ...(ref.stopIdsBetween ?? []), ref.alightStopId].map(stationOf);
+  for (const detour of detours) {
+    if (direction !== null && detour.directionId !== direction) continue;
+    const hit = detour.skipped.filter((stop) => rideStations.includes(stationOf(stop.stopId)));
+    if (hit.length === 0) continue;
+    const via = detour.stops.filter((stop) => stop.stopId !== detour.from && stop.stopId !== detour.to);
+    return {
+      id: `detour-${ref.agencyId}-${ref.routeId}-${detour.directionId}`,
+      header: via.length > 0 ? `Trains are running via ${stopSpan(via)}` : 'Trains are running on a detour',
+      description: `Live trains aren't stopping at ${hit.map((stop) => stop.name).join(', ')} right now, so this ride won't go as planned.`,
+      label: 'Detour',
+      warning: true,
+      upcoming: false,
+    };
+  }
+  return null;
+}
+
 /**
  * Adds live status to every checkable leg and the line alerts that touch each matched leg (one
  * lookup per line), then judges each itinerary's connections.
@@ -286,6 +320,7 @@ export async function addLiveStatus<T extends { steps: { kind: string }[] }>(
   lookup: (ref: LiveTripRef, step: TransitStep) => Promise<LegLiveWithTracks | undefined> = liveTripStatus,
   refFor: (step: TransitStep) => LiveTripRef | undefined = (step) => liveTripRefs.get(step),
   alertsFor: (ref: LiveTripRef) => Promise<LineAlert[]> = (ref) => getLineAlerts(ref.agencyId, ref.routeId, nowMs),
+  detoursFor: (ref: LiveTripRef) => Promise<readonly LiveDetour[]> = routeDetours,
 ): Promise<T[]> {
   const checks = itineraries.flatMap((itinerary) => itinerary.steps
     .filter((step): step is TransitStep => step.kind === 'transit')
@@ -299,6 +334,7 @@ export async function addLiveStatus<T extends { steps: { kind: string }[] }>(
   const deadline = new Promise<'timeout'>((resolve) => {
     timer = setTimeout(() => resolve('timeout'), budgetMs);
   });
+  const detourAlerts = new Map<TransitStep, LegAlert>();
   // Alerts are fetched per line, then each matched leg (however far out) keeps those touching it.
   const lines = new Map<string, { ref: LiveTripRef; steps: TransitStep[] }>();
   for (const itinerary of itineraries) {
@@ -320,6 +356,20 @@ export async function addLiveStatus<T extends { steps: { kind: string }[] }>(
       if (boardTrack) step.boardTrack = boardTrack;
       if (alightTrack) step.alightTrack = alightTrack;
     }),
+    // Live detours say only what trains do now, so only rides leaving soon are judged by them; the
+    // timetable (the subway's supplemented feed) already has planned work for later ones.
+    ...[...lines.values()].map(async ({ ref, steps }) => {
+      const soonSteps = steps.filter((step) => Date.parse(step.from.time) <= nowMs + UNPLANNED_LOOKAHEAD_MS);
+      if (soonSteps.length === 0) return;
+      const detours = await Promise.race([detoursFor(ref).catch(() => []), deadline]);
+      if (detours === 'timeout' || detours.length === 0) return;
+      for (const step of soonSteps) {
+        const alert = detourAffectingLeg(detours, refFor(step) ?? ref);
+        if (!alert) continue;
+        alertDisruptions.set(step, 'out');
+        detourAlerts.set(step, alert);
+      }
+    }),
     ...[...lines.values()].map(async ({ ref, steps }) => {
       const alerts = await Promise.race([alertsFor(ref).catch(() => []), deadline]);
       if (alerts === 'timeout' || alerts.length === 0) return;
@@ -329,7 +379,8 @@ export async function addLiveStatus<T extends { steps: { kind: string }[] }>(
         const soon = Date.parse(step.from.time) <= nowMs + UNPLANNED_LOOKAHEAD_MS;
         const disruptions = affecting.filter((alert) => soon || /^planned/i.test(alert.mtaType ?? '')).map(alertDisruption);
         if (disruptions.includes('out')) alertDisruptions.set(step, 'out');
-        else if (disruptions.includes('delayed')) alertDisruptions.set(step, 'delayed');
+        // A detour found it out already: delays don't make it any less so.
+        else if (disruptions.includes('delayed') && alertDisruptions.get(step) !== 'out') alertDisruptions.set(step, 'delayed');
         // Labeled as in effect: by the ride's time it is, even if it starts later today.
         const legAlerts: LegAlert[] = affecting
           .map(({ id, header, description, kind, mtaType }) => ({ id, header, description, ...alertLabel(kind, false, mtaType), upcoming: false }));
@@ -337,6 +388,8 @@ export async function addLiveStatus<T extends { steps: { kind: string }[] }>(
       }
     }),
   ]);
+  // The detour first: it's what's happening on the ride right now.
+  for (const [step, alert] of detourAlerts) step.alerts = [alert, ...(step.alerts ?? [])];
   if (timer) clearTimeout(timer);
   for (const itinerary of itineraries) addConnections(itinerary.steps);
   return itineraries;

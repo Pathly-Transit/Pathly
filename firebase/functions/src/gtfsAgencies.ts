@@ -228,7 +228,10 @@ export const AGENCY_CONFIGS: Record<AgencyId, AgencyConfig> = {
     id: 'subway',
     displayName: 'MTA Subway',
     dataDir: 'subway',
-    staticFeedUrl: 'https://rrgtfsfeeds.s3.amazonaws.com/gtfs_subway.zip',
+    // The supplemented feed: the next seven days as they'll run, weekend and overnight planned work
+    // included (the regular feed has every train on its usual route), so timetables, stop lists and
+    // trip plans send riders the way trains actually go. MTA updates it hourly.
+    staticFeedUrl: 'https://rrgtfsfeeds.s3.amazonaws.com/gtfs_supplemented.zip',
     requiredStaticFallbacks: [
       { routeId: 'E', stopIds: ['G06S', 'G06N'] },
       { routeId: '7', stopIds: ['701S', '701N'] },

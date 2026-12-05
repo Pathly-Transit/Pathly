@@ -14,7 +14,7 @@ import type { RideFix } from '../data/rideDetection';
 import { useRideTracking, type RideTracking } from '../data/rideTracking';
 import { useServiceOutlook } from '../data/serviceOutlook';
 import { focusStopIndex, withAlpha } from '../data/routeDirection';
-import { detourNotice, withDetour } from '../data/lineDetour';
+import { detourGeometry, detourNotice, skippedRiderStop, skippedStopNotice } from '../data/lineDetour';
 import { departureRun } from '../data/lineRuns';
 import { nearestEntrance } from '../data/stationEntrances';
 import { useWalkingPath, walkingMinutes } from '../data/walkingPath';
@@ -583,6 +583,16 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally keyed on the stable primitive IDs, not the liveSource object (see comment above)
   }, [liveSourceAgencyId, liveSourceRouteId, geometryDirectionId]);
+  // Today's trains off their usual track (weekend work): the stop list, its times, the map and GO
+  // follow the way they run, the usual stretch faint under it on the map.
+  const today = geometryStatus.status === 'loaded'
+    ? detourGeometry(geometryStatus.geometry, liveStatus.status === 'loaded' ? liveStatus.data.detours : undefined, geometryStatus.directionId)
+    : null;
+  const geometryNow = today && geometryStatus.status === 'loaded' ? { ...geometryStatus, geometry: today.geometry } : geometryStatus;
+  // The rider's stop is one the trains skip: they're told first, and nothing offers to take them from it.
+  const skippedStop = today && !wholeRoute ? skippedRiderStop(today.detour, activeDirection.stopId, activeDirection.stopName) : null;
+  // Without a stop of theirs on today's line, the list is the whole line as it runs.
+  const listsWholeLine = wholeRoute || skippedStop !== null;
   // A station is walked to through its way in nearest the rider (the map marks it), not to its middle.
   const stopEntrances = geometryStatus.status === 'loaded' ? stationEntrances(geometryStatus.geometry, activeDirection.stopId, activeDirection.stopName) : undefined;
   const walkEntrance = stopEntrances && walkFrom ? nearestEntrance(stopEntrances, { lat: walkFrom.latitude, lng: walkFrom.longitude }, 'enter') : undefined;
@@ -613,10 +623,11 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
   // later trip's tile shows that specific trip's own stop times, not always the next trip's.
   const now = new Date();
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
-  const activePredictions = predictionsForDirection(route, activeDirectionIndex);
+  // At a stop the trains skip, only tracked trains are real: the timetable's would send riders to wait.
+  const activePredictions = predictionsForDirection(route, activeDirectionIndex).filter((prediction) => !skippedStop || prediction.live);
   const selectedPrediction = activePredictions[selectedPredictionIndex] ?? activePredictions[0];
   const leadMinutes = selectedPrediction?.minutes ?? 0;
-  const liveStopsResult = liveStopsFor(route, activeDirectionIndex, activeDirection, geometryStatus, nowMinutes, leadMinutes, wholeRoute, selectedPrediction?.stopMinutes);
+  const liveStopsResult = liveStopsFor(route, activeDirectionIndex, activeDirection, geometryNow, nowMinutes, leadMinutes, listsWholeLine, selectedPrediction?.stopMinutes);
   const tappedStop = (stop: LiveStop): TappedStop | null => (
     stop.lat != null && stop.lon != null ? { name: stop.name, stopId: stop.stopId, lat: stop.lat, lon: stop.lon, directionIndex: activeDirectionIndex } : null
   );
@@ -633,11 +644,11 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
   // Where a tapped vehicle is headed ("Port Jefferson Station"), not just "Northbound": the live
   // times' headsign, else the line's, else its last stop in this direction.
   // The line as the picked departure runs it; the whole line as it usually does.
-  const lineGeometry = geometryStatus.status === 'loaded' ? geometryStatus.geometry : null;
+  const lineGeometry = geometryNow.status === 'loaded' ? geometryNow.geometry : null;
   const { stopId: boardStopId, stopName: boardStopName } = activeDirection;
   const pickedStopMinutes = selectedPrediction?.stopMinutes;
   const shownRun = !lineGeometry ? null
-    : wholeRoute ? { stops: lineGeometry.stops, path: lineGeometry.path, boardIndex: 0 }
+    : listsWholeLine ? { stops: lineGeometry.stops, path: lineGeometry.path, boardIndex: 0 }
       : departureRun(lineGeometry, boardStopId, boardStopName, pickedStopMinutes);
   const geometryStops = shownRun?.stops ?? [];
   // While the other direction's line loads, the map keeps showing the one it had (and stays
@@ -652,9 +663,6 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
       stopId: previousDirection.stopId,
       stopName: previousDirection.stopName,
     } : null;
-  // Today's trains off their usual track (weekend work): the map draws the way they run, the usual
-  // stretch faint under it, so trains placed by their stops sit on a line.
-  const detoured = mapView ? withDetour(mapView.run, liveStatus.status === 'loaded' ? liveStatus.data.detours : undefined, mapView.directionId) : null;
   const vehicleHeadsign = [
     activePredictions.find((prediction) => prediction.headsign)?.headsign,
     geometryStatus.status === 'loaded' ? geometryStatus.geometry.headsign : null,
@@ -662,7 +670,10 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
   ].find((name): name is string => !!name && !/bound$/i.test(name.trim())) ?? activeDestination;
   // Delays on the shown direction's tracked departures, then MTA alerts, under the time cards.
   // The whole line shows no departures, so only its alerts, not one stop's delays.
-  const notices = [...(detoured ? [detourNotice(detoured)] : []), ...routeNotices(route, wholeRoute ? [] : activePredictions, vehicleIcon)];
+  const notices = [
+    ...(today && skippedStop ? [skippedStopNotice(skippedStop, today.detour)] : []),
+    ...(today ? [detourNotice(today.detour)] : []),
+    ...routeNotices(route, wholeRoute ? [] : activePredictions, vehicleIcon)];
   // Holidays and winter weather coming up, in a pill of their own beside any alert.
   const outlook = useServiceOutlook(now, route.liveSource);
   // Pills that would read as the same thing (several "Upcoming service change") are one pill.
@@ -672,7 +683,7 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
   // its departures (the picked one first choice), the walk there, and the line's notices.
   // `capturedAt`: when the departures' minutes count from.
   const guideRequest = (capturedAt: number): RideGuideRequest | null => {
-    if (wholeRoute || !route.liveSource || geometryStatus.status !== 'loaded' || activePredictions.length === 0) return null;
+    if (wholeRoute || skippedStop || !route.liveSource || geometryStatus.status !== 'loaded' || activePredictions.length === 0) return null;
     const { boardIndex, path, stops } = shownRun!;
     const rideStops = stops.slice(boardIndex);
     if (rideStops.length < 2) return null;
@@ -833,9 +844,9 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
         selectedVehicleId={selectedVehicle?.tripId ?? null}
         settling={liveStatus.status === 'loading'}
         // The agency's real track/street shape for this direction, served with the stop list.
-        path={detoured ? detoured.path : mapView.run.path}
-        skippedPath={detoured?.skippedPath}
-        stops={detoured ? detoured.stops : mapView.run.stops}
+        path={mapView.run.path}
+        skippedPath={mapView.run === shownRun ? today?.detour.skippedPath : undefined}
+        stops={mapView.run.stops}
         userLocation={locationKnown ? location : undefined}
         vehicles={vehicles}
         walkPath={walkPath ?? undefined}
@@ -1096,7 +1107,7 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
             // "Departs" (no "nearest to you" claim), for the few routes with no real geometry
             // at all — so there's always exactly one highlight and the wording never claims a
             // match that isn't real.
-            const nearestMatchIndex = wholeRoute ? -1 : focusStopIndex(liveStops, activeDirection.stopId, activeDirection.stopName);
+            const nearestMatchIndex = listsWholeLine ? -1 : focusStopIndex(liveStops, activeDirection.stopId, activeDirection.stopName);
             // The walk to the rider's stop, over the first stop when that's the one it leads to.
             const walkMinutes = nearestMatchIndex === 0 && walkPath ? walkingMinutes(walkPath) : null;
             // Just above the first stop's name, small: how long the walk there takes.
@@ -1110,11 +1121,11 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
               const isFirst = index === 0;
               const isLast = index === liveStops.length - 1;
               const isNearestMatch = index === nearestMatchIndex;
-              const isHighlighted = !wholeRoute && (nearestMatchIndex >= 0 ? isNearestMatch : isFirst);
+              const isHighlighted = !listsWholeLine && (nearestMatchIndex >= 0 ? isNearestMatch : isFirst);
               const transfers = transfersFor(route, stop, lineTransfers);
               const stepFree = isAccessibleStop && stop.stopId ? isAccessibleStop(stop.stopId) : null;
               // On the whole line a stop opens the line there; otherwise one with transfers lists them.
-              const at = wholeRoute && onOpenStop ? tappedStop(stop) : null;
+              const at = listsWholeLine && onOpenStop ? tappedStop(stop) : null;
               const canOpen = at != null || transfers.length > 0;
               const transferLabel = transfers.length > 0 ? `, transfers: ${transfers.map((transfer) => transferName(transfer)).join(', ')}` : '';
               // Rows show only the stop name and time (plus transfers); "nearest to you" and
@@ -1123,7 +1134,7 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
                 <PressableScale
                   key={`${stop.stopId ?? stop.name}-${index}`}
                   accessibilityHint={at ? 'Opens departures from this stop' : canOpen ? 'Shows the lines to change to here' : undefined}
-                  accessibilityLabel={wholeRoute
+                  accessibilityLabel={listsWholeLine
                     ? `${stop.name}${stepFree === null ? '' : stepFree ? ', wheelchair accessible' : ', not wheelchair accessible'}${transferLabel}`
                     : `${stop.name}, ${stepFree === null ? '' : stepFree ? 'wheelchair accessible, ' : 'not wheelchair accessible, '}${isNearestMatch ? 'nearest to you, ' : ''}${isFirst ? 'departs' : 'arrives'} ${stop.time}${transferLabel}`}
                   accessibilityRole={canOpen ? 'button' : undefined}
@@ -1137,7 +1148,7 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
                   {/* One divider spans the name and the time, not just the name. */}
                   <View style={styles.stopBody} testID={`stop-row-body-${stop.name}`}>
                     <View style={styles.stopCopy}>{isFirst ? walkNote : null}<View style={styles.stopNameRow}><Text style={styles.stopName}>{stop.name}</Text>{stepFree !== null ? <StepFreeBadge accessible={stepFree} testID={`stop-${stepFree ? 'accessible' : 'not-accessible'}-${index}`} /> : null}</View>{debug.overlays.ids && stop.stopId ? <Text selectable={true} style={styles.debugNote} testID={`stop-debug-id-${stop.stopId}`}>{`stop ${stop.stopId}`}</Text> : null}{transfers.length > 0 ? <TransferChips stopName={stop.name} transfers={transfers} /> : null}</View>
-                    {wholeRoute ? null : <Text style={styles.stopTime}>{stop.time}</Text>}
+                    {listsWholeLine ? null : <Text style={styles.stopTime}>{stop.time}</Text>}
                   </View>
                 </PressableScale>
               );

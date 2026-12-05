@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
+import { toMapPoints, useAgencyDetours } from '../data/lineDetours';
 import { themedRouteColor } from '../data/routeColors';
 import { distanceMeters } from '../data/enrouteNavigation';
 import { metersPerPixel, withAlpha } from '../data/routeDirection';
@@ -33,6 +34,9 @@ const COMPLETED_OPACITY = 0.35;
 const APPROACH_ALPHA = 0.35;
 /** A line the ride could be taken on instead: behind the one taken. */
 const ALTERNATE_ALPHA = 0.4;
+// A trip line's live detour: where its trains run now, nearly full strength; the usual stretch they skip, faint.
+const DETOUR_ALPHA = 0.85;
+const DETOUR_SKIPPED_ALPHA = 0.3;
 // Walks are plain round gray dots, wide enough to read from far out.
 const WALK_WIDTH = 6;
 /** A walk inside a station (to its platform from the entrance, or out to the exit): thin, it isn't on the street yet. */
@@ -116,6 +120,14 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
   const trip = useMemo(() => tripMapPoints(itinerary, origin, destination), [destination, itinerary, origin]);
   // The trip's own lines: a switched-on copy of one would draw over the trip's own (and its faded part).
   const tripLineKeys = useMemo(() => (itinerary?.steps ?? []).flatMap((step) => (step.kind === 'transit' && step.liveRoute ? [`${step.liveRoute.agencyId}:${step.liveRoute.routeId}`] : [])), [itinerary]);
+  // The trip's subway lines running off their usual track today (weekend work): where trains really
+  // go is drawn beside the ride, the usual stretch they skip faint (the trip's own alert says why).
+  const lineDetours = useAgencyDetours(tripLineKeys.some((key) => key.startsWith('subway:')) ? 'subway' : null);
+  const tripDetours = useMemo(() => [...new Set(tripLineKeys)].flatMap((key) => (lineDetours.get(key) ?? []).map((detour, index) => {
+    const step = itinerary?.steps.find((each) => each.kind === 'transit' && each.liveRoute && `${each.liveRoute.agencyId}:${each.liveRoute.routeId}` === key);
+    const color = step && step.kind === 'transit' ? step.line.color : undefined;
+    return { key: `${key}-${index}`, color, path: toMapPoints(detour.path), skippedPath: toMapPoints(detour.skippedPath) };
+  })), [itinerary, lineDetours, tripLineKeys]);
   const [initialCamera] = useState(() => (holdCamera
     ? { center: { latitude: holdCamera.latitude, longitude: holdCamera.longitude }, zoom: holdCamera.zoom ?? (holdCamera.longitudeDelta ? zoomForRegion(holdCamera.longitudeDelta, 390) : FALLBACK_CAMERA.zoom), ...(holdCamera.bearing ? { bearing: holdCamera.bearing } : {}) }
     : openingCamera(trip.bounds)));
@@ -407,6 +419,31 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
             zIndex={underNames ? -4 : 0}
           />
         ))}
+        {tripDetours.flatMap((detour) => [
+          detour.skippedPath.length >= 2 ? (
+            <MapPolyline
+              color={withAlpha(themedRouteColor(detour.color ?? colors.primary, isDark), DETOUR_SKIPPED_ALPHA)}
+              coordinates={detour.skippedPath}
+              dotted={true}
+              id={`trip-detour-skipped-${detour.key}`}
+              key={`detour-skipped-${detour.key}`}
+              testID={`trip-map-detour-skipped-${detour.key}`}
+              width={TRANSIT_WIDTH - 2}
+              zIndex={underNames ? -4 : 0}
+            />
+          ) : null,
+          detour.path.length >= 2 ? (
+            <MapPolyline
+              color={withAlpha(themedRouteColor(detour.color ?? colors.primary, isDark), DETOUR_ALPHA)}
+              coordinates={detour.path}
+              id={`trip-detour-${detour.key}`}
+              key={`detour-${detour.key}`}
+              testID={`trip-map-detour-${detour.key}`}
+              width={TRANSIT_WIDTH - 2}
+              zIndex={underNames ? -4 : 0}
+            />
+          ) : null,
+        ])}
         {alternateLines.map((line) => (
           <MapPolyline
             color={withAlpha(themedRouteColor(line.color ?? colors.primary, isDark), ALTERNATE_ALPHA)}

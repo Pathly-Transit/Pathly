@@ -22,6 +22,10 @@ export type LiveDetour = {
   stops: DetourStop[];
   /** The track between them: the subway's own shapes where one runs through each pair of stops. */
   path: ShapePoint[];
+  /** The usual stops the trains skip, in travel order: those between `from` and `to` on the line. */
+  skipped: DetourStop[];
+  /** The usual track between them, which no train in this direction runs on now. */
+  skippedPath: ShapePoint[];
 };
 
 type LiveTrip = { stops: readonly { stopId: string; stopName: string; lat: number; lon: number; scheduledTime: string | null }[] };
@@ -47,7 +51,7 @@ function usualStations(geometry: RouteGeometry | null): Set<string> {
  */
 export function liveDetours(trips: readonly LiveTrip[], geometry: readonly [RouteGeometry | null, RouteGeometry | null], track: (from: DetourStop, to: DetourStop) => ShapePoint[] | null): LiveDetour[] {
   const usual = [usualStations(geometry[0]), usualStations(geometry[1])] as const;
-  const found = new Map<string, Omit<LiveDetour, 'path'>>();
+  const found = new Map<string, Omit<LiveDetour, 'path' | 'skipped' | 'skippedPath'>>();
   for (const trip of trips) {
     const located = trip.stops.filter((stop) => stop.lat !== 0 || stop.lon !== 0);
     const directionId = located.map((stop) => platformDirection(stop.stopId)).find((id) => id !== null);
@@ -74,14 +78,39 @@ export function liveDetours(trips: readonly LiveTrip[], geometry: readonly [Rout
   }
   // The same run seen from a train that has passed its start is part of one that hasn't.
   const runs = [...found.values()].sort((a, b) => b.stops.length - a.stops.length);
-  const kept: Omit<LiveDetour, 'path'>[] = [];
+  const kept: Omit<LiveDetour, 'path' | 'skipped' | 'skippedPath'>[] = [];
   for (const run of runs) {
     const covered = kept.some((other) => other.directionId === run.directionId
       && run.stops.every((stop) => other.stops.some((candidate) => stationId(candidate.stopId) === stationId(stop.stopId)))
       && (run.to === null || other.to !== null));
     if (!covered) kept.push(run);
   }
-  return kept.map((run) => ({ ...run, path: detourPath(run.stops, track) }));
+  return kept.map((run) => ({ ...run, path: detourPath(run.stops, track), ...skippedStretch(geometry[run.directionId], run.from, run.to) }));
+}
+
+/**
+ * The usual stops and track a detour leaves out: on the way (the line, or the branch) that has its
+ * ends, everything after `from` and before `to` (from the line's start, or to its end, without one).
+ */
+function skippedStretch(geometry: RouteGeometry | null, from: string | null, to: string | null): Pick<LiveDetour, 'skipped' | 'skippedPath'> {
+  const none = { skipped: [], skippedPath: [] };
+  if (!geometry || (from === null && to === null)) return none;
+  for (const way of [geometry, ...(geometry.branches ?? [])]) {
+    const indexOf = (stopId: string | null) => (stopId === null ? -1 : way.stops.findIndex((stop) => stationId(stop.stopId) === stationId(stopId)));
+    const start = from === null ? -1 : indexOf(from);
+    const end = to === null ? way.stops.length : indexOf(to);
+    if ((from !== null && start < 0) || (to !== null && end < 0) || end <= start + 1) continue;
+    const skipped = way.stops.slice(start + 1, end).map(({ lat, lon, name, stopId }) => ({ lat, lon, name, stopId }));
+    const path = way.path ?? [];
+    if (path.length < 2) {
+      const ends = [...(start >= 0 ? [way.stops[start]!] : []), ...skipped, ...(end < way.stops.length ? [way.stops[end]!] : [])];
+      return { skipped, skippedPath: ends.map(({ lat, lon }) => ({ lat, lon })) };
+    }
+    const first = start >= 0 ? nearest(path, way.stops[start]!, 0).index : 0;
+    const last = end < way.stops.length ? nearest(path, way.stops[end]!, first).index : path.length - 1;
+    return { skipped, skippedPath: last > first ? path.slice(first, last + 1) : [] };
+  }
+  return none;
 }
 
 function detourPath(stops: readonly DetourStop[], track: (from: DetourStop, to: DetourStop) => ShapePoint[] | null): ShapePoint[] {

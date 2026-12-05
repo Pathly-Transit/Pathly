@@ -1,6 +1,7 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import type { StyleProp, ViewStyle } from 'react-native';
 
+import { splitAroundSkipped, toMapPoints, useAgencyDetours } from '../data/lineDetours';
 import type { MapLine } from '../data/lineLayers';
 import { themedRouteColor } from '../data/routeColors';
 import type { SavedLocation } from '../data/userData';
@@ -60,26 +61,41 @@ type MapLineLayersProps = {
 /** How strongly the switched-on lines draw: on their own, and beside a map's own trip or line. */
 const LINE_OPACITY = 0.9;
 const FAINT_LINE_OPACITY = 0.25;
+/** A detour's skipped stretch, against the line's own strength. */
+const SKIPPED_OPACITY = 0.45;
 
 /** The lines a rider switched on (the map's own station icons and names mark their stops). */
 export function MapLineLayers({ except, faint = false, lines }: MapLineLayersProps) {
   const { isDark } = useTheme();
   const shown = useMemo(() => (except?.length ? lines.filter((line) => !except.includes(line.key)) : lines), [except, lines]);
+  // The subway's trains are placed by the stops they report: on a detour, its line is drawn where they run.
+  const detours = useAgencyDetours(shown.some((line) => line.key.startsWith('subway:')) ? 'subway' : null);
+  const drawn = useMemo(() => shown.map((line) => {
+    const own = detours.get(line.key);
+    if (!own) return { line, kept: [line.path], skipped: [], detourPaths: [] };
+    const { kept, skipped } = splitAroundSkipped(line.path, own.map((detour) => detour.skippedPath));
+    return { line, kept, skipped, detourPaths: own.filter((detour) => detour.path.length >= 2).map((detour) => toMapPoints(detour.path)) };
+  }), [detours, shown]);
+  const opacity = faint ? FAINT_LINE_OPACITY : LINE_OPACITY;
+  // Under the map's own street and stop names, which stay readable over it.
+  const under = -5;
   return (
     <>
-      {shown.map((line) => (
-        <MapPolyline
-          color={themedRouteColor(line.color, isDark)}
-          coordinates={line.path}
-          id={`home-line-${line.key}`}
-          key={line.key}
-          opacity={faint ? FAINT_LINE_OPACITY : LINE_OPACITY}
-          testID={`map-line-${line.key}`}
-          width={3}
-          // Under the map's own street and stop names, which stay readable over it.
-          zIndex={-5}
-        />
-      ))}
+      {drawn.flatMap(({ detourPaths, kept, line, skipped }) => {
+        const color = themedRouteColor(line.color, isDark);
+        return [
+          ...kept.map((path, index) => (
+            <MapPolyline color={color} coordinates={path} id={`home-line-${line.key}${index ? `-${index}` : ''}`} key={`${line.key}-${index}`} opacity={opacity} testID={index ? `map-line-${line.key}-${index}` : `map-line-${line.key}`} width={3} zIndex={under} />
+          )),
+          // The usual track no train runs on now: faint dots, so it still reads as this line's.
+          ...skipped.map((path, index) => (
+            <MapPolyline color={color} coordinates={path} dotted={true} id={`home-line-${line.key}-skipped-${index}`} key={`${line.key}-skipped-${index}`} opacity={opacity * SKIPPED_OPACITY} testID={`map-line-${line.key}-skipped-${index}`} width={3} zIndex={under} />
+          )),
+          ...detourPaths.map((path, index) => (
+            <MapPolyline color={color} coordinates={path} id={`home-line-${line.key}-detour-${index}`} key={`${line.key}-detour-${index}`} opacity={opacity} testID={`map-line-${line.key}-detour-${index}`} width={3} zIndex={under} />
+          )),
+        ];
+      })}
     </>
   );
 }

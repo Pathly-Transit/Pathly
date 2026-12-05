@@ -32,6 +32,18 @@ test('a run of stops off the line is a detour from the stop it leaves at', () =>
   assert.equal(detour.to, null);
   assert.deepEqual(detour.stops.map((s) => s.stopId), ['A41S', 'A42S', 'A43S', 'A44S']);
   assert.equal(detour.path.length, 4);
+  assert.deepEqual(detour.skipped.map((s) => s.name), ['Bergen St', 'Carroll St']);
+  // Without the line's track, the skipped stretch joins its stops.
+  assert.deepEqual(detour.skippedPath, [at(0, 0), at(-0.01, 0), at(-0.02, 0)]);
+});
+
+test('a detour skips the usual track between where trains leave the line and where they rejoin it', () => {
+  const withPath = { ...usualSouth, path: usualSouth.stops.map(({ lat, lon }) => ({ lat, lon })) };
+  const trips = [{ stops: [stop('A41S', 0, 0), stop('A42S', 0, 0.01), stop('A43S', 0, 0.02), stop('F21S', -0.02, 0)] }];
+  const [detour] = liveDetours(trips, [usualNorth, withPath], straight);
+  assert.equal(detour.to, 'F21S');
+  assert.deepEqual(detour.skipped.map((s) => s.name), ['Bergen St']);
+  assert.deepEqual(detour.skippedPath, [at(0, 0), at(-0.01, 0), at(-0.02, 0)]);
 });
 
 test('a train partway along adds nothing to the detour a train before it shows in full', () => {
