@@ -19,6 +19,7 @@ const DARK: Palette = { card: '#1B1C1F', ink: '#F2F4F7', muted: '#A0A8B4', live:
 const FONT = { bold: 'Nunito_800ExtraBold', black: 'Nunito_900Black' };
 
 /** The default Pathling, peeking: its face and hair over the card's top edge. */
+/** The default Pathling, until the app hands over the rider's own. */
 const PATHLING_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><path d="M76 27C96 27 108 43 108 64C108 94 87 115 59 115C36 115 23 102 23 85C23 70 34 65 39 53C44 39 52 27 76 27Z" fill="#DFD3B6"/><circle cx="51" cy="59" r="5" fill="#242728"/><circle cx="83" cy="59" r="5" fill="#242728"/><path d="M56 31Q60 9 91 16Q88 29 74 28Q82 23 82 21Q65 22 56 31Z" fill="#242728"/></svg>';
 const refreshSvg = (color: string) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg>`;
 
@@ -48,10 +49,10 @@ function Badge({ row }: { row: WidgetRow }) {
 }
 
 /** The card under the peeking Pathling; `pill` sits in the strip at the right. */
-function Peeking({ children, palette, pill }: { children: ReactNode; palette: Palette; pill?: ReactNode }) {
+function Peeking({ children, palette, pathling, pill }: { children: ReactNode; palette: Palette; pathling: string | null | undefined; pill?: ReactNode }) {
   return (
     <OverlapWidget clickAction="OPEN_APP" style={{ height: 'match_parent', width: 'match_parent' }}>
-      <SvgWidget style={{ height: PATHLING, width: PATHLING, marginLeft: 12 }} svg={PATHLING_SVG} />
+      <SvgWidget style={{ height: PATHLING, width: PATHLING, marginLeft: 12 }} svg={pathling ?? PATHLING_SVG} />
       {pill}
       <FlexWidget
         clickAction="OPEN_APP"
@@ -63,14 +64,14 @@ function Peeking({ children, palette, pill }: { children: ReactNode; palette: Pa
   );
 }
 
-type WidgetProps = { rows: readonly WidgetRow[]; times: WidgetTimesCount; snapshot: WidgetSnapshot | null; now: number; dark?: boolean; refreshing?: boolean };
+type WidgetProps = { rows: readonly WidgetRow[]; times: WidgetTimesCount; snapshot: WidgetSnapshot | null; pathling?: string | null; now: number; dark?: boolean; refreshing?: boolean };
 
 /** One line at one stop: the next departure big, live minutes in green right after a refresh. */
-export function SmallWidget({ dark = false, now, refreshing = false, rows, snapshot }: WidgetProps) {
+export function SmallWidget({ dark = false, now, pathling, refreshing = false, rows, snapshot }: WidgetProps) {
   const palette = dark ? DARK : LIGHT;
   const view = widgetSmallView(rows[0], snapshot, now);
   return (
-    <Peeking palette={palette}>
+    <Peeking palette={palette} pathling={pathling}>
       {view.row ? (
         <FlexWidget style={{ width: 'match_parent', flexDirection: 'row', alignItems: 'center', flexGap: 8 }}>
           <Badge row={view.row} />
@@ -96,7 +97,7 @@ export function SmallWidget({ dark = false, now, refreshing = false, rows, snaps
 }
 
 /** Up to three rows, each a line at a stop with its next times; the refresh pill shares the Pathling's strip. */
-export function WideWidget({ dark = false, now, refreshing = false, rows, snapshot, times }: WidgetProps) {
+export function WideWidget({ dark = false, now, pathling, refreshing = false, rows, snapshot, times }: WidgetProps) {
   const palette = dark ? DARK : LIGHT;
   const pill = (
     <FlexWidget style={{ width: 'match_parent', flexDirection: 'row', justifyContent: 'flex-end', paddingRight: 14 }}>
@@ -111,7 +112,7 @@ export function WideWidget({ dark = false, now, refreshing = false, rows, snapsh
     </FlexWidget>
   );
   return (
-    <Peeking palette={palette} pill={pill}>
+    <Peeking palette={palette} pathling={pathling} pill={pill}>
       {rows.length === 0 ? (
         <TextWidget style={{ marginTop: 10, color: palette.muted, fontFamily: FONT.bold, fontSize: 13 }} text="Star a line in Pathly, or pick rows in Settings, to see it here." />
       ) : rows.map((row, index) => {

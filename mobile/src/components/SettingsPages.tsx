@@ -22,10 +22,10 @@ import { orderWithPicks } from '../data/riderAgencies';
 import type { Units } from '../data/units';
 import { searchLineIndex, useLineIndex, type IndexedLine } from '../data/lineIndex';
 import { clearAlertInbox, subscribeToAlertInbox, type AlertInboxEntry } from '../data/alertInbox';
-import { describeRouteAlerts, removeSavedRoute, ROUTE_ALERT_OPTIONS, saveRoute, savedRouteFromLine, setRouteAlerts, setRouteAlertsPaused, subscribeToSavedRoutes, type SavedRoute } from '../data/savedRoutes';
+import { describeRouteAlerts, removeSavedRoute, ROUTE_ALERT_OPTIONS, saveRoute, savedRouteFromLine, setRouteAlerts, setRouteAlertsPaused, setRouteFavorite, subscribeToSavedRoutes, type SavedRoute } from '../data/savedRoutes';
 import type { FareType } from '../data/tripPlanning';
 import { clearSearchHistory } from '../data/userData';
-import { ALL_TRANSIT_MODES, TRANSFER_LIMIT_OPTIONS, useUserPreferences, WALK_LIMIT_OPTIONS, WALK_ONLY_OPTIONS } from '../data/userPreferences';
+import { ALL_TRANSIT_MODES, useUserPreferences, WALK_LIMIT_OPTIONS, WALK_ONLY_OPTIONS } from '../data/userPreferences';
 import { lineInWords } from '../data/subwayExpress';
 import { registerForRouteAlerts } from '../lib/notifications';
 import { AccountWriteCancelled, useAccountWrites } from '../hooks/useAccountWrites';
@@ -39,6 +39,7 @@ import { Card, ChoiceRow, createStyles as createProfileStyles, SettingRow, Toggl
 import { Icon } from './Icon';
 import { PressableScale } from './PressableScale';
 import { ReorderList } from './ReorderList';
+import { StepSlider } from './StepSlider';
 import { AgencyPicker } from './AgencyPicker';
 import { badgeLabel, RouteBadge, transitModeForAgency, type TransitMode } from './RouteBadge';
 import { radii } from '../theme/shape';
@@ -141,6 +142,95 @@ export function AccountSettings({ onEditAvatar, onFeedback }: PageProps & { onEd
       <Card>
         <SettingRow detail={resetSentTo ? `Reset link sent to ${resetSentTo}` : undefined} label="Reset password" onPress={() => void resetPassword()} testID="account-password" />
       </Card>
+      <DeleteAccountSection />
+    </>
+  );
+}
+
+/** Account -> Delete account: a row that opens the panel to confirm with a password, Apple or Google. */
+function DeleteAccountSection() {
+  const { user } = useAuth();
+  const { colors } = useTheme();
+  const { page } = useStyles();
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [password, setPassword] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+  const googleReauth = useGoogleReauth();
+  // A rider who joined only with Apple or Google has no password; they confirm with that instead.
+  const confirmsWithProvider = Boolean(user && !user.isAnonymous && !hasPassword(user));
+  const confirmsWithApple = confirmsWithProvider && Boolean(user && hasAppleSignIn(user));
+  const confirmsWithGoogle = confirmsWithProvider && !confirmsWithApple;
+  const canSubmitDelete = confirmsWithApple || (confirmsWithGoogle ? googleReauth.available : Boolean(password));
+  const confirmDelete = async () => {
+    setConfirmingDelete(false);
+    if (!user) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      if (confirmsWithApple) await deleteAccountAfter(user, reauthenticateWithAppleForDeletion);
+      else if (confirmsWithGoogle) await deleteAccountAfter(user, googleReauth.reauthenticate);
+      else await deleteAccount(user, password);
+      // Deleting the Auth user signs out, which leaves Settings for the sign-in screen.
+    } catch (error) {
+      const problem = deleteAccountProblem(error);
+      if (problem === 'cancelled') {
+        setDeleting(false);
+        return;
+      }
+      setDeleteError(problem === 'wrong-password'
+        ? 'That password is incorrect.'
+        : problem === 'wrong-account'
+          ? `That ${confirmsWithApple ? 'Apple' : 'Google'} account isn't the one you signed in with.`
+          : problem === 'too-many-attempts'
+            ? 'Too many attempts. Try again later.'
+            : 'Your account could not be deleted. Check your connection and try again.');
+      setDeleting(false);
+    }
+  };
+
+  if (!user || user.isAnonymous) return null;
+  return (
+    <>
+      <Card>
+        <SettingRow label="Delete account" onPress={() => { setDeleteOpen((open) => !open); setDeleteError(''); }} testID="account-delete" />
+      </Card>
+      {deleteOpen ? (
+        <View style={page.dangerCard} testID="delete-account-panel">
+          <Text style={page.dangerTitle}>Delete your account</Text>
+          <Text style={page.dangerBody}>{confirmsWithProvider
+            ? `This removes your favorites, searches, recent trips, and sign-in. You'll confirm with ${confirmsWithApple ? 'Apple' : 'Google'} to continue.`
+            : 'This removes your favorites, searches, recent trips, and sign-in. Enter your password to continue.'}</Text>
+          {confirmsWithProvider ? null : <TextInput
+            accessibilityLabel="Password"
+            autoCapitalize="none"
+            autoComplete="current-password"
+            onChangeText={(text) => { setPassword(text); setDeleteError(''); }}
+            placeholder="Password"
+            placeholderTextColor={colors.mutedInk}
+            secureTextEntry={true}
+            style={page.input}
+            testID="delete-account-password"
+            textContentType="password"
+            value={password}
+          />}
+          {deleteError ? <Text accessibilityLiveRegion="polite" style={page.error} testID="delete-account-error">{deleteError}</Text> : null}
+          <PressableScale accessibilityRole="button" accessibilityState={{ disabled: !canSubmitDelete || deleting }} disabled={!canSubmitDelete || deleting} onPress={() => setConfirmingDelete(true)} style={[page.dangerButton, (!canSubmitDelete || deleting) && page.disabled]} testID="delete-account-submit">
+            <Text style={page.dangerButtonText}>{deleting ? 'Deleting…' : 'Delete account'}</Text>
+          </PressableScale>
+        </View>
+      ) : null}
+      <ConfirmDialog
+        body="Your account, favorites, searches, and recent destinations will be permanently deleted. This can't be undone."
+        confirmLabel="Delete"
+        destructive={true}
+        onCancel={() => setConfirmingDelete(false)}
+        onConfirm={() => void confirmDelete()}
+        testID="delete-account-dialog"
+        title="Delete account?"
+        visible={confirmingDelete}
+      />
     </>
   );
 }
@@ -183,8 +273,15 @@ export function inboxLineBadge(entry: AlertInboxEntry, savedRoutes: readonly Sav
   return { agency, color: fallbackColor, shortName: badgeLabel({ agency, shortName: named }) };
 }
 
+type InboxProps = Partial<PageProps> & {
+  /** Bumped by the page header's Clear button: asks to clear the inbox. */
+  clearRequest?: number;
+  /** Whether there's anything to clear, so the header shows its Clear button. */
+  onCanClear?: (canClear: boolean) => void;
+};
+
 /** The history of alerts on the rider's saved lines, newest first, each badged with its line. */
-export function InboxSettings({ onFeedback }: Partial<PageProps> = {}) {
+export function InboxSettings({ clearRequest = 0, onCanClear, onFeedback }: InboxProps = {}) {
   const { page, profile } = useStyles();
   const { colors } = useTheme();
   const { user } = useAuth();
@@ -193,6 +290,11 @@ export function InboxSettings({ onFeedback }: Partial<PageProps> = {}) {
   const [savedRoutes, setSavedRoutes] = useState<readonly SavedRoute[]>([]);
   const [failed, setFailed] = useState(false);
   const [confirmingClear, setConfirmingClear] = useState(false);
+  const [askedClear, setAskedClear] = useState(clearRequest);
+  if (askedClear !== clearRequest) {
+    setAskedClear(clearRequest);
+    setConfirmingClear(true);
+  }
   const clear = async () => {
     setConfirmingClear(false);
     if (!uid) return;
@@ -213,9 +315,14 @@ export function InboxSettings({ onFeedback }: Partial<PageProps> = {}) {
     if (!uid) return undefined;
     return subscribeToSavedRoutes(uid, setSavedRoutes);
   }, [uid]);
+  const canClear = (entries?.length ?? 0) > 0;
+  useEffect(() => {
+    onCanClear?.(canClear);
+  }, [canClear, onCanClear]);
+  useEffect(() => () => onCanClear?.(false), [onCanClear]);
   if (failed && !entries) return <Text style={page.lineSubtitle} testID="inbox-error">Your inbox could not be loaded. Check your connection and try again.</Text>;
   if (!entries) return null;
-  if (entries.length === 0) return <Text style={page.lineSubtitle} testID="inbox-empty">No updates yet. Service alerts on your Favorite Lines will show up here, and stay for 30 days.</Text>;
+  if (entries.length === 0) return <Text style={page.lineSubtitle} testID="inbox-empty">No updates yet. Service alerts on lines you get alerts for will show up here, and stay for 30 days.</Text>;
   return (
     <>
     <Card>
@@ -232,11 +339,8 @@ export function InboxSettings({ onFeedback }: Partial<PageProps> = {}) {
         );
       })}
     </Card>
-    <Card>
-      <SettingRow detail="Removes every alert here. New ones still arrive." label="Clear inbox" onPress={() => setConfirmingClear(true)} testID="inbox-clear" />
-    </Card>
     <ConfirmDialog
-      body="Every alert in your inbox will be removed. Alerts on your Favorite Lines will keep coming."
+      body="Every alert in your inbox will be removed. New alerts on your lines will keep coming."
       confirmLabel="Clear"
       destructive={true}
       onCancel={() => setConfirmingClear(false)}
@@ -322,35 +426,37 @@ export function NotificationSettings({ onFeedback }: PageProps) {
     }
     void saveLineAlerts(route, option.value, route.alertHours).catch(() => undefined);
   };
-  // Added here, a line is starred like the star in Route View, so it shows under Favorites too.
+  // Added here, a line gets alerts at all times; it isn't starred (that's under Favorites).
   const addLine = async (line: IndexedLine) => {
     if (!uid) return;
-    const saved = { ...savedRouteFromLine(line), favorite: true };
+    const id = `${line.agencyId}:${line.routeId}`;
+    const existing = savedRoutes.find((route) => route.id === id);
+    const name = lineInWords(badgeLabel({ agency: line.agencyDisplayName, shortName: line.shortName }));
     try {
-      await writeAccount(`line:${saved.id}`, (owner) => saveRoute(owner, saved));
+      await writeAccount(`line:${id}`, (owner) => existing ? setRouteAlerts(owner, id, 'all') : saveRoute(owner, { ...savedRouteFromLine(line), favorite: false }));
       const ready = isCurrentAccount() && await registerForRouteAlerts(uid).catch(() => false);
-      if (isCurrentAccount()) onFeedback(`${lineInWords(badgeLabel({ agency: line.agencyDisplayName, shortName: line.shortName }))} added to Favorite Lines, alerts: All times${ready ? '' : '. Push notifications are not ready on this device. Check notification permissions.'}`);
+      if (isCurrentAccount()) onFeedback(`${name} alerts: All times${ready ? '' : '. Push notifications are not ready on this device. Check notification permissions.'}`);
     } catch (error) {
-      if (isCurrentAccount() && !(error instanceof AccountWriteCancelled)) onFeedback('Favorite line could not be saved. Check your connection and try again.');
+      if (isCurrentAccount() && !(error instanceof AccountWriteCancelled)) onFeedback('Alerts could not be turned on. Check your connection and try again.');
       throw error;
     }
   };
-  // Removing takes the line off Favorites and stops its alerts, after a confirm.
-  const [removing, setRemoving] = useState<SavedRoute | null>(null);
+  const alertLines = savedRoutes.filter((route) => route.alerts !== 'off');
+  // Never: the line leaves this list; one that isn't starred has nothing left to keep, so it's removed.
+  const turnOff = (route: SavedRoute) => {
+    if (!uid) return;
+    lineVersions.current.set(route.id, (lineVersions.current.get(route.id) ?? 0) + 1);
+    const name = lineInWords(lineName(route));
+    void writeAccount(`line:${route.id}`, (owner) => route.favorite ? setRouteAlerts(owner, route.id, 'off') : removeSavedRoute(owner, route.id)).then(
+      () => { if (isCurrentAccount()) onFeedback(`${name} alerts off`); },
+      (error) => { if (isCurrentAccount() && !(error instanceof AccountWriteCancelled)) onFeedback(`${name} alerts could not be turned off. Check your connection and try again.`); },
+    );
+  };
   const [promptOwner, setPromptOwner] = useState(uid);
   if (promptOwner !== uid) {
     setPromptOwner(uid);
     if (hoursPrompt) setHoursPrompt(null);
-    if (removing) setRemoving(null);
   }
-  const removeLine = (route: SavedRoute) => {
-    if (!uid) return;
-    lineVersions.current.set(route.id, (lineVersions.current.get(route.id) ?? 0) + 1);
-    void writeAccount(`line:${route.id}`, (owner) => removeSavedRoute(owner, route.id)).then(
-      () => { if (isCurrentAccount()) onFeedback(`${lineInWords(lineName(route))} removed from Favorite Lines`); },
-      (error) => { if (isCurrentAccount() && !(error instanceof AccountWriteCancelled)) onFeedback(`${lineInWords(lineName(route))} could not be removed. Check your connection and try again.`); },
-    );
-  };
   return (
     <>
       <Card>
@@ -375,33 +481,31 @@ export function NotificationSettings({ onFeedback }: PageProps) {
         <ToggleRow label="Vibrate at each step" onChange={(value) => { updatePreferences({ tripGuidance: { haptics: value } }); onFeedback(value ? 'Trip vibrations on' : 'Trip vibrations off'); }} testID="toggle-trip-haptics" value={preferences.tripGuidance.haptics} />
         <ToggleRow label="Hurry up reminders" onChange={(value) => { updatePreferences({ tripGuidance: { hurry: value } }); onFeedback(value ? 'Hurry up reminders on' : 'No more hurry up reminders'); }} testID="toggle-trip-hurry" value={preferences.tripGuidance.hurry} />
       </Card>
-      <Text style={profile.sectionLabel}>Favorite lines</Text>
+      <Text style={profile.sectionLabel}>Line alerts</Text>
       <Card>
-        {savedRoutes.length === 0 ? (
-          <SettingRow detail="Tap the star on a line, or add one below, to get its service alerts." label="No Favorite Lines yet" testID="notifications-no-saved-lines" />
-        ) : savedRoutes.map((route) => (
-          <FavoriteLineRow
+        {alertLines.length === 0 ? (
+          <SettingRow detail="Turn on alerts from a line's page, or add a line below." label="No lines with alerts" testID="notifications-no-saved-lines" />
+        ) : alertLines.map((route) => (
+          <LineAlertRow
             key={route.id}
-            onRemove={() => setRemoving(route)}
-            onSelect={(label) => setLineAlerts(route, label)}
+            onSelect={(label) => {
+              if (ROUTE_ALERT_OPTIONS.find((option) => option.label === label)?.value === 'off') turnOff(route);
+              else setLineAlerts(route, label);
+            }}
             route={route}
           />
         ))}
-        {uid ? <AddSavedLine key={uid} onAdd={addLine} savedIds={savedRoutes.map((route) => route.id)} /> : null}
+        {uid ? (
+          <AddSavedLine
+            buttonLabel="Get alerts for a line"
+            intro="Its service alerts start at all times. Change when they come here."
+            key={uid}
+            onAdd={addLine}
+            savedIds={alertLines.map((route) => route.id)}
+            testPrefix="notifications-add-line"
+          />
+        ) : null}
       </Card>
-      <ConfirmDialog
-        body="It leaves your Favorites and you'll stop getting its service alerts. You can add it again anytime."
-        confirmLabel="Remove"
-        destructive={true}
-        onCancel={() => setRemoving(null)}
-        onConfirm={() => {
-          if (removing) removeLine(removing);
-          setRemoving(null);
-        }}
-        testID="notifications-remove-line-confirm"
-        title={removing ? `Remove ${lineInWords(lineName(removing))} from Favorite Lines?` : ''}
-        visible={removing != null}
-      />
       <Text style={profile.note} testID="notifications-not-sent">{"Line alerts arrive as push notifications in the Android and iOS app; the web app doesn't receive them."}</Text>
       <RouteAlertsPrompt
         onClose={() => setHoursPrompt(null)}
@@ -424,57 +528,142 @@ function lineName(route: SavedRoute): string {
   return badgeLabel({ agency: route.agencyName, shortName: route.shortName || route.routeName });
 }
 
+/** The words for a line's alert setting: "All times", "7:00 AM – 7:00 PM". */
+const alertSummary = (route: SavedRoute) => describeRouteAlerts(route.alerts === 'peak' ? 'custom' : route.alerts, route.alertHours);
+
 /**
- * One Favorite Line: its badge and name with a Remove button, then when its alerts come. A line
- * kept only for its alerts (unstarred in Route View) says so.
+ * A line with alerts on: its badge, name and when alerts come, all on one row. Tapping it opens
+ * the choices underneath (All times, Custom hours, Never); Never takes it off the list.
  */
-function FavoriteLineRow({ onRemove, onSelect, route }: { onRemove: () => void; onSelect: (label: string) => void; route: SavedRoute }) {
-  const { page, profile } = useStyles();
+function LineAlertRow({ onSelect, route }: { onSelect: (label: string) => void; route: SavedRoute }) {
+  const { page } = useStyles();
   const { colors } = useTheme();
+  const [open, setOpen] = useState(false);
   const label = lineName(route);
   const selected = ROUTE_ALERT_OPTIONS.find((option) => option.value === (route.alerts === 'peak' ? 'custom' : route.alerts))?.label ?? 'Never';
   return (
-    <View style={profile.choiceBlock} testID={`favorite-line-${route.id}`}>
-      <View style={page.favoriteHeader}>
+    <View style={page.lineBlock} testID={`favorite-line-${route.id}`}>
+      <PressableScale
+        accessibilityHint="Choose when its alerts come"
+        accessibilityLabel={`${lineInWords(label)}, ${route.routeName}, alerts ${alertSummary(route)}`}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen((current) => !current)}
+        style={page.lineHeader}
+        testID={`line-alerts-${route.id}`}
+      >
         <RouteBadge agency={route.agencyName} color={route.color} mode={transitModeForAgency(route.agencyName)} shortName={label} size="small" />
         <View style={page.lineCopy}>
           <Text numberOfLines={1} style={page.lineTitle}>{route.routeName || lineInWords(label)}</Text>
-          <Text numberOfLines={1} style={page.lineSubtitle}>{route.favorite ? route.agencyName : `${route.agencyName}, alerts only (not starred)`}</Text>
+          <Text numberOfLines={1} style={page.lineSubtitle}>{route.agencyName}</Text>
         </View>
-        <PressableScale
-          accessibilityLabel={`Remove ${lineInWords(label)} from Favorite Lines`}
-          accessibilityRole="button"
-          hitSlop={6}
-          onPress={onRemove}
-          style={page.removeButton}
-          testID={`favorite-line-remove-${route.id}`}
-        >
-          <Icon color={colors.red} name="close" size={16} />
-          <Text style={page.removeText}>Remove</Text>
-        </PressableScale>
-      </View>
-      <Text style={page.alertsLabel}>Alerts</Text>
-      <View style={profile.choices}>
-        {ROUTE_ALERT_OPTIONS.map(({ label: option }) => (
-          <Pressable
-            accessibilityLabel={`${lineInWords(label)} alerts: ${option}`}
-            accessibilityRole="button"
-            accessibilityState={{ selected: selected === option }}
-            key={option}
-            onPress={() => onSelect(option)}
-            style={[profile.choice, selected === option && profile.choiceSelected]}
-            testID={`line-alerts-${route.id}-${option.toLowerCase().replaceAll(' ', '-')}`}
-          >
-            <Text style={[profile.choiceText, selected === option && profile.choiceTextSelected]}>{option}</Text>
-          </Pressable>
-        ))}
-      </View>
+        <Text numberOfLines={1} style={page.lineAlertValue}>{alertSummary(route)}</Text>
+        <Icon color={colors.mutedInk} name={open ? 'collapse' : 'expand'} size={16} />
+      </PressableScale>
+      {open ? (
+        <View style={page.segments}>
+          {ROUTE_ALERT_OPTIONS.map(({ label: option }) => {
+            const on = selected === option;
+            return (
+              <Pressable
+                accessibilityLabel={`${lineInWords(label)} alerts: ${option}`}
+                accessibilityRole="button"
+                accessibilityState={{ selected: on }}
+                key={option}
+                onPress={() => onSelect(option)}
+                style={[page.segment, on && page.segmentOn]}
+                testID={`line-alerts-${route.id}-${option.toLowerCase().replaceAll(' ', '-')}`}
+              >
+                <Text numberOfLines={1} style={[page.segmentText, on && page.segmentTextOn]}>{option}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
     </View>
   );
 }
 
-/** "Add a favorite line" under Favorite Lines: search every line by code or name, star it and turn its alerts on. */
-function AddSavedLine({ onAdd, savedIds }: { onAdd: (line: IndexedLine) => Promise<void>; savedIds: readonly string[] }) {
+/** Settings -> Favorites' starred lines: each with a star to unstar it, then a row to star another. */
+export function FavoriteLinesSettings({ onFeedback }: PageProps) {
+  const { page, profile } = useStyles();
+  const { colors } = useTheme();
+  const { user } = useAuth();
+  const uid = user?.isAnonymous ? undefined : user?.uid;
+  const { run: writeAccount, isCurrent: isCurrentAccount } = useAccountWrites(user?.uid);
+  const [saved, setSaved] = useState<{ uid: string; routes: readonly SavedRoute[] } | null>(null);
+  useEffect(() => {
+    if (!uid) return undefined;
+    return subscribeToSavedRoutes(uid, (routes) => setSaved({ uid, routes }));
+  }, [uid]);
+  const savedRoutes = saved && saved.uid === uid ? saved.routes : [];
+  const starred = savedRoutes.filter((route) => route.favorite);
+  if (!uid) return null;
+  // Unstarred, a line with alerts keeps them (under Notifications); one without has nothing left, so it's removed.
+  const unstar = (route: SavedRoute) => {
+    const name = lineInWords(lineName(route));
+    void writeAccount(`line:${route.id}`, (owner) => route.alerts !== 'off' ? setRouteFavorite(owner, route.id, false) : removeSavedRoute(owner, route.id)).then(
+      () => { if (isCurrentAccount()) onFeedback(`${name} removed from Favorite Lines`); },
+      (error) => { if (isCurrentAccount() && !(error instanceof AccountWriteCancelled)) onFeedback(`${name} could not be removed. Check your connection and try again.`); },
+    );
+  };
+  // Starred here as in Route View: its service alerts start at all times, as a star there does.
+  const addLine = async (line: IndexedLine) => {
+    const id = `${line.agencyId}:${line.routeId}`;
+    const existing = savedRoutes.find((route) => route.id === id);
+    const name = lineInWords(badgeLabel({ agency: line.agencyDisplayName, shortName: line.shortName }));
+    try {
+      await writeAccount(`line:${id}`, (owner) => existing ? setRouteFavorite(owner, id, true) : saveRoute(owner, { ...savedRouteFromLine(line), favorite: true }));
+      if (!existing) void registerForRouteAlerts(uid).catch(() => false);
+      if (isCurrentAccount()) onFeedback(`${name} added to Favorite Lines`);
+    } catch (error) {
+      if (isCurrentAccount() && !(error instanceof AccountWriteCancelled)) onFeedback('Favorite line could not be saved. Check your connection and try again.');
+      throw error;
+    }
+  };
+  return (
+    <>
+      <Text style={profile.sectionLabel}>Favorite lines</Text>
+      <Card>
+        {starred.length === 0 ? (
+          <SettingRow detail="Tap the star on a line, or add one below." label="No Favorite Lines yet" testID="favorites-no-lines" />
+        ) : starred.map((route) => {
+          const label = lineName(route);
+          return (
+            <View key={route.id} style={[page.lineBlock, page.lineHeader]} testID={`favorites-line-${route.id}`}>
+              <RouteBadge agency={route.agencyName} color={route.color} mode={transitModeForAgency(route.agencyName)} shortName={label} size="small" />
+              <View style={page.lineCopy}>
+                <Text numberOfLines={1} style={page.lineTitle}>{route.routeName || lineInWords(label)}</Text>
+                <Text numberOfLines={1} style={page.lineSubtitle}>{route.agencyName}</Text>
+              </View>
+              <PressableScale
+                accessibilityLabel={`Remove ${lineInWords(label)} from Favorite Lines`}
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={() => unstar(route)}
+                style={page.starButton}
+                testID={`favorites-line-unstar-${route.id}`}
+              >
+                <Icon color={colors.highlight} name="favorite" size={22} />
+              </PressableScale>
+            </View>
+          );
+        })}
+        <AddSavedLine
+          buttonLabel="Add a favorite line"
+          intro="It's starred like a line saved in Route View, and leads Nearby and your widget."
+          key={uid}
+          onAdd={addLine}
+          savedIds={starred.map((route) => route.id)}
+          testPrefix="favorites-add-line"
+        />
+      </Card>
+    </>
+  );
+}
+
+/** A row that opens a search of every line by code or name; picking one hands it to `onAdd`. */
+function AddSavedLine({ buttonLabel, intro, onAdd, savedIds, testPrefix }: { buttonLabel: string; intro: string; onAdd: (line: IndexedLine) => Promise<void>; savedIds: readonly string[]; testPrefix: string }) {
   const { page } = useStyles();
   const { colors } = useTheme();
   const [open, setOpen] = useState(false);
@@ -506,14 +695,14 @@ function AddSavedLine({ onAdd, savedIds }: { onAdd: (line: IndexedLine) => Promi
   const close = () => { setOpen(false); setQuery(''); };
   return (
     <>
-      <PressableScale accessibilityRole="button" onPress={() => setOpen(true)} style={page.addLineRow} testID="notifications-add-line">
+      <PressableScale accessibilityRole="button" onPress={() => setOpen(true)} style={page.addLineRow} testID={testPrefix}>
         <View style={page.addLineIcon}><Icon color={colors.onPrimary} name="add" size={18} /></View>
-        <Text style={page.addLineText}>Add a favorite line</Text>
+        <Text style={page.addLineText}>{buttonLabel}</Text>
       </PressableScale>
-      <SheetModal backdropTestID="notifications-add-line-backdrop" onClose={close} visible={open}>
-          <SheetPanel style={page.sheet} testID="notifications-add-line-panel">
-            <Text style={page.sheetTitle}>Add a favorite line</Text>
-            <Text style={page.lineSubtitle}>{"It's starred like a line saved in Route View, and its service alerts start at all times; change that under Favorite Lines."}</Text>
+      <SheetModal backdropTestID={`${testPrefix}-backdrop`} onClose={close} visible={open}>
+          <SheetPanel style={page.sheet} testID={`${testPrefix}-panel`}>
+            <Text style={page.sheetTitle}>{buttonLabel}</Text>
+            <Text style={page.lineSubtitle}>{intro}</Text>
             <TextInput
               accessibilityLabel="Search lines"
               editable={adding == null}
@@ -525,12 +714,12 @@ function AddSavedLine({ onAdd, savedIds }: { onAdd: (line: IndexedLine) => Promi
               placeholderTextColor={colors.mutedInk}
               returnKeyType="search"
               style={[page.input, page.sheetInput]}
-              testID="notifications-add-line-input"
+              testID={`${testPrefix}-input`}
               value={query}
             />
             <ScrollView keyboardShouldPersistTaps="handled" style={page.sheetResults}>
               {trimmed && !index ? <Text style={page.lineEmpty}>Loading lines…</Text> : null}
-              {trimmed && index && results.length === 0 ? <Text style={page.lineEmpty} testID="notifications-add-line-empty">No lines match</Text> : null}
+              {trimmed && index && results.length === 0 ? <Text style={page.lineEmpty} testID={`${testPrefix}-empty`}>No lines match</Text> : null}
               {results.map((line) => {
                 const id = `${line.agencyId}:${line.routeId}`;
                 const label = badgeLabel({ agency: line.agencyDisplayName, shortName: line.shortName });
@@ -542,7 +731,7 @@ function AddSavedLine({ onAdd, savedIds }: { onAdd: (line: IndexedLine) => Promi
                     key={id}
                     onPress={() => void add(line)}
                     style={page.lineRow}
-                    testID={`notifications-add-line-${line.agencyId}-${line.routeId}`}
+                    testID={`${testPrefix}-${line.agencyId}-${line.routeId}`}
                   >
                     <RouteBadge agency={line.agencyDisplayName} color={line.color} mode={transitModeForAgency(line.agencyDisplayName)} shortName={label} size="small" />
                     <View style={page.lineCopy}>
@@ -554,7 +743,7 @@ function AddSavedLine({ onAdd, savedIds }: { onAdd: (line: IndexedLine) => Promi
                 );
               })}
             </ScrollView>
-            <PressableScale accessibilityRole="button" onPress={close} style={[page.button, page.primaryButton, page.sheetDone]} testID="notifications-add-line-done">
+            <PressableScale accessibilityRole="button" onPress={close} style={[page.button, page.primaryButton, page.sheetDone]} testID={`${testPrefix}-done`}>
               <Text style={page.primaryButtonText}>Done</Text>
             </PressableScale>
           </SheetPanel>
@@ -616,19 +805,9 @@ const modeLabels: Record<TransitMode, string> = { subway: 'Subway', bus: 'Bus', 
 
 const FARE_TYPE_LABELS: Record<FareType, string> = { full: 'Full fare', reduced: 'Reduced fare', student: 'K-12 student', college: 'College student', fairFares: 'Fair Fares' };
 
-export function walkLimitLabel(minutes: number | null) {
-  return minutes === null ? 'No limit' : `${minutes} min`;
-}
-
-export function transferLimitLabel(transfers: number | null) {
-  return transfers === null ? 'No limit' : transfers === 0 ? 'Direct only' : `Up to ${transfers}`;
-}
-
 export function walkOnlyLabel(minutes: number | null) {
   return minutes === null ? 'Off' : `Up to ${minutes} min`;
 }
-
-const agencyPickerPad = { paddingVertical: 14, paddingHorizontal: 8 } as const;
 
 const UNIT_LABELS: Record<Units, string> = { us: 'Miles and feet', metric: 'Kilometers and meters' };
 
@@ -642,21 +821,6 @@ function NearbyOrder({ onFeedback }: PageProps) {
   const changed = agencyOrder.some((agency, index) => agency !== DEFAULT_AGENCY_ORDER[index]);
   return (
     <>
-      <Text style={profile.sectionLabel}>What you ride</Text>
-      <Card>
-        <View style={agencyPickerPad}>
-          <AgencyPicker
-            onChange={(next) => {
-              // Picked agencies move to the top of the ranking below, keeping their order there.
-              updatePreferences({ agencies: next, nearby: { agencyOrder: orderWithPicks(agencyOrder, next) } });
-              onFeedback(next.length > 0 ? 'Your agencies come first' : 'No agencies picked');
-            }}
-            selected={preferences.agencies}
-            testID="settings-agency"
-          />
-        </View>
-      </Card>
-      <Text style={profile.note} testID="settings-agency-note">Lines from these lead Nearby, map routes and search.</Text>
       <Text style={profile.sectionLabel}>Nearby order</Text>
       <Card>
         <ToggleRow label="Rank agencies" onChange={(value) => { updatePreferences({ nearby: { ranked: value } }); onFeedback(value ? 'Nearby follows your ranking' : 'Nearby shows the closest lines first'); }} testID="toggle-rank-agencies" value={ranked} />
@@ -680,13 +844,21 @@ function NearbyOrder({ onFeedback }: PageProps) {
   );
 }
 
+/** The walking slider's stops, least first: each is a limit on a trip's walking. */
+const WALK_STOPS = WALK_LIMIT_OPTIONS;
+/** At these limits and under, trips are also ranked for less walking. */
+const LESS_WALKING_UP_TO = 10;
+
+export function walkStopLabel(minutes: number | null) {
+  return minutes === null ? 'Any amount' : `Up to ${minutes} min`;
+}
+
 export function TravelSettings({ onFeedback }: PageProps) {
   const { page, profile } = useStyles();
   const { preferences, updatePreferences } = useUserPreferences();
   const { travel } = preferences;
-  const [pickingLimit, setPickingLimit] = useState(false);
-  const [pickingTransfers, setPickingTransfers] = useState(false);
   const [pickingWalkOnly, setPickingWalkOnly] = useState(false);
+  const walkIndex = Math.max(0, WALK_STOPS.indexOf(travel.maxWalkMinutes));
   const toggleMode = (mode: TransitMode) => {
     const enabled = travel.modes.includes(mode);
     if (enabled && travel.modes.length === 1) {
@@ -697,8 +869,14 @@ export function TravelSettings({ onFeedback }: PageProps) {
     updatePreferences({ travel: { modes } });
     onFeedback('Travel preferences saved');
   };
+  const setWalking = (index: number) => {
+    const minutes = WALK_STOPS[index] ?? null;
+    updatePreferences({ travel: { maxWalkMinutes: minutes, allowWalking: minutes === null || minutes > LESS_WALKING_UP_TO } });
+    onFeedback(minutes === null ? 'Any amount of walking' : `Walking up to ${minutes} min`);
+  };
   return (
     <>
+      <Text style={profile.sectionLabel}>What you take</Text>
       <Card>
         <View style={profile.choiceBlock}>
           <Text style={profile.settingText}>Preferred modes</Text>
@@ -713,60 +891,43 @@ export function TravelSettings({ onFeedback }: PageProps) {
             })}
           </View>
         </View>
-        <ToggleRow label="Allow walking" onChange={(value) => { updatePreferences({ travel: { allowWalking: value } }); onFeedback('Travel preferences saved'); }} testID="toggle-walking" value={travel.allowWalking} />
-        <ToggleRow label="Fewer transfers" onChange={(value) => { updatePreferences({ travel: { fewerTransfers: value } }); onFeedback('Travel preferences saved'); }} testID="toggle-fewer-transfers" value={travel.fewerTransfers} />
-        <SettingRow detail={walkLimitLabel(travel.maxWalkMinutes)} label="Maximum walking time" onPress={() => setPickingLimit((open) => !open)} testID="walking-limit" />
-        {pickingLimit ? (
-          <View style={[profile.choices, page.limitChoices]} testID="walking-limit-picker">
-            {WALK_LIMIT_OPTIONS.map((minutes) => {
-              const selected = travel.maxWalkMinutes === minutes;
-              const label = walkLimitLabel(minutes);
-              return (
-                <PressableScale
-                  accessibilityRole="button"
-                  accessibilityState={{ selected }}
-                  key={label}
-                  onPress={() => {
-                    updatePreferences({ travel: { maxWalkMinutes: minutes } });
-                    setPickingLimit(false);
-                    onFeedback(`Maximum walking time set to ${label}`);
-                  }}
-                  style={[profile.choice, selected && profile.choiceSelected]}
-                  testID={`walking-limit-${minutes ?? 'none'}`}
-                >
-                  <Text style={[profile.choiceText, selected && profile.choiceTextSelected]}>{label}</Text>
-                </PressableScale>
-              );
-            })}
+        <View style={[profile.choiceBlock, page.lastBlock]}>
+          <Text style={profile.settingText}>Preferred agencies</Text>
+          <Text style={profile.settingDetail} testID="settings-agency-note">Their lines lead Nearby, map routes and search.</Text>
+          <View style={page.agencyPicker}>
+            <AgencyPicker
+              align="start"
+              onChange={(next) => {
+                // Picked agencies move to the top of the Nearby ranking, keeping their order there.
+                updatePreferences({ agencies: next, nearby: { agencyOrder: orderWithPicks(preferences.nearby.agencyOrder, next) } });
+                onFeedback(next.length > 0 ? 'Your agencies come first' : 'No agencies picked');
+              }}
+              selected={preferences.agencies}
+              testID="settings-agency"
+            />
           </View>
-        ) : null}
-        <SettingRow detail={transferLimitLabel(travel.maxTransfers)} label="Maximum transfers" onPress={() => setPickingTransfers((open) => !open)} testID="transfer-limit" />
-        {pickingTransfers ? (
-          <View style={[profile.choices, page.limitChoices]} testID="transfer-limit-picker">
-            {TRANSFER_LIMIT_OPTIONS.map((transfers) => {
-              const selected = travel.maxTransfers === transfers;
-              const label = transferLimitLabel(transfers);
-              return (
-                <PressableScale
-                  accessibilityRole="button"
-                  accessibilityState={{ selected }}
-                  key={label}
-                  onPress={() => {
-                    updatePreferences({ travel: { maxTransfers: transfers } });
-                    setPickingTransfers(false);
-                    onFeedback(`Maximum transfers set to ${label.toLowerCase()}`);
-                  }}
-                  style={[profile.choice, selected && profile.choiceSelected]}
-                  testID={`transfer-limit-${transfers ?? 'none'}`}
-                >
-                  <Text style={[profile.choiceText, selected && profile.choiceTextSelected]}>{label}</Text>
-                </PressableScale>
-              );
-            })}
+        </View>
+      </Card>
+      <Text style={profile.sectionLabel}>How you get there</Text>
+      <Card>
+        <View style={profile.choiceBlock}>
+          <View style={page.sliderHeader}>
+            <Text style={profile.settingText}>Walking</Text>
+            <Text style={page.sliderValue} testID="walking-value">{walkStopLabel(WALK_STOPS[walkIndex] ?? null)}</Text>
           </View>
-        ) : null}
-        <SettingRow detail={travel.allowWalking ? walkOnlyLabel(travel.walkOnlyMaxMinutes) : 'Off while walking is off'} label="Walk the whole way" onPress={travel.allowWalking ? () => setPickingWalkOnly((open) => !open) : undefined} testID="walk-only-limit" />
-        {pickingWalkOnly && travel.allowWalking ? (
+          <StepSlider
+            accessibilityLabel="Walking"
+            count={WALK_STOPS.length}
+            describe={(index) => walkStopLabel(WALK_STOPS[index] ?? null)}
+            ends={['Less', 'Any amount']}
+            onChange={setWalking}
+            testID="walking-slider"
+            value={walkIndex}
+          />
+        </View>
+        <ToggleRow detail="Fewer changes, even if it takes a bit longer" label="Fewer transfers" onChange={(value) => { updatePreferences({ travel: { fewerTransfers: value } }); onFeedback(value ? 'Trips with fewer transfers come first' : 'Fastest trips come first'); }} testID="toggle-fewer-transfers" value={travel.fewerTransfers} />
+        <SettingRow detail={walkOnlyLabel(travel.walkOnlyMaxMinutes)} label="Walk the whole way" onPress={() => setPickingWalkOnly((open) => !open)} testID="walk-only-limit" />
+        {pickingWalkOnly ? (
           <View style={[profile.choices, page.limitChoices]} testID="walk-only-picker">
             {WALK_ONLY_OPTIONS.map((minutes) => {
               const selected = travel.walkOnlyMaxMinutes === minutes;
@@ -791,9 +952,9 @@ export function TravelSettings({ onFeedback }: PageProps) {
           </View>
         ) : null}
       </Card>
-      <Text style={profile.note}>Trips that walk longer than your limit are hidden when another trip fits.{" Walking the whole way shows with your trips when it's within its own limit."}</Text>
+      <Text style={profile.note} testID="walking-note">{"Slide toward Less and trips with the least walking come first; trips that walk more than your limit are hidden when another trip fits. Walking the whole way shows with your trips when it's within its own limit."}</Text>
       <NearbyOrder onFeedback={onFeedback} />
-      <Text style={profile.sectionLabel}>Units</Text>
+      <Text style={profile.sectionLabel}>Units and fares</Text>
       <Card>
         <ChoiceRow
           label="Distances"
@@ -802,9 +963,6 @@ export function TravelSettings({ onFeedback }: PageProps) {
           selected={UNIT_LABELS[preferences.units]}
           testPrefix="units"
         />
-      </Card>
-      <Text style={profile.sectionLabel}>Fares</Text>
-      <Card>
         <ChoiceRow
           label="Fare type"
           onSelect={(label) => { updatePreferences({ travel: { fareType: (Object.keys(FARE_TYPE_LABELS) as FareType[]).find((type) => FARE_TYPE_LABELS[type] === label) ?? 'full' } }); onFeedback('Fare type saved'); }}
@@ -850,22 +1008,10 @@ const permissionDetail: Record<PermissionState['status'], string> = {
 
 export function PrivacySettings({ onFeedback }: PageProps) {
   const { user } = useAuth();
-  const { colors } = useTheme();
   const { page } = useStyles();
   const { preferences, updatePreferences } = useUserPreferences();
   const { permission, read } = useLocationPermission();
   const [exporting, setExporting] = useState(false);
-  const [deleteOpen, setDeleteOpen] = useState(false);
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const [password, setPassword] = useState('');
-  const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState('');
-  const googleReauth = useGoogleReauth();
-  // A rider who joined only with Apple or Google has no password; they confirm with that instead.
-  const confirmsWithProvider = Boolean(user && !user.isAnonymous && !hasPassword(user));
-  const confirmsWithApple = confirmsWithProvider && Boolean(user && hasAppleSignIn(user));
-  const confirmsWithGoogle = confirmsWithProvider && !confirmsWithApple;
-  const canSubmitDelete = confirmsWithApple || (confirmsWithGoogle ? googleReauth.available : Boolean(password));
   const [confirmingClearSearches, setConfirmingClearSearches] = useState(false);
 
   const clearSearches = async () => {
@@ -910,33 +1056,6 @@ export function PrivacySettings({ onFeedback }: PageProps) {
     }
   };
 
-  const confirmDelete = async () => {
-    setConfirmingDelete(false);
-    if (!user) return;
-    setDeleting(true);
-    setDeleteError('');
-    try {
-      if (confirmsWithApple) await deleteAccountAfter(user, reauthenticateWithAppleForDeletion);
-      else if (confirmsWithGoogle) await deleteAccountAfter(user, googleReauth.reauthenticate);
-      else await deleteAccount(user, password);
-      // Deleting the Auth user signs out, which leaves Settings for the sign-in screen.
-    } catch (error) {
-      const problem = deleteAccountProblem(error);
-      if (problem === 'cancelled') {
-        setDeleting(false);
-        return;
-      }
-      setDeleteError(problem === 'wrong-password'
-        ? 'That password is incorrect.'
-        : problem === 'wrong-account'
-          ? `That ${confirmsWithApple ? 'Apple' : 'Google'} account isn't the one you signed in with.`
-          : problem === 'too-many-attempts'
-            ? 'Too many attempts. Try again later.'
-            : 'Your account could not be deleted. Check your connection and try again.');
-      setDeleting(false);
-    }
-  };
-
   return (
     <>
       <Card>
@@ -946,45 +1065,9 @@ export function PrivacySettings({ onFeedback }: PageProps) {
         {user?.isAnonymous ? null : <>
         <ToggleRow label="Share my rides" onChange={(value) => { updatePreferences({ shareRides: value }); onFeedback(value ? 'Ride sharing on' : 'Ride sharing off'); }} testID="toggle-share-rides" value={preferences.shareRides} />
         <SettingRow detail={exporting ? 'Preparing your data…' : undefined} label="Download your data" onPress={() => void download()} testID="privacy-download" />
-        <SettingRow label="Delete account" onPress={() => { setDeleteOpen((open) => !open); setDeleteError(''); }} testID="privacy-delete" />
         </>}
       </Card>
       {user?.isAnonymous ? null : <Text style={page.lineSubtitle} testID="share-rides-note">{"When you're on a vehicle during an active trip or with Route View open, your location helps place it for other riders, who see your avatar next to it, never your name. It's used only while you're moving with the vehicle, and it's erased about 90 seconds after you stop."}</Text>}
-      {deleteOpen ? (
-        <View style={page.dangerCard} testID="delete-account-panel">
-          <Text style={page.dangerTitle}>Delete your account</Text>
-          <Text style={page.dangerBody}>{confirmsWithProvider
-            ? `This removes your favorites, searches, recent trips, and sign-in. You'll confirm with ${confirmsWithApple ? 'Apple' : 'Google'} to continue.`
-            : 'This removes your favorites, searches, recent trips, and sign-in. Enter your password to continue.'}</Text>
-          {confirmsWithProvider ? null : <TextInput
-            accessibilityLabel="Password"
-            autoCapitalize="none"
-            autoComplete="current-password"
-            onChangeText={(text) => { setPassword(text); setDeleteError(''); }}
-            placeholder="Password"
-            placeholderTextColor={colors.mutedInk}
-            secureTextEntry={true}
-            style={page.input}
-            testID="delete-account-password"
-            textContentType="password"
-            value={password}
-          />}
-          {deleteError ? <Text accessibilityLiveRegion="polite" style={page.error} testID="delete-account-error">{deleteError}</Text> : null}
-          <PressableScale accessibilityRole="button" accessibilityState={{ disabled: !canSubmitDelete || deleting }} disabled={!canSubmitDelete || deleting} onPress={() => setConfirmingDelete(true)} style={[page.dangerButton, (!canSubmitDelete || deleting) && page.disabled]} testID="delete-account-submit">
-            <Text style={page.dangerButtonText}>{deleting ? 'Deleting…' : 'Delete account'}</Text>
-          </PressableScale>
-        </View>
-      ) : null}
-      <ConfirmDialog
-        body="Your account, favorites, searches, and recent destinations will be permanently deleted. This can't be undone."
-        confirmLabel="Delete"
-        destructive={true}
-        onCancel={() => setConfirmingDelete(false)}
-        onConfirm={() => void confirmDelete()}
-        testID="delete-account-dialog"
-        title="Delete account?"
-        visible={confirmingDelete}
-      />
       <ConfirmDialog
         body="Your recent searches will be removed from this account on every device. Favorites and recent trips stay."
         confirmLabel="Clear"
@@ -1110,10 +1193,15 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   lineTitle: { color: colors.ink, fontFamily: fontFamilies.bold, fontSize: 15 },
   lineSubtitle: { color: colors.mutedInk, fontFamily: fontFamilies.semibold, fontSize: 12 },
   lineEmpty: { color: colors.mutedInk, fontFamily: fontFamilies.semibold, fontSize: 13, paddingVertical: 6 },
-  favoriteHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  removeButton: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, borderRadius: radii.pill, backgroundColor: colors.background },
-  removeText: { color: colors.red, fontFamily: fontFamilies.bold, fontSize: 13 },
-  alertsLabel: { marginTop: 12, color: colors.mutedInk, ...typography.label },
+  lineBlock: { borderBottomWidth: 1, borderBottomColor: colors.border },
+  lineHeader: { minHeight: 64, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 15, paddingVertical: 10 },
+  lineAlertValue: { maxWidth: '38%', color: colors.primary, fontFamily: fontFamilies.extraBold, fontSize: 13 },
+  starButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 20 },
+  segments: { flexDirection: 'row', gap: 4, marginHorizontal: 15, marginBottom: 14, padding: 4, borderRadius: radii.pill, backgroundColor: colors.background },
+  segment: { minHeight: 36, flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6, borderRadius: radii.pill },
+  segmentOn: { backgroundColor: colors.primary },
+  segmentText: { color: colors.mutedInk, fontFamily: fontFamilies.extraBold, fontSize: 13 },
+  segmentTextOn: { color: colors.onPrimary },
   addLineRow: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 11, paddingHorizontal: 15 },
   addLineIcon: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: colors.primary },
   addLineText: { color: colors.primary, ...typography.bodyStrong, fontSize: 15 },
@@ -1126,6 +1214,10 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   secondaryButton: { backgroundColor: colors.background },
   secondaryButtonText: { color: colors.ink, fontFamily: fontFamilies.bold, fontSize: 14 },
   limitChoices: { marginTop: 0, padding: 15, borderBottomWidth: 1, borderBottomColor: colors.border },
+  lastBlock: { borderBottomWidth: 0 },
+  agencyPicker: { marginTop: 12 },
+  sliderHeader: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 6 },
+  sliderValue: { color: colors.primary, fontFamily: fontFamilies.extraBold, fontSize: 14 },
   dangerCard: { gap: 10, marginTop: 16, padding: 15, borderWidth: 1, borderColor: colors.red, borderRadius: radii.card, backgroundColor: colors.surface },
   dangerTitle: { color: colors.red, ...typography.bodyStrong, fontSize: 15 },
   dangerBody: { color: colors.mutedInk, ...typography.metadata },

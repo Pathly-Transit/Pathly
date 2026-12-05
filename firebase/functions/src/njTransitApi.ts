@@ -3,7 +3,7 @@
  * with a form, and the form carries a token that's first traded for the developer account's username
  * and password. Rail and bus are two separate APIs with the same endpoints:
  *
- *   POST {base}/getToken             username, password -> { UserToken }
+ *   POST {base}/getToken             username, password -> { UserToken }  (bus: authenticateUser)
  *   POST {base}/getGTFS              token -> the static GTFS ZIP
  *   POST {base}/getTripUpdates       token -> GTFS-RT trip updates
  *   POST {base}/getVehiclePositions  token -> GTFS-RT vehicle positions
@@ -25,6 +25,9 @@ const API_BASE: Record<NjtSystem, string> = {
   bus: 'https://pcsdata.njtransit.com/api/GTFSG2',
 };
 
+/** Where each API trades the login for a token: the bus API names it differently (its swagger, /swagger/GTFSG2). */
+const TOKEN_ENDPOINT: Record<NjtSystem, string> = { rail: 'getToken', bus: 'authenticateUser' };
+
 /** NJ Transit limits how many tokens an account may get a day, so one is kept for most of a day. */
 const TOKEN_TTL_MS = 20 * 60 * 60_000;
 const TOKEN_TIMEOUT_MS = 10_000;
@@ -33,7 +36,7 @@ export function njtUrl(system: NjtSystem, endpoint: NjtEndpoint): string {
   return `njt://${system}/${endpoint}`;
 }
 
-function parseNjtUrl(url: string): { system: NjtSystem; endpoint: NjtEndpoint } | null {
+export function parseNjtUrl(url: string): { system: NjtSystem; endpoint: NjtEndpoint } | null {
   const match = /^njt:\/\/(rail|bus)\/(getGTFS|getTripUpdates|getVehiclePositions|getAlerts)$/.exec(url);
   return match ? { system: match[1] as NjtSystem, endpoint: match[2] as NjtEndpoint } : null;
 }
@@ -72,7 +75,7 @@ async function njtToken(system: NjtSystem, fetchImpl: typeof fetch): Promise<str
   const login = credentials(system);
   if (!login) throw new Error(`NJ Transit ${system} API is not configured`);
   const promise = (async () => {
-    const response = await fetchImpl(`${API_BASE[system]}/getToken`, { method: 'POST', body: form(login), signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS) });
+    const response = await fetchImpl(`${API_BASE[system]}/${TOKEN_ENDPOINT[system]}`, { method: 'POST', body: form(login), signal: AbortSignal.timeout(TOKEN_TIMEOUT_MS) });
     if (!response.ok) throw new Error(`NJ Transit ${system} token request failed: ${response.status}`);
     const answer = await response.json() as { Authenticated?: string; UserToken?: string; errorMessage?: string };
     if (!answer.UserToken || String(answer.Authenticated).toLowerCase() === 'false') {

@@ -7,7 +7,8 @@ import type { SavedRoute } from '../src/data/savedRoutes';
 import { ProfileView } from '../src/components/ProfileView';
 import { UserPreferencesProvider } from '../src/data/userPreferences';
 import { AppSettingsProvider } from '../src/theme/AppSettings';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { Pressable } from 'react-native';
 
 function Providers({ children }: { children: ReactNode }) {
   return <AppSettingsProvider><AuthProvider><UserPreferencesProvider>{children}</UserPreferencesProvider></AuthProvider></AppSettingsProvider>;
@@ -42,7 +43,14 @@ describe('inbox', () => {
     snapshotOf([{ id: 'a', data: { title: 'S93 service alert', body: 'Detour on Main St', sentAt: null } }]);
     jest.mocked(getDocs).mockResolvedValueOnce({ docs: [{ id: 'a' }, { id: 'b' }] } as never);
     const onFeedback = jest.fn();
-    render(<Providers><InboxSettings onFeedback={onFeedback} /></Providers>);
+    const canClear = jest.fn();
+    // The page header's Clear button (ProfileView) bumps clearRequest.
+    function WithHeader() {
+      const [request, setRequest] = useState(0);
+      return <><Pressable onPress={() => setRequest((count) => count + 1)} testID="inbox-clear" /><InboxSettings clearRequest={request} onCanClear={canClear} onFeedback={onFeedback} /></>;
+    }
+    render(<Providers><WithHeader /></Providers>);
+    expect(canClear).toHaveBeenLastCalledWith(true);
     fireEvent.press(screen.getByTestId('inbox-clear'));
     fireEvent.press(screen.getByTestId('inbox-clear-dialog-cancel'));
     fireEvent.press(screen.getByTestId('inbox-clear'));

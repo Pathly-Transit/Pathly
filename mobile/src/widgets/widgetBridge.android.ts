@@ -5,7 +5,7 @@ import type { WidgetState } from './widgetModel';
 
 /** Redraws every Pathly widget on the home screen from this state. */
 export async function publishToWidgets(state: WidgetState): Promise<void> {
-  const props = { rows: state.rows, times: state.times, snapshot: state.snapshot, now: Date.now() };
+  const props = { rows: state.rows, times: state.times, snapshot: state.snapshot, pathling: state.pathling, now: Date.now() };
   await Promise.all([ANDROID_SMALL_WIDGET, ANDROID_WIDE_WIDGET].map((widgetName) => requestWidgetUpdate({
     widgetName,
     renderWidget: () => renderAndroidWidget(widgetName, props),

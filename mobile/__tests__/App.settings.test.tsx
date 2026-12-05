@@ -176,7 +176,8 @@ describe('App: appearance, profile, live data and the home map', () => {
     fireEvent.press(screen.getByTestId('settings-row-travel'));
     fireEvent.press(screen.getByTestId('travel-mode-ferry'));
     fireEvent(screen.getByTestId('toggle-fewer-transfers'), 'valueChange', true);
-    fireEvent(screen.getByTestId('toggle-walking'), 'valueChange', false);
+    // Walking slid down to 10 min, which also asks for less walking.
+    for (let step = 0; step < 4; step += 1) fireEvent(screen.getByTestId('walking-slider'), 'accessibilityAction', { nativeEvent: { actionName: 'decrement' } });
     fireEvent.press(screen.getByTestId('settings-back'));
     fireEvent.press(screen.getByTestId('profile-back'));
 

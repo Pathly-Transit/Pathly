@@ -1,7 +1,7 @@
 import { fetchRoutesLiveData } from '../data/transitLive';
 import { publishToWidgets } from './widgetBridge';
 import { widgetDepartures, widgetRowKey, type WidgetRow, type WidgetSnapshot } from './widgetModel';
-import { loadWidgetConfig, loadWidgetRows, loadWidgetSnapshot, saveWidgetRows, saveWidgetSnapshot } from './widgetStore';
+import { loadWidgetConfig, loadWidgetPathling, loadWidgetRows, loadWidgetSnapshot, saveWidgetPathling, saveWidgetRows, saveWidgetSnapshot } from './widgetStore';
 
 /** A refresh more often than this reuses the last one (the app calls it on every trip to the background). */
 const MIN_REFRESH_MS = 60_000;
@@ -11,8 +11,15 @@ let pending: Promise<WidgetSnapshot | null> | null = null;
 
 /** Sends the stored rows, settings and times to the home screen widgets as they are. */
 export async function publishWidgetState(): Promise<void> {
-  const [rows, config, snapshot] = await Promise.all([loadWidgetRows(), loadWidgetConfig(), loadWidgetSnapshot()]);
-  await publishToWidgets({ rows, times: config.times, snapshot });
+  const [rows, config, snapshot, pathling] = await Promise.all([loadWidgetRows(), loadWidgetConfig(), loadWidgetSnapshot(), loadWidgetPathling()]);
+  await publishToWidgets({ rows, times: config.times, snapshot, pathling });
+}
+
+/** Puts the rider's own Pathling (as SVG) on the widgets, redrawing them when it changed. */
+export async function setWidgetPathling(svg: string): Promise<void> {
+  if (await loadWidgetPathling() === svg) return;
+  await saveWidgetPathling(svg);
+  await publishWidgetState();
 }
 
 /** Sets the rows the widgets show (from Settings, or the rider's starred lines) and redraws them. */
@@ -33,9 +40,9 @@ export async function refreshWidgetData({ force = false }: { force?: boolean } =
   if (!force && Date.now() - lastRefresh < MIN_REFRESH_MS) return loadWidgetSnapshot();
   pending = (async () => {
     try {
-      const [rows, config, previous] = await Promise.all([loadWidgetRows(), loadWidgetConfig(), loadWidgetSnapshot()]);
+      const [rows, config, previous, pathling] = await Promise.all([loadWidgetRows(), loadWidgetConfig(), loadWidgetSnapshot(), loadWidgetPathling()]);
       if (rows.length === 0) {
-        await publishToWidgets({ rows, times: config.times, snapshot: previous });
+        await publishToWidgets({ rows, times: config.times, snapshot: previous, pathling });
         return previous;
       }
       const results = await fetchRoutesLiveData(rows.map((row) => ({
@@ -55,7 +62,7 @@ export async function refreshWidgetData({ force = false }: { force?: boolean } =
         }),
       };
       await saveWidgetSnapshot(snapshot);
-      await publishToWidgets({ rows, times: config.times, snapshot });
+      await publishToWidgets({ rows, times: config.times, snapshot, pathling });
       return snapshot;
     } finally {
       pending = null;

@@ -272,6 +272,16 @@ export const MapCanvas = forwardRef<MapCanvasRef, MapCanvasProps>(function MapCa
           const userInteraction = event.nativeEvent.userInteraction || gesture.current;
           gesture.current = false;
           const camera = cameraOf(event.nativeEvent);
+          // The center stays within the bounds, gliding back after a pan beyond them. (MapLibre's
+          // own maxBounds keeps the whole view inside, which locks the map once it's zoomed out.)
+          if (maxBounds) {
+            const latitude = Math.min(Math.max(camera.center.latitude, maxBounds.south), maxBounds.north);
+            const longitude = Math.min(Math.max(camera.center.longitude, maxBounds.west), maxBounds.east);
+            if (latitude !== camera.center.latitude || longitude !== camera.center.longitude) {
+              cameraRef.current?.easeTo({ center: [longitude, latitude], duration: 250, easing: 'ease' });
+              return;
+            }
+          }
           const last = lastIdle.current;
           lastIdle.current = camera;
           if (!userInteraction && last && sameCamera(last, camera)) return;
@@ -296,7 +306,6 @@ export const MapCanvas = forwardRef<MapCanvasRef, MapCanvasProps>(function MapCa
         <Images images={MAP_ICONS} />
         <Camera
           initialViewState={initialViewState}
-          maxBounds={maxBounds ? [maxBounds.west, maxBounds.south, maxBounds.east, maxBounds.north] : undefined}
           minZoom={minZoom !== undefined ? toMapLibreZoom(minZoom) : undefined}
           ref={cameraRef}
         />

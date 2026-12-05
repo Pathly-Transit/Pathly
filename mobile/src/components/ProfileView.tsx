@@ -21,8 +21,8 @@ import { PressableScale } from './PressableScale';
 import { Toast, type ToastMessage } from './Toast';
 import { SavedPlaceBadge } from './SavedPlaceBadge';
 import { savedLocationIcon, savedPlaceLines } from './FavoritesStrip';
-import { AccessibilitySettings, AccountSettings, contactSupport, FaqSettings, InboxSettings, LegalSettings, NotificationSettings, PrivacySettings, TravelSettings } from './SettingsPages';
-import { Card, ChoiceRow, createStyles, Header } from './SettingsKit';
+import { AccessibilitySettings, AccountSettings, contactSupport, FaqSettings, FavoriteLinesSettings, InboxSettings, LegalSettings, NotificationSettings, PrivacySettings, TravelSettings } from './SettingsPages';
+import { Card, ChoiceRow, createStyles, Header, HeaderAction } from './SettingsKit';
 import { BeanAvatarEditor } from '../avatars/BeanAvatarEditor';
 import { DestinationPinEditor } from './DestinationPinEditor';
 import { DestinationPinMarker } from './DestinationPinMarker';
@@ -101,7 +101,7 @@ type HubRow = { id: Exclude<SettingsRoute, 'hub' | 'avatar' | 'pin'> | 'contact'
 const hubCards: readonly (readonly HubRow[])[] = [
   [
     { id: 'account', title: 'Account', detail: 'Your Pathling, name, email and password', icon: 'person' },
-    { id: 'inbox', title: 'Inbox', detail: 'Past alerts on your Favorite Lines', icon: 'mail' },
+    { id: 'inbox', title: 'Inbox', detail: 'Past alerts on your lines', icon: 'mail' },
     { id: 'appearance', title: 'Personalization', detail: 'Theme, map dot and destination pin', icon: 'appearance' },
     { id: 'notifications', title: 'Notifications', detail: 'Service alerts and lines you follow', icon: 'bell' },
   ],
@@ -109,7 +109,7 @@ const hubCards: readonly (readonly HubRow[])[] = [
     { id: 'travel', title: 'Preferences', detail: 'Nearby order, modes, units and fares', icon: 'travel' },
     { id: 'accessibility', title: 'Accessibility', detail: 'Text size, motion, contrast, step-free', icon: 'accessibility' },
     { id: 'widget', title: 'Home Screen Widget', detail: 'Your lines and times at a glance', icon: 'time' },
-    { id: 'places', title: 'Favorites', detail: 'Home, work and your lists', icon: 'favorite' },
+    { id: 'places', title: 'Favorites', detail: 'Home, work, your lists and lines', icon: 'favorite' },
     { id: 'maps', title: 'Offline Maps', detail: 'MTA maps, saved for offline', icon: 'map' },
   ],
   [
@@ -250,6 +250,9 @@ export function ProfileView({ initialRoute, onBack, onOpenAdminTools, savedPlace
   const [route, setRoute] = useState<SettingsRoute>(initialRoute ?? 'hub');
   // Each confirmation pops up as a toast; a new id replays it even for the same words.
   const [feedback, setFeedbackMessage] = useState<ToastMessage | null>(null);
+  // The inbox's Clear button sits in the page header, and shows only when there's something to clear.
+  const [inboxCanClear, setInboxCanClear] = useState(false);
+  const [inboxClearRequest, setInboxClearRequest] = useState(0);
   const setFeedback = useCallback((text: string) => setFeedbackMessage(text ? { text, id: Date.now() } : null), []);
   const hideFeedback = useCallback(() => setFeedbackMessage(null), []);
   const openRoute = (nextRoute: SettingsRoute) => { setFeedback(''); setRoute(nextRoute); };
@@ -286,17 +289,17 @@ export function ProfileView({ initialRoute, onBack, onOpenAdminTools, savedPlace
       <View style={styles.viewport}>
         <SafeAreaView edges={['top', 'bottom']} style={styles.screen} testID={`settings-${route}`}>
           <ThemedStatusBar />
-          <Header onBack={() => openRoute('hub')} title={title} />
+          <Header action={route === 'inbox' && inboxCanClear ? <HeaderAction label="Clear" onPress={() => setInboxClearRequest((count) => count + 1)} testID="inbox-clear" /> : undefined} onBack={() => openRoute('hub')} title={title} />
           <ScrollView contentContainerStyle={styles.pageContent} key={route} showsVerticalScrollIndicator={false}>
             {route === 'appearance' ? <><Card><ChoiceRow label="Theme" onSelect={(label) => { const option = appearanceOptions.find((item) => item.label === label); if (option) { setAppearance(option.value); setFeedback(`Appearance set to ${label}`); } }} options={appearanceOptions.map((item) => item.label)} selected={appearanceOptions.find((item) => item.value === appearance)?.label ?? 'Light'} testPrefix="appearance" /></Card><Card><MapThemeRow onFeedback={setFeedback} /><TransitIconsRow onFeedback={setFeedback} /></Card><Card><MapDotColorRow onFeedback={setFeedback} /></Card><Card><PressableScale accessibilityHint="Change your destination pin's color and face" accessibilityLabel="Customize your destination pin" accessibilityRole="button" onPress={() => openRoute('pin')} style={styles.settingRow} testID="appearance-destination-pin"><DestinationPinMarker /><View style={styles.rowCopy}><Text style={styles.settingText}>Destination pin</Text><Text style={styles.settingDetail}>Marks where you&apos;re headed on trip maps.</Text></View><Icon name="forward" color={colors.mutedInk} size={20} /></PressableScale></Card></> : null}
             {route === 'account' ? <AccountSettings onEditAvatar={() => openRoute('avatar')} onFeedback={setFeedback} /> : null}
-            {route === 'inbox' ? <InboxSettings onFeedback={setFeedback} /> : null}
+            {route === 'inbox' ? <InboxSettings clearRequest={inboxClearRequest} onCanClear={setInboxCanClear} onFeedback={setFeedback} /> : null}
             {route === 'notifications' ? <NotificationSettings onFeedback={setFeedback} /> : null}
             {route === 'accessibility' ? <AccessibilitySettings onFeedback={setFeedback} /> : null}
             {route === 'privacy' ? <PrivacySettings onFeedback={setFeedback} /> : null}
             {route === 'travel' ? <TravelSettings onFeedback={setFeedback} /> : null}
             {route === 'widget' ? <WidgetSettings onFeedback={setFeedback} /> : null}
-            {route === 'places' ? (savedPlaces ? <SavedPlacesSettings {...savedPlaces} /> : <Text style={styles.intro}>Sign in to add favorites like home and work.</Text>) : null}
+            {route === 'places' ? (savedPlaces ? <><SavedPlacesSettings {...savedPlaces} /><FavoriteLinesSettings onFeedback={setFeedback} /></> : <Text style={styles.intro}>Sign in to add favorites like home and work.</Text>) : null}
             {route === 'maps' ? <OfficialMapsSettings onFeedback={setFeedback} /> : null}
             {route === 'faq' ? <FaqSettings /> : null}
             {route === 'about' ? <><View style={styles.versionCard}><Mascot size={56} style={styles.aboutMascot} /><Text style={styles.versionName}>Pathly Prototype</Text><Text style={styles.version}>Version 0.1.0</Text><Text style={styles.aboutNote} testID="about-disclaimer">{"Pathly is a free transit app built by a team of students. It isn't affiliated with or endorsed by the MTA, NYC DOT, or any transit agency, so always check posted service changes. Agency names and logos belong to their respective agencies. Tips are optional and go toward live data and server costs."}</Text></View><LegalSettings onFeedback={setFeedback} /></> : null}

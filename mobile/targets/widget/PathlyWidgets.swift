@@ -117,7 +117,7 @@ private func rounded(_ size: CGFloat, _ weight: Font.Weight = .heavy) -> Font { 
 /// The Pathling's strip above the card.
 private let strip: CGFloat = 22
 
-/// The default Pathling (src/avatars), drawn from its 128-point artwork: body, eyes and hair.
+/// The default Pathling (src/avatars), for before the app has sent the rider's own; drawn from its 128-point artwork: body, eyes and hair.
 private struct PathlingShape: Shape {
   /// The body, or what's drawn in ink over it: hair and eyes.
   enum Part { case body, ink }
@@ -153,9 +153,15 @@ private struct PathlingShape: Shape {
 
 private struct Pathling: View {
   var body: some View {
-    ZStack {
-      PathlingShape(part: .body).fill(Color(hex: "DFD3B6"))
-      PathlingShape(part: .ink).fill(Color(hex: "242728"))
+    Group {
+      if let image = WidgetStore.pathlingImage {
+        Image(uiImage: image).resizable().interpolation(.high).scaledToFit()
+      } else {
+        ZStack {
+          PathlingShape(part: .body).fill(Color(hex: "DFD3B6"))
+          PathlingShape(part: .ink).fill(Color(hex: "242728"))
+        }
+      }
     }
     .frame(width: 44, height: 44)
     .accessibilityLabel("Your Pathling")

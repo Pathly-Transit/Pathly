@@ -128,13 +128,14 @@ describe('Settings', () => {
       expect(screen.getByTestId('toggle-support-prompts').props.accessibilityState.checked).toBe(false);
     });
 
-    it('searches for a line in a popup and adds it to Favorite Lines, starred with alerts on', async () => {
+    it('searches for a line in a popup and turns its alerts on, without starring it', async () => {
       resetLineIndexForTests([
         { agencyId: 'suffolk', agencyDisplayName: 'Suffolk County Transit', routeId: '51', shortName: '51', routeName: 'Patchogue RR to Port Jefferson', color: '#C43D4B' },
         { agencyId: 'lirr', agencyDisplayName: 'LIRR', routeId: '10', shortName: 'Port Jefferson Branch', routeName: 'Port Jefferson Branch', color: '#006EC7' },
       ]);
       const screen = renderSettings();
       await openPage(screen, 'notifications');
+      expect(screen.getByTestId('notifications-add-line')).toHaveTextContent(/Get alerts for a line/);
       fireEvent.press(screen.getByTestId('notifications-add-line'));
       fireEvent.changeText(screen.getByTestId('notifications-add-line-input'), 'port jeff');
       // The branch by its name; not the 51 bus, whose name only says it runs there.
@@ -143,37 +144,39 @@ describe('Settings', () => {
         fireEvent.press(screen.getByTestId('notifications-add-line-lirr-10'));
       });
       const saved = (await getDocs(collection({} as never, 'users', UID, 'savedRoutes'))).docs.map((entry) => entry.data());
-      expect(saved).toContainEqual(expect.objectContaining({ routeId: '10', agencyId: 'lirr', alerts: 'all', favorite: true }));
-      expect(screen.getByText(/PJ added to Favorite Lines, alerts: All times/)).toBeTruthy();
+      expect(saved).toContainEqual(expect.objectContaining({ routeId: '10', agencyId: 'lirr', alerts: 'all', favorite: false }));
+      expect(screen.getByText(/PJ alerts: All times/)).toBeTruthy();
       expect(screen.getByText(/Push notifications are not ready on this device/)).toBeTruthy();
       resetLineIndexForTests();
     });
 
-    it('lists Favorite Lines with their badges, and removes one after a confirm', async () => {
+    it('lists only lines with alerts on, and turning one off takes it off the list', async () => {
       await setDoc(doc({} as never, 'users', UID, 'savedRoutes', 'suffolk:51'), {
         agencyId: 'suffolk', routeId: '51', agencyName: 'Suffolk County Transit', routeName: 'Patchogue RR to Port Jefferson', shortName: '51', color: '#C43D4B',
         favorite: true, alerts: 'all', direction0: null, direction1: null, dateSaved: 1,
       });
+      await setDoc(doc({} as never, 'users', UID, 'savedRoutes', 'suffolk:54'), {
+        agencyId: 'suffolk', routeId: '54', agencyName: 'Suffolk County Transit', routeName: 'Patchogue to Sayville', shortName: '54', color: '#C43D4B',
+        favorite: true, alerts: 'off', direction0: null, direction1: null, dateSaved: 2,
+      });
       const screen = renderSettings();
       await openPage(screen, 'notifications');
-      expect(screen.getByText('Favorite lines')).toBeTruthy();
-      expect(screen.queryByText('SAVED LINES')).toBeNull();
+      expect(screen.getByText('Line alerts')).toBeTruthy();
+      expect(screen.queryByText('Favorite lines')).toBeNull();
       const row = await screen.findByTestId('favorite-line-suffolk:51');
       expect(row).toHaveTextContent(/Patchogue RR to Port Jefferson/);
-      expect(screen.getByTestId('notifications-add-line')).toHaveTextContent(/Add a favorite line/);
+      expect(row).toHaveTextContent(/All times/);
+      expect(screen.queryByTestId('favorite-line-suffolk:54')).toBeNull();
 
-      // Cancelling keeps it.
-      fireEvent.press(screen.getByTestId('favorite-line-remove-suffolk:51'));
-      expect(screen.getByText('Remove 51 from Favorite Lines?')).toBeTruthy();
-      fireEvent.press(screen.getByTestId('notifications-remove-line-confirm-cancel'));
-      expect((await getDocs(collection({} as never, 'users', UID, 'savedRoutes'))).docs).toHaveLength(1);
-
-      fireEvent.press(screen.getByTestId('favorite-line-remove-suffolk:51'));
+      fireEvent.press(screen.getByTestId('line-alerts-suffolk:51'));
       await act(async () => {
-        fireEvent.press(screen.getByTestId('notifications-remove-line-confirm-confirm'));
+        fireEvent.press(screen.getByTestId('line-alerts-suffolk:51-never'));
       });
-      expect((await getDocs(collection({} as never, 'users', UID, 'savedRoutes'))).docs).toHaveLength(0);
-      expect(screen.getByText('51 removed from Favorite Lines')).toBeTruthy();
+      // Still starred, so it stays saved, just without alerts.
+      const saved = (await getDocs(collection({} as never, 'users', UID, 'savedRoutes'))).docs.map((entry) => entry.data());
+      expect(saved).toContainEqual(expect.objectContaining({ routeId: '51', alerts: 'off', favorite: true }));
+      await waitFor(() => expect(screen.queryByTestId('favorite-line-suffolk:51')).toBeNull());
+      expect(screen.getByText('51 alerts off')).toBeTruthy();
     });
   });
 
@@ -246,24 +249,26 @@ describe('Settings', () => {
   });
 
   describe('Travel preferences', () => {
-    it('picks a maximum walking time and keeps at least one mode', async () => {
+    it('sets walking with the slider and keeps at least one mode', async () => {
       const screen = renderSettings();
       await openPage(screen, 'travel');
-      expect(screen.getByTestId('walking-limit')).toHaveTextContent(/No limit/);
-      fireEvent.press(screen.getByTestId('walking-limit'));
-      fireEvent.press(screen.getByTestId('walking-limit-10'));
-      expect(screen.queryByTestId('walking-limit-picker')).toBeNull();
-      expect(screen.getByTestId('walking-limit')).toHaveTextContent(/10 min/);
-      expect(screen.getByTestId('transfer-limit')).toHaveTextContent(/No limit/);
-      fireEvent.press(screen.getByTestId('transfer-limit'));
-      fireEvent.press(screen.getByTestId('transfer-limit-1'));
-      expect(screen.getByTestId('transfer-limit')).toHaveTextContent(/Up to 1/);
+      expect(screen.getByTestId('walking-value')).toHaveTextContent('Any amount');
+      expect(screen.queryByTestId('transfer-limit')).toBeNull();
+      expect(screen.queryByTestId('toggle-walking')).toBeNull();
+      const slide = (actionName: 'increment' | 'decrement') => fireEvent(screen.getByTestId('walking-slider'), 'accessibilityAction', { nativeEvent: { actionName } });
+      for (let step = 0; step < 4; step += 1) slide('decrement');
+      expect(screen.getByTestId('walking-value')).toHaveTextContent('Up to 10 min');
+      expect(screen.getByTestId('walking-slider').props.accessibilityValue).toEqual({ text: 'Up to 10 min' });
 
       for (const mode of ['subway', 'bus', 'rail']) fireEvent.press(screen.getByTestId(`travel-mode-${mode}`));
       fireEvent.press(screen.getByTestId('travel-mode-ferry'));
       expect(screen.getByText('Keep at least one mode')).toBeTruthy();
       expect(screen.getByTestId('travel-mode-ferry').props.accessibilityState).toEqual({ checked: true });
-      await waitFor(async () => expect(JSON.parse((await AsyncStorage.getItem(preferencesKey(UID)))!).travel).toEqual({ ...DEFAULT_PREFERENCES.travel, modes: ['ferry'], maxWalkMinutes: 10, maxTransfers: 1 }));
+      await waitFor(async () => expect(JSON.parse((await AsyncStorage.getItem(preferencesKey(UID)))!).travel).toEqual({ ...DEFAULT_PREFERENCES.travel, modes: ['ferry'], maxWalkMinutes: 10, allowWalking: false }));
+
+      slide('increment');
+      expect(screen.getByTestId('walking-value')).toHaveTextContent('Up to 15 min');
+      await waitFor(async () => expect(JSON.parse((await AsyncStorage.getItem(preferencesKey(UID)))!).travel).toMatchObject({ maxWalkMinutes: 15, allowWalking: true }));
     });
 
     it('hides trips over the walking limit unless none fit', () => {
@@ -361,8 +366,8 @@ describe('Settings', () => {
       await saveLocation(UID, place, 'Destination');
       await AsyncStorage.setItem(preferencesKey(UID), JSON.stringify({ stepFree: true }));
       const screen = renderSettings();
-      await openPage(screen, 'privacy');
-      fireEvent.press(screen.getByTestId('privacy-delete'));
+      await openPage(screen, 'account');
+      fireEvent.press(screen.getByTestId('account-delete'));
       expect(screen.getByTestId('delete-account-submit').props.accessibilityState).toMatchObject({ disabled: true });
       fireEvent.changeText(screen.getByTestId('delete-account-password'), 'hunter22');
       fireEvent.press(screen.getByTestId('delete-account-submit'));
@@ -384,8 +389,8 @@ describe('Settings', () => {
       await saveLocation(UID, place, 'Destination');
       (reauthenticateWithCredential as jest.Mock).mockRejectedValueOnce(Object.assign(new Error('bad'), { code: 'auth/invalid-credential' }));
       const screen = renderSettings();
-      await openPage(screen, 'privacy');
-      fireEvent.press(screen.getByTestId('privacy-delete'));
+      await openPage(screen, 'account');
+      fireEvent.press(screen.getByTestId('account-delete'));
       fireEvent.changeText(screen.getByTestId('delete-account-password'), 'nope');
       fireEvent.press(screen.getByTestId('delete-account-submit'));
       fireEvent.press(screen.getByTestId('delete-account-dialog-cancel'));
@@ -411,8 +416,8 @@ describe('Settings', () => {
       asGoogleRider();
       await saveLocation(UID, place, 'Destination');
       const screen = renderSettings();
-      await openPage(screen, 'privacy');
-      fireEvent.press(screen.getByTestId('privacy-delete'));
+      await openPage(screen, 'account');
+      fireEvent.press(screen.getByTestId('account-delete'));
       expect(screen.queryByTestId('delete-account-password')).toBeNull();
       expect(screen.getByText(/confirm with Google/)).toBeTruthy();
       expect(screen.getByTestId('delete-account-submit').props.accessibilityState).toMatchObject({ disabled: false });
@@ -434,8 +439,8 @@ describe('Settings', () => {
       await saveLocation(UID, place, 'Destination');
       mockGoogleReauth.reauthenticate.mockRejectedValueOnce(Object.assign(new Error('cancelled'), { code: 'auth/user-cancelled' }));
       const screen = renderSettings();
-      await openPage(screen, 'privacy');
-      fireEvent.press(screen.getByTestId('privacy-delete'));
+      await openPage(screen, 'account');
+      fireEvent.press(screen.getByTestId('account-delete'));
       fireEvent.press(screen.getByTestId('delete-account-submit'));
       await act(async () => {
         fireEvent.press(screen.getByTestId('delete-account-dialog-confirm'));
@@ -451,8 +456,8 @@ describe('Settings', () => {
       asGoogleRider();
       mockGoogleReauth.reauthenticate.mockRejectedValueOnce(Object.assign(new Error('mismatch'), { code: 'auth/user-mismatch' }));
       const screen = renderSettings();
-      await openPage(screen, 'privacy');
-      fireEvent.press(screen.getByTestId('privacy-delete'));
+      await openPage(screen, 'account');
+      fireEvent.press(screen.getByTestId('account-delete'));
       fireEvent.press(screen.getByTestId('delete-account-submit'));
       await act(async () => {
         fireEvent.press(screen.getByTestId('delete-account-dialog-confirm'));

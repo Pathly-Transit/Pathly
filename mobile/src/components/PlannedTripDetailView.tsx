@@ -325,6 +325,19 @@ export function withStepFree(model: TripDetailModel, notStepFree: readonly strin
   })) };
 }
 
+/**
+ * Until the trip's own live times first arrive (they can take a few seconds, or a retry), its rides
+ * keep the live signal they had in the route results, so a live ride doesn't look scheduled meanwhile.
+ */
+export function withPlannedLive(projection: TripTimingProjection, itinerary: Itinerary, waiting: boolean): TripTimingProjection {
+  if (!waiting || !itinerary.steps.some((step) => step.kind === 'transit' && step.live?.status === 'tracked')) return projection;
+  const steps = projection.projectedItinerary.steps.map((step, index) => {
+    const planned = itinerary.steps[index];
+    return step.kind === 'transit' && !step.live && planned?.kind === 'transit' && planned.live?.status === 'tracked' ? { ...step, live: planned.live } : step;
+  });
+  return { ...projection, projectedItinerary: { ...projection.projectedItinerary, steps } };
+}
+
 /** Drops the rides' live flags once the live times are stale, so no signal claims they're current. */
 function withoutStaleLive(model: TripDetailModel, liveFresh: boolean): TripDetailModel {
   return liveFresh ? model : { ...model, legs: model.legs.map(({ live: _live, ...leg }) => leg) };
@@ -379,7 +392,7 @@ export function PlannedTripDetailView({ destination, destinationAddress, destina
   const { shown: shownVehicles, reportTripId } = useLiveVehicles(vehicles, live);
   const { user } = useAuth();
   const selectedStatus = useTripLiveStatus({ uid: user?.uid, itinerary, enabled: !isActive });
-  const projection = useMemo(() => timing ?? projectTripTiming(itinerary, selectedStatus.statuses, selectedStatus.now),
+  const projection = useMemo(() => timing ?? withPlannedLive(projectTripTiming(itinerary, selectedStatus.statuses, selectedStatus.now), itinerary, selectedStatus.statuses == null),
     [itinerary, selectedStatus.now, selectedStatus.statuses, timing]);
   const stepFreeTrips = useMemo(() => [planned], [planned]);
   const notStepFree = useNotStepFreeTrips(stepFreeTrips, preferences.stepFree).get(planned.id);

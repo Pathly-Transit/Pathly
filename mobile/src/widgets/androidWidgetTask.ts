@@ -3,7 +3,7 @@ import type { WidgetTaskHandlerProps } from 'react-native-android-widget';
 import { auth } from '../lib/firebase';
 import { renderAndroidWidget } from './androidWidgets';
 import { refreshWidgetData } from './refreshWidgets';
-import { loadWidgetConfig, loadWidgetRows, loadWidgetSnapshot } from './widgetStore';
+import { loadWidgetConfig, loadWidgetPathling, loadWidgetRows, loadWidgetSnapshot } from './widgetStore';
 
 /** When Android asks a widget to update (about every 30 minutes) and its times are older than this, fetch new ones. */
 const STALE_ON_UPDATE_MS = 10 * 60_000;
@@ -14,8 +14,8 @@ const STALE_ON_UPDATE_MS = 10 * 60_000;
  */
 export async function androidWidgetTask({ clickAction, renderWidget, widgetAction, widgetInfo }: WidgetTaskHandlerProps): Promise<void> {
   if (widgetAction === 'WIDGET_DELETED') return;
-  const [rows, config, snapshot] = await Promise.all([loadWidgetRows(), loadWidgetConfig(), loadWidgetSnapshot()]);
-  const draw = (refreshing: boolean, current = snapshot) => renderWidget(renderAndroidWidget(widgetInfo.widgetName, { rows, times: config.times, snapshot: current, now: Date.now(), refreshing }));
+  const [rows, config, snapshot, pathling] = await Promise.all([loadWidgetRows(), loadWidgetConfig(), loadWidgetSnapshot(), loadWidgetPathling()]);
+  const draw = (refreshing: boolean, current = snapshot) => renderWidget(renderAndroidWidget(widgetInfo.widgetName, { rows, times: config.times, snapshot: current, pathling, now: Date.now(), refreshing }));
 
   const refreshing = widgetAction === 'WIDGET_CLICK' ? clickAction === 'REFRESH' : !snapshot || Date.now() - snapshot.updatedAt > STALE_ON_UPDATE_MS;
   draw(refreshing && widgetAction === 'WIDGET_CLICK');

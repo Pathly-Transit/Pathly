@@ -86,11 +86,13 @@ export { CURRENT_LOCATION_LABEL };
 /** The filters a search starts with, from the rider's settings. */
 const settingsFilters = (_travel: UserPreferences['travel'], stepFree: boolean): TripFilters => (stepFree ? { stepFree: true } : {});
 
-/** The search's filters with the transfer and walking limits from Settings -> Travel preferences, which are only set there. */
+/**
+ * The search's filters with the walking limit from Settings -> Preferences (its Walking slider). A
+ * transfer limit is no longer set there, so an old one saved on the account is ignored.
+ */
 function withSettingsLimits({ maxTransfers: _transfers, maxWalkMinutes: _walk, ...filters }: TripFilters, travel: UserPreferences['travel']): TripFilters {
   return {
     ...filters,
-    ...(travel.maxTransfers === null ? {} : { maxTransfers: travel.maxTransfers }),
     ...(travel.maxWalkMinutes === null ? {} : { maxWalkMinutes: travel.maxWalkMinutes }),
   };
 }

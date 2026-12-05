@@ -189,4 +189,10 @@ export function widgetSmallView(row: WidgetRow | undefined, snapshot: WidgetSnap
 export const widgetStamp = (snapshot: WidgetSnapshot | null) => (snapshot ? widgetClock(snapshot.updatedAt) : 'Refresh');
 
 /** What the home screen widgets are drawn from (widgetBridge hands it to each platform). */
-export type WidgetState = { rows: readonly WidgetRow[]; times: WidgetTimesCount; snapshot: WidgetSnapshot | null };
+export type WidgetState = {
+  rows: readonly WidgetRow[];
+  times: WidgetTimesCount;
+  snapshot: WidgetSnapshot | null;
+  /** The rider's own Pathling as SVG (beanAvatarSvg), or null for the default one. */
+  pathling: string | null;
+};

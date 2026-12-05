@@ -9,7 +9,7 @@ let mockUser = { uid: 'alice', isAnonymous: false };
 const mockPaused = jest.fn();
 const mockAlerts = jest.fn();
 const mockRegistration = jest.fn();
-const mockRoute = { id: 'suffolk:51', agencyId: 'suffolk', routeId: '51', routeName: 'Route 51', shortName: '51', agencyName: 'Suffolk County Transit', color: '#cc0000', favorite: true, alerts: 'off', direction0: null, direction1: null };
+const mockRoute = { id: 'suffolk:51', agencyId: 'suffolk', routeId: '51', routeName: 'Route 51', shortName: '51', agencyName: 'Suffolk County Transit', color: '#cc0000', favorite: true, alerts: 'custom', alertHours: { start: 420, end: 1140 }, direction0: null, direction1: null };
 jest.mock('../src/auth/AuthContext', () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock('../src/data/savedRoutes', () => ({
   ...jest.requireActual('../src/data/savedRoutes'),
@@ -38,6 +38,7 @@ it('does not announce saved or register push when the server write fails', async
   const feedback = jest.fn();
   const screen = render(view(feedback));
   mockAlerts.mockRejectedValueOnce(new Error('offline'));
+  fireEvent.press(screen.getByTestId('line-alerts-suffolk:51'));
   await act(async () => { fireEvent.press(screen.getByTestId('line-alerts-suffolk:51-all-times')); });
   expect(feedback).toHaveBeenCalledWith(expect.stringContaining('could not be saved'));
   expect(feedback).not.toHaveBeenCalledWith(expect.stringContaining('51 alerts: All times'));
@@ -47,8 +48,9 @@ it('does not announce saved or register push when the server write fails', async
 it('distinguishes a saved subscription from unsuccessful device registration', async () => {
   const feedback = jest.fn();
   const screen = render(view(feedback));
+  fireEvent.press(screen.getByTestId('line-alerts-suffolk:51'));
   await act(async () => { fireEvent.press(screen.getByTestId('line-alerts-suffolk:51-all-times')); });
-  expect(mockAlerts).toHaveBeenCalledWith('alice', 'suffolk:51', 'all', undefined);
+  expect(mockAlerts).toHaveBeenCalledWith('alice', 'suffolk:51', 'all', { start: 420, end: 1140 });
   expect(feedback).toHaveBeenCalledWith(expect.stringContaining('Preference saved; push notifications are not ready'));
 });
 

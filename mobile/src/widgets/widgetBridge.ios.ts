@@ -29,4 +29,10 @@ export async function publishToWidgets({ rows, snapshot, times }: WidgetState): 
   ExtensionStorage.reloadWidget();
 }
 
+/** The rider's own Pathling as a base64 PNG (WidgetPathlingImage draws it), for the widget's peeking Pathling. */
+export function publishPathlingImage(base64Png: string): void {
+  storage.set('widget.pathling', base64Png);
+  ExtensionStorage.reloadWidget();
+}
+
 export const WIDGETS_SUPPORTED = true;

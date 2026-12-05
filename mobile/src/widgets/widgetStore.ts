@@ -12,6 +12,7 @@ import { DEFAULT_WIDGET_CONFIG, MAX_WIDGET_ROWS, WIDGET_TIMES_OPTIONS, type Widg
 const CONFIG_KEY = 'pathly.widget.config.v1';
 const ROWS_KEY = 'pathly.widget.rows.v1';
 const SNAPSHOT_KEY = 'pathly.widget.snapshot.v1';
+const PATHLING_KEY = 'pathly.widget.pathling.v1';
 
 const isRow = (value: unknown): value is WidgetRow => {
   const row = value as Partial<WidgetRow> | null;
@@ -77,6 +78,17 @@ export async function loadWidgetSnapshot(): Promise<WidgetSnapshot | null> {
 }
 
 export const saveWidgetSnapshot = (snapshot: WidgetSnapshot) => AsyncStorage.setItem(SNAPSHOT_KEY, JSON.stringify(snapshot));
+
+/** The rider's own Pathling as SVG, kept so the Android widget can draw it without the app open. */
+export async function loadWidgetPathling(): Promise<string | null> {
+  try {
+    const svg = await AsyncStorage.getItem(PATHLING_KEY);
+    return svg?.startsWith('<svg') ? svg : null;
+  } catch {
+    return null;
+  }
+}
+export const saveWidgetPathling = (svg: string) => AsyncStorage.setItem(PATHLING_KEY, svg);
 
 /** For tests: forget the in-memory settings. */
 export function resetWidgetStoreForTests() {

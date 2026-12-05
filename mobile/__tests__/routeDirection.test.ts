@@ -47,6 +47,18 @@ describe('route direction helpers', () => {
     expect(approachingVehicle([line[0]!], [near])).toBeNull();
   });
 
+  it('leaves out a vehicle that just passed the stop, but keeps one at it', () => {
+    const behind = line.slice(0, 11);
+    const stop = behind[10]!;
+    // About 120 m past the stop (east), still within reach of the line: it has left.
+    const justPassed = { id: 'passed', lat: stop.lat, lon: stop.lon + 0.0014 };
+    const atStop = { id: 'at', lat: stop.lat, lon: stop.lon + 0.0002 };
+    const coming = { id: 'coming', lat: 40.9, lon: -73.2 };
+    expect(approachingVehicle(behind, [justPassed, coming])?.id).toBe('coming');
+    expect(approachingVehicle(behind, [justPassed])).toBeNull();
+    expect(approachingVehicle(behind, [atStop, coming])?.id).toBe('at');
+  });
+
   it('splits a straight path at the stop', () => {
     const at = (stopIndex: number) => splitPathAtStop(line, stops, stopIndex);
     expect(at(1).behind.at(-1)).toEqual(line[10]);

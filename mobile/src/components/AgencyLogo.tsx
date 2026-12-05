@@ -4,7 +4,7 @@ import { SvgXml } from 'react-native-svg';
 
 import type { LiveSource } from '../data/transit';
 import { useTheme } from '../theme/AppSettings';
-import { LIRR_LOGO, NICE_LOGO, NYC_FERRY_LOGO, PANYNJ_LOGO } from './agencyLogoSvgs';
+import { LIRR_LOGO, NICE_LOGO, NJT_SYMBOL_PATHS, NYC_FERRY_LOGO, PANYNJ_LOGO } from './agencyLogoSvgs';
 
 type AgencyId = LiveSource['agencyId'];
 
@@ -22,10 +22,10 @@ const METRO_NORTH_LOGO = MTA_LOGO
   .replace('</svg>', '<g fill="#0039A6" font-family="Helvetica, Arial, sans-serif" font-weight="700"><text font-size="21" x="54" y="23">Metro-North</text><text font-size="21" x="54" y="45">Railroad</text></g></svg>');
 
 /**
- * NJ Transit's name as its signs set it, in its navy with the orange rule under "NJ". Composed here,
- * not copied: swap in the official artwork if it's added.
+ * NJ Transit: its NJ symbol (Wikimedia Commons, File:NJT_NJ_Symbol.svg: public domain; an NJ Transit
+ * trademark) in its navy, with TRANSIT set beside it as on its signs.
  */
-const NJ_TRANSIT_LOGO = '<svg viewBox="0 0 120 28" xmlns="http://www.w3.org/2000/svg"><g fill="#1A2D5A" font-family="Helvetica, Arial, sans-serif" font-weight="700" font-style="italic"><text font-size="22" x="0" y="20">NJ</text><text font-size="15" x="32" y="20">TRANSIT</text></g><rect fill="#F7941D" height="3" width="28" x="0" y="24"/></svg>';
+const NJ_TRANSIT_LOGO = `<svg viewBox="0 0 2260 650" xmlns="http://www.w3.org/2000/svg"><g fill="#1A2D5A">${NJT_SYMBOL_PATHS}<text font-family="Helvetica, Arial, sans-serif" font-size="360" font-weight="700" x="690" y="625">TRANSIT</text></g></svg>`;
 
 /** MTA blue, the Port Authority's black and NJ Transit's navy, printed white on dark maps (as the agencies do on dark backgrounds). */
 const DARK_INKS = /#0039A6|#231F20|#1A2D5A/gi;
@@ -54,7 +54,7 @@ for (const id of ['subway', 'bx', 'bk', 'mn', 'qn', 'si', 'busco'] as const) log
 logos.lirr = { name: 'Long Island Rail Road', render: svgLogo(LIRR_LOGO, 18) };
 logos.metronorth = { name: 'Metro-North Railroad', render: svgLogo(METRO_NORTH_LOGO, 22) };
 logos.nice = { name: 'NICE', render: svgLogo(NICE_LOGO, 22) };
-const njt = { name: 'NJ Transit', render: svgLogo(NJ_TRANSIT_LOGO, 20) };
+const njt = { name: 'NJ Transit', render: svgLogo(NJ_TRANSIT_LOGO, 24) };
 logos.njtrail = njt;
 logos.njtbus = njt;
 logos.nycferry = { name: 'NYC Ferry', render: svgLogo(NYC_FERRY_LOGO, 26) };

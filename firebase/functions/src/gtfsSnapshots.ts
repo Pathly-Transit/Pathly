@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { fetchUpstream, njtConfigured, type NjtSystem } from './njTransitApi';
+import { fetchUpstream, njtConfigured, parseNjtUrl, type NjtSystem } from './njTransitApi';
 import { createReadStream, existsSync } from 'node:fs';
 import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -851,7 +851,8 @@ export function parseGtfsSnapshotManifest(value: unknown, expectedAgencyId?: Age
       throw new Error('GTFS manifest previous archive object is invalid');
     }
   }
-  if (typeof manifest.sourceUrl !== 'string' || !manifest.sourceUrl.startsWith('https://')) {
+  // NJ Transit's archives come from its token-authenticated API, named with an njt:// URL (njTransitApi.ts).
+  if (typeof manifest.sourceUrl !== 'string' || !(manifest.sourceUrl.startsWith('https://') || parseNjtUrl(manifest.sourceUrl)?.endpoint === 'getGTFS')) {
     throw new Error('GTFS manifest source URL is invalid');
   }
   if (typeof manifest.publishedAt !== 'string' || Number.isNaN(Date.parse(manifest.publishedAt))) {

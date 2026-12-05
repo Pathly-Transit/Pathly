@@ -70,10 +70,14 @@ function projectOnPath(path: readonly LatLon[], point: LatLon, from = 0, to = pa
   return best;
 }
 
+/** A vehicle this close to the stop is at it (boarding), not past it. */
+const VEHICLE_AT_STOP_METERS = 35;
+
 /**
  * The live vehicle on its way to the rider's stop: of `vehicles` running along `behind` (the line
  * leading up to the stop, ending at it), the one with the least of it left to cover. Null when none
- * is on that stretch (within `maxOffMeters` of it: GPS and the drawn line don't match exactly).
+ * is on that stretch (within `maxOffMeters` of it: GPS and the drawn line don't match exactly). One
+ * that has just passed the stop is left out.
  */
 export function approachingVehicle<T extends LatLon>(behind: readonly LatLon[], vehicles: readonly T[], maxOffMeters = 250): T | null {
   if (behind.length < 2) return null;
@@ -84,6 +88,10 @@ export function approachingVehicle<T extends LatLon>(behind: readonly LatLon[], 
   for (const vehicle of vehicles) {
     const projection = projectOnPath(behind, vehicle);
     if (projection.distance > maxOffMeters) continue;
+    // Past the end of `behind` (it lands right on the stop's end of the line, but isn't at the
+    // stop): it has already left the rider's stop, so it isn't the one coming.
+    const pastStop = projection.segment === behind.length - 2 && projection.t === 1 && distanceMeters(vehicle, behind[behind.length - 1]!) > VEHICLE_AT_STOP_METERS;
+    if (pastStop) continue;
     const left = toEnd[projection.segment + 1]! + distanceMeters(projection.point, behind[projection.segment + 1]!);
     if (!best || left < best.left) best = { vehicle, left };
   }

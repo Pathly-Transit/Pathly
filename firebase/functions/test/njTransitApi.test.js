@@ -23,7 +23,7 @@ function fakeApi({ rejectFirstFeed = false } = {}) {
   const fetchImpl = async (url, init) => {
     const fields = Object.fromEntries(init.body.entries());
     calls.push({ url, method: init.method, fields });
-    if (url.endsWith('/getToken')) {
+    if (url.endsWith('/getToken') || url.endsWith('/authenticateUser')) {
       issued += 1;
       return new Response(JSON.stringify({ Authenticated: 'True', UserToken: `token-${issued}` }), { status: 200 });
     }
@@ -55,7 +55,7 @@ test('a token the API refuses is traded for a fresh one once', async () => {
   const { calls, fetchImpl } = fakeApi({ rejectFirstFeed: true });
   const response = await fetchUpstream(njtUrl('bus', 'getGTFS'), {}, fetchImpl);
   assert.equal(response.status, 200);
-  assert.deepEqual(calls.map((call) => call.url.replace('https://pcsdata.njtransit.com/api/GTFSG2/', '')), ['getToken', 'getGTFS', 'getToken', 'getGTFS']);
+  assert.deepEqual(calls.map((call) => call.url.replace('https://pcsdata.njtransit.com/api/GTFSG2/', '')), ['authenticateUser', 'getGTFS', 'authenticateUser', 'getGTFS']);
   assert.deepEqual(calls[3].fields, { token: 'token-2' });
 });
 

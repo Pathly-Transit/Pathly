@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /// Shared with the app through this app group (src/widgets/widgetBridge.ios.ts writes these keys).
 let pathlyAppGroup = "group.com.mpaxos.pathly"
@@ -67,6 +68,11 @@ enum WidgetStore {
   }
   static var snapshot: WidgetSnapshot? { decode("widget.snapshot") }
   static var auth: WidgetAuth? { decode("widget.auth") }
+  /// The rider's own Pathling as a PNG, drawn by the app (src/widgets/WidgetPathlingImage.ios.tsx).
+  static var pathlingImage: UIImage? {
+    guard let base64 = defaults?.string(forKey: "widget.pathling"), let data = Data(base64Encoded: base64) else { return nil }
+    return UIImage(data: data)
+  }
 
   static func save(_ snapshot: WidgetSnapshot) { encode(snapshot, "widget.snapshot") }
   static func save(_ auth: WidgetAuth) { encode(auth, "widget.auth") }
