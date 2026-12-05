@@ -44,6 +44,8 @@ declare module 'gtfs-realtime-bindings' {
       currentStopSequence?: number | null;
       stopId?: string | null;
       timestamp?: number | string | null;
+      /** Which vehicle it is (its fleet id), kept across the trips it runs. */
+      vehicle?: { id?: string | null; label?: string | null } | null;
     }
 
     interface TranslatedString {

@@ -206,10 +206,23 @@ const F_REF = { agencyId: 'subway', routeId: 'F', boardStopId: 'F18S', alightSto
 test('a ride to a station live trains are skipping is told where they run instead', () => {
   const alert = detourAffectingLeg([F_DETOUR], F_REF);
   assert.equal(alert.header, 'Trains are running via Hoyt-Schermerhorn Sts to Euclid Av');
-  assert.equal(alert.description, "Live trains aren't stopping at Bergen St, Carroll St right now, so this ride won't go as planned.");
+  assert.equal(alert.description, "Live trains aren't stopping at Carroll St right now, so this ride won't go as planned.");
   assert.equal(alert.warning, true);
   assert.equal(detourAffectingLeg([F_DETOUR], { ...F_REF, alightStopId: 'A41S', stopIdsBetween: [] }), null, 'a ride that gets off before the detour');
   assert.equal(detourAffectingLeg([F_DETOUR], { ...F_REF, boardStopId: 'F21N', alightStopId: 'F18N' }), null, 'the other direction');
+});
+
+test('a bus ride only passing a detour that comes back to the line still gets there; one getting off inside it does not', () => {
+  const around = {
+    directionId: 0, from: 'E3', to: 'E5', kind: 'gps',
+    stops: [detourStop('E3', 'Stop 3'), detourStop('E5', 'Stop 5')],
+    path: [], skippedPath: [], skipped: [detourStop('E4', 'Stop 4')],
+  };
+  const ride = { agencyId: 'bk', routeId: 'B1', directionId: 0, boardStopId: 'E1', alightStopId: 'E7', stopIdsBetween: ['E2', 'E3', 'E4', 'E5', 'E6'] };
+  assert.equal(detourAffectingLeg([around], ride), null);
+  const alert = detourAffectingLeg([around], { ...ride, alightStopId: 'E4', stopIdsBetween: ['E2', 'E3'] });
+  assert.equal(alert.header, 'Buses are detouring around Stop 4');
+  assert.equal(alert.description, "Live buses aren't stopping at Stop 4 right now, so this ride won't go as planned.");
 });
 
 test('a soon ride through a detour is out, so the planner looks around its line; a later one is left to the timetable', async () => {

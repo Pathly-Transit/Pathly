@@ -1,7 +1,7 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import type { StyleProp, ViewStyle } from 'react-native';
 
-import { splitAroundSkipped, toMapPoints, useAgencyDetours } from '../data/lineDetours';
+import { splitAroundSkipped, toMapPoints, useLineDetours } from '../data/lineDetours';
 import type { MapLine } from '../data/lineLayers';
 import { themedRouteColor } from '../data/routeColors';
 import type { SavedLocation } from '../data/userData';
@@ -68,13 +68,15 @@ const SKIPPED_OPACITY = 0.45;
 export function MapLineLayers({ except, faint = false, lines }: MapLineLayersProps) {
   const { isDark } = useTheme();
   const shown = useMemo(() => (except?.length ? lines.filter((line) => !except.includes(line.key)) : lines), [except, lines]);
-  // The subway's trains are placed by the stops they report: on a detour, its line is drawn where they run.
-  const detours = useAgencyDetours(shown.some((line) => line.key.startsWith('subway:')) ? 'subway' : null);
+  // A line on a detour is drawn where its vehicles run today, the usual stretch they skip faint.
+  const detours = useLineDetours(useMemo(() => shown.map((line) => line.key), [shown]));
   const drawn = useMemo(() => shown.map((line) => {
     const own = detours.get(line.key);
     if (!own) return { line, kept: [line.path], skipped: [], detourPaths: [] };
     const { kept, skipped } = splitAroundSkipped(line.path, own.map((detour) => detour.skippedPath));
-    return { line, kept, skipped, detourPaths: own.filter((detour) => detour.path.length >= 2).map((detour) => toMapPoints(detour.path)) };
+    // Stops passed without calling are on the usual track: nothing else to draw.
+    const driven = own.filter((detour) => detour.kind !== 'skipped' && detour.path.length >= 2);
+    return { line, kept, skipped, detourPaths: driven.map((detour) => toMapPoints(detour.path)) };
   }), [detours, shown]);
   const opacity = faint ? FAINT_LINE_OPACITY : LINE_OPACITY;
   // Under the map's own street and stop names, which stay readable over it.

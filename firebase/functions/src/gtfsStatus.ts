@@ -7,6 +7,7 @@ import { getRouteGeometry } from './gtfsDiscovery';
 import type { RouteGeometry } from './gtfsGeometry';
 import { fetchRealtimeFeed, sourceFreshness, timestampMilliseconds } from './gtfsRealtime';
 import { loadAgencyShapes, loadAgencyStaticData } from './gtfsStaticData';
+import { getStoredDetours } from './liveDetourTracker';
 import { detourWays, liveDetours, trackFinder, type LiveDetour } from './liveDetours';
 
 export type GtfsStopStatus = {
@@ -177,7 +178,11 @@ export async function getRouteStatus(agencyId: AgencyId, routeId: string): Promi
     });
   }
 
-  if (!config.positionsFromStops) return { routeId, routeName: route.name, trips, vehicles };
+  if (!config.positionsFromStops) {
+    // Vehicles with GPS: their detours are the tracker's, seen from where they drive (liveDetourTracker.ts).
+    const tracked = (await getStoredDetours(agencyId)).get(routeId) ?? [];
+    return { routeId, routeName: route.name, trips, vehicles, ...(tracked.length > 0 ? { detours: [...tracked] } : {}) };
+  }
   const geometryOf = (directionId: 0 | 1): Promise<RouteGeometry | null> => getRouteGeometry(agencyId, routeId, directionId).catch(() => null);
   const geometry = await Promise.all([geometryOf(0), geometryOf(1)]) as [RouteGeometry | null, RouteGeometry | null];
   let track = trackFinders.get(agencyId);
@@ -229,18 +234,20 @@ function vehiclesAtStops(agencyId: AgencyId, reports: readonly transit_realtime.
 }
 
 /** One line's detour as a map draws it: where trains run today, and the usual stretch they skip. */
-export type MapDetour = Pick<LiveDetour, 'directionId' | 'path' | 'skippedPath'> & { routeId: string };
+export type MapDetour = Pick<LiveDetour, 'directionId' | 'path' | 'skippedPath' | 'kind'> & { routeId: string };
 
 /** The agency-wide answer is shared this long: the feeds behind it change every half minute or so. */
 const AGENCY_DETOURS_TTL_MS = 60_000;
 const agencyDetoursCache = new Map<AgencyId, { expiresAt: number; promise: Promise<MapDetour[]> }>();
 
 /**
- * Every line's live detours on an agency whose trains are placed by their stops (the subway), for
- * maps that draw all its lines. Empty for any other agency: their vehicles report where they are.
+ * Every line's live detours on an agency, for maps that draw all its lines: the subway's from the
+ * stops its trains make, worked out here; other agencies' from the tracker's saved ones.
  */
 export function getAgencyDetours(agencyId: AgencyId): Promise<MapDetour[]> {
-  if (!agencyConfig(agencyId).positionsFromStops) return Promise.resolve([]);
+  if (!agencyConfig(agencyId).positionsFromStops) {
+    return getStoredDetours(agencyId).then((byRoute) => [...byRoute].flatMap(([routeId, detours]) => detours.map(({ directionId, kind, path, skippedPath }) => ({ routeId, directionId, path, skippedPath, ...(kind ? { kind } : {}) }))));
+  }
   const cached = agencyDetoursCache.get(agencyId);
   if (cached && cached.expiresAt > Date.now()) return cached.promise;
   const promise = Promise.all([...loadAgencyStaticData(agencyId).routesById.keys()].map(async (routeId) => {

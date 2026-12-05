@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
-import { toMapPoints, useAgencyDetours } from '../data/lineDetours';
+import { toMapPoints, useLineDetours } from '../data/lineDetours';
 import { themedRouteColor } from '../data/routeColors';
 import { distanceMeters } from '../data/enrouteNavigation';
 import { metersPerPixel, withAlpha } from '../data/routeDirection';
@@ -120,10 +120,11 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
   const trip = useMemo(() => tripMapPoints(itinerary, origin, destination), [destination, itinerary, origin]);
   // The trip's own lines: a switched-on copy of one would draw over the trip's own (and its faded part).
   const tripLineKeys = useMemo(() => (itinerary?.steps ?? []).flatMap((step) => (step.kind === 'transit' && step.liveRoute ? [`${step.liveRoute.agencyId}:${step.liveRoute.routeId}`] : [])), [itinerary]);
-  // The trip's subway lines running off their usual track today (weekend work): where trains really
-  // go is drawn beside the ride, the usual stretch they skip faint (the trip's own alert says why).
-  const lineDetours = useAgencyDetours(tripLineKeys.some((key) => key.startsWith('subway:')) ? 'subway' : null);
-  const tripDetours = useMemo(() => [...new Set(tripLineKeys)].flatMap((key) => (lineDetours.get(key) ?? []).map((detour, index) => {
+  // The trip's lines running off their usual route today (the subway's weekend work, a bus around a
+  // blocked street): where they really go is drawn beside the ride, the usual stretch they skip
+  // faint (the trip's own alert says why). Stops passed on the usual track draw nothing more.
+  const lineDetours = useLineDetours(tripLineKeys);
+  const tripDetours = useMemo(() => [...new Set(tripLineKeys)].flatMap((key) => (lineDetours.get(key) ?? []).filter((detour) => detour.kind !== 'skipped').map((detour, index) => {
     const step = itinerary?.steps.find((each) => each.kind === 'transit' && each.liveRoute && `${each.liveRoute.agencyId}:${each.liveRoute.routeId}` === key);
     const color = step && step.kind === 'transit' ? step.line.color : undefined;
     return { key: `${key}-${index}`, color, path: toMapPoints(detour.path), skippedPath: toMapPoints(detour.skippedPath) };

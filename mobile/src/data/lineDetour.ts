@@ -14,12 +14,20 @@ export type DetouredRun = {
   skippedPath: LatLon[];
   /** The usual stops they skip. */
   skippedStops: GeometryStop[];
-  /** The stops off the line they make instead. */
+  /** The stops off the line they make instead; none known for a bus detour seen from its GPS. */
   detourStops: GeometryStop[];
+  /** How it was seen (LineDetour's `kind`): 'skipped' passes the stops on the usual track. */
+  kind: NonNullable<LineDetour['kind']>;
 };
 
-/** A subway platform ("A42S") is its station ("A42") whichever way it's run through. */
-const stationOf = (stopId: string) => stopId.replace(/[NS]$/, '');
+/** A subway platform ("A42S") is its station ("A42") whichever way it's run through; other stops are themselves. */
+const stationOf = (stopId: string) => stopId.replace(/^([A-Z0-9]{3})[NS]$/, '$1');
+
+/** What riders wait for on a line of this mode, for the notices. */
+type Mode = 'subway' | 'rail' | 'bus' | 'ferry';
+const vehiclesOf = (mode: Mode) => (mode === 'bus' ? 'buses' : mode === 'ferry' ? 'boats' : 'trains');
+const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+const span = (stops: readonly { name: string }[]) => (stops.length > 1 ? `${stops[0]!.name} to ${stops.at(-1)!.name}` : stops[0]?.name ?? '');
 /** No timetable for the detour: about two minutes a stop. */
 const DETOUR_STOP_MINUTES = 2;
 
@@ -39,8 +47,10 @@ export function withDetour(run: Run, detours: readonly LineDetour[] | undefined,
     const end = detour.to === null ? run.stops.length : toIndex;
     if (end <= start) continue;
 
+    const kind = detour.kind ?? 'stops';
     const off = detour.stops.filter((stop) => stationOf(stop.stopId) !== stationOf(detour.from ?? '') && stationOf(stop.stopId) !== stationOf(detour.to ?? ''));
-    if (off.length === 0) continue;
+    // Nothing a rider would see: no stop skipped or added, and no other way driven.
+    if (off.length === 0 && end - start <= 1 && kind !== 'gps') continue;
     const anchor = start >= 0 ? run.stops[start]!.offsetMinutes : (run.stops[end]?.offsetMinutes ?? 0) - (off.length + 1) * DETOUR_STOP_MINUTES;
     const detourStops = off.map((stop, index): GeometryStop => ({ ...stop, offsetMinutes: anchor + (index + 1) * DETOUR_STOP_MINUTES }));
     const skippedStops = run.stops.slice(start + 1, end);
@@ -49,7 +59,7 @@ export function withDetour(run: Run, detours: readonly LineDetour[] | undefined,
     const usual = run.path && run.path.length >= 2 ? run.path : null;
     if (!usual) {
       const skippedPath = [...(start >= 0 ? [run.stops[start]!] : []), ...skippedStops, ...(end < run.stops.length ? [run.stops[end]!] : [])];
-      return { stops, skippedPath: skippedPath.map(({ lat, lon }) => ({ lat, lon })), skippedStops, detourStops };
+      return { stops, skippedPath: kind === 'skipped' ? [] : skippedPath.map(({ lat, lon }) => ({ lat, lon })), skippedStops, detourStops, kind };
     }
     const afterFrom = start >= 0 ? splitPathAtStop(usual, run.stops, start) : { behind: [], ahead: [...usual] };
     const beforeTo = end < run.stops.length
@@ -57,25 +67,46 @@ export function withDetour(run: Run, detours: readonly LineDetour[] | undefined,
       : { behind: afterFrom.ahead, ahead: [] };
     return {
       stops,
-      path: [...afterFrom.behind, ...detour.path, ...beforeTo.ahead],
-      skippedPath: beforeTo.behind,
+      // Passing stops without calling, the vehicles keep to the usual track: nothing is drawn faint.
+      path: detour.path.length >= 2 ? [...afterFrom.behind, ...detour.path, ...beforeTo.ahead] : [...usual],
+      skippedPath: kind === 'skipped' ? [] : beforeTo.behind,
       skippedStops,
       detourStops,
+      kind,
     };
   }
   return null;
 }
 
-/** "Running via Hoyt-Schermerhorn Sts to Euclid Av", for the notices under the times. */
-export function detourNotice(detoured: DetouredRun): RouteNotice {
-  const span = (stops: readonly { name: string }[]) => (stops.length > 1 ? `${stops[0]!.name} to ${stops.at(-1)!.name}` : stops[0]?.name ?? '');
-  const skipping = detoured.skippedStops.length > 0 ? `Trains are skipping ${span(detoured.skippedStops)} right now. ` : '';
+/**
+ * For the notices under the times: "Running via Hoyt-Schermerhorn Sts to Euclid Av" (the subway's,
+ * with the stops it makes instead), "Detouring around Main St to 5 Av" (a bus seen leaving its
+ * route), or "Not stopping at Jamaica" (stops passed on the usual track).
+ */
+export function detourNotice(detoured: DetouredRun, mode: Mode = 'subway'): RouteNotice {
+  const vehicles = vehiclesOf(mode);
+  const skipped = detoured.skippedStops;
+  if (detoured.kind === 'skipped') {
+    return {
+      kind: 'alert',
+      label: 'Skipping stops',
+      warning: true,
+      title: `Not stopping at ${span(skipped)}`,
+      detail: `Live ${vehicles} are passing ${skipped.length > 1 ? 'these stops' : 'it'} without stopping right now.`,
+    };
+  }
+  if (detoured.detourStops.length > 0) {
+    const skipping = skipped.length > 0 ? `${capitalized(vehicles)} are skipping ${span(skipped)} right now. ` : '';
+    return { kind: 'alert', label: 'Running on a detour', warning: true, title: `Running via ${span(detoured.detourStops)}`, detail: `${skipping}The usual line is drawn faint on the map.` };
+  }
   return {
     kind: 'alert',
     label: 'Running on a detour',
     warning: true,
-    title: `Running via ${span(detoured.detourStops)}`,
-    detail: `${skipping}The usual line is drawn faint on the map.`,
+    title: skipped.length > 0 ? `Detouring around ${span(skipped)}` : 'Running on a detour',
+    detail: skipped.length > 0
+      ? `Live ${vehicles} are leaving the route and skipping ${span(skipped)} right now. Where they're driving instead is on the map, the usual route faint.`
+      : `Live ${vehicles} are leaving the usual route for a stretch right now. Where they're driving instead is on the map.`,
   };
 }
 
@@ -104,14 +135,16 @@ export function skippedRiderStop(detour: DetouredRun, stopId: string | undefined
   return detour.skippedStops.find((stop) => (stopId ? stationOf(stop.stopId) === stationOf(stopId) : false) || (!!stopName && stop.name === stopName)) ?? null;
 }
 
-/** For a rider whose stop the trains skip: said first, so they don't wait there. */
-export function skippedStopNotice(stop: GeometryStop, detoured: DetouredRun): RouteNotice {
-  const via = detoured.detourStops.length > 0 ? ` They're running via ${detoured.detourStops[0]!.name} instead.` : '';
+/** For a rider whose stop the vehicles skip: said first, so they don't wait there. */
+export function skippedStopNotice(stop: GeometryStop, detoured: DetouredRun, mode: Mode = 'subway'): RouteNotice {
+  const vehicles = vehiclesOf(mode);
+  const instead = detoured.detourStops.length > 0 ? ` They're running via ${detoured.detourStops[0]!.name} instead.`
+    : detoured.kind === 'gps' ? " They're detouring around it." : '';
   return {
     kind: 'alert',
     label: 'Not stopping here',
     warning: true,
-    title: `Trains aren't stopping at ${stop.name} right now`,
-    detail: `Live trains are skipping it.${via} Check another stop or line before you go.`,
+    title: `${capitalized(vehicles)} aren't stopping at ${stop.name} right now`,
+    detail: `Live ${vehicles} are skipping it.${instead} Check another stop or line before you go.`,
   };
 }

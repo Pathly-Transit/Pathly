@@ -8,7 +8,7 @@ type LatLon = { lat: number; lon: number };
 type MapPoint = { latitude: number; longitude: number };
 
 /** firebase/functions/src/gtfsStatus.ts's MapDetour: one line's detour in one direction. */
-export type MapDetour = { routeId: string; directionId: number; path: readonly LatLon[]; skippedPath: readonly LatLon[] };
+export type MapDetour = { routeId: string; directionId: number; path: readonly LatLon[]; skippedPath: readonly LatLon[]; kind?: 'stops' | 'gps' | 'skipped' };
 /** By line ("subway:F", as lineLayerRouteKey). */
 export type LineDetours = ReadonlyMap<string, readonly MapDetour[]>;
 
@@ -40,18 +40,26 @@ function loadDetours(agencyId: AgencyId): Promise<LineDetours> {
   return promise;
 }
 
+/** Agencies whose detours are tracked: ferries aren't (a boat's way across varies too much to tell). */
+const NOT_TRACKED: readonly string[] = ['nycferry', 'siferry'];
+
 /**
- * The agency's live detours by line (the subway's weekend work), kept current while the caller is
- * shown; none for `null` or an agency whose vehicles report where they are.
+ * Live detours by line ("bk:B63") for the agencies of `lineKeys` (the subway's weekend work, a bus
+ * around a blocked street), kept current while the caller is shown.
  */
-export function useAgencyDetours(agencyId: AgencyId | null): LineDetours {
-  const [detours, setDetours] = useState<{ agencyId: AgencyId; byLine: LineDetours } | null>(null);
+export function useLineDetours(lineKeys: readonly string[]): LineDetours {
+  const agencies = [...new Set(lineKeys.map((key) => key.slice(0, key.indexOf(':'))))].filter((agencyId) => agencyId && !NOT_TRACKED.includes(agencyId)).sort();
+  const wanted = agencies.join(',');
+  const [detours, setDetours] = useState<{ wanted: string; byLine: LineDetours } | null>(null);
   useEffect(() => {
-    if (!agencyId) return undefined;
+    if (!wanted) return undefined;
     let cancelled = false;
     const refresh = () => {
-      void loadDetours(agencyId).then((byLine) => {
-        if (!cancelled) setDetours({ agencyId, byLine });
+      void Promise.all(wanted.split(',').map((agencyId) => loadDetours(agencyId as AgencyId))).then((each) => {
+        if (cancelled) return;
+        const byLine = new Map<string, readonly MapDetour[]>();
+        for (const agency of each) for (const [key, value] of agency) byLine.set(key, value);
+        setDetours({ wanted, byLine });
       });
     };
     refresh();
@@ -60,8 +68,8 @@ export function useAgencyDetours(agencyId: AgencyId | null): LineDetours {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [agencyId]);
-  return agencyId && detours?.agencyId === agencyId ? detours.byLine : NO_DETOURS;
+  }, [wanted]);
+  return wanted && detours?.wanted === wanted ? detours.byLine : NO_DETOURS;
 }
 
 /** Within this of the skipped track, a piece of a drawn line is that track. */

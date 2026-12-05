@@ -42,6 +42,11 @@ export type LineDetour = {
   /** The usual stops they skip, and that stretch of the usual track; absent from functions deployed before they were added. */
   skipped?: readonly { stopId: string; name: string; lat: number; lon: number }[];
   skippedPath?: readonly { lat: number; lon: number }[];
+  /**
+   * How it was seen: 'stops' (the subway's, from the stops trains make), 'gps' (where vehicles
+   * drive; no stops known off the line) or 'skipped' (stops passed on the usual track). Absent is 'stops'.
+   */
+  kind?: 'stops' | 'gps' | 'skipped';
 };
 type VehicleRidersResponse = { count: number; avatars: unknown[]; you: boolean; feed: { lat: number; lon: number; timestamp: number | null } };
 export type DirectionPrediction = {

@@ -41,6 +41,7 @@ import { getLineAlerts, getRouteAlerts } from './gtfsAlerts';
 import { sendSavedRouteAlerts } from './routeAlerts';
 import { parsePushInstallationRequest, updatePushInstallation as savePushInstallation } from './pushInstallations';
 import { getAgencyDetours, getRouteStatus } from './gtfsStatus';
+import { trackAllLiveDetours } from './liveDetourTracker';
 import { isInServiceArea } from './serviceArea';
 import { lookupStations, prepareStopSearch, saveStopSearchIndex, searchStops, type StationLookup } from './stopSearch';
 import { createFareEstimator } from './tripFares';
@@ -119,7 +120,7 @@ const RATE_LIMITS = {
   // The home map's line layers: one call per agency switched on.
   getAgencyLines: { userPerMinute: 30 },
   // Maps ask every two minutes while they show the agency's lines.
-  getLineDetours: { userPerMinute: 10 },
+  getLineDetours: { userPerMinute: 30 },
   getAccessibleStops: { userPerMinute: 30 },
   // Each plan runs Pathly's own planner (several timetable searches) on a transit instance.
   planTrip: { userPerMinute: 20 },
@@ -308,6 +309,27 @@ export async function saveCurrentMapLines(): Promise<void> {
   }
   logger.info('Saved the map lines', { event: 'map_lines_saved', saved, failed });
 }
+
+/**
+ * Follow buses' and trains' GPS off their lines every minute (liveDetourTracker.ts), so detours show
+ * on the maps and stop lists and trip plans go around them. The subway's are found from its feed.
+ */
+export const trackLiveDetours = onSchedule(
+  {
+    maxInstances: 1,
+    // Every bus agency's routes and trips are held to match vehicles to their lines.
+    memory: '2GiB',
+    retryCount: 0,
+    schedule: '* * * * *',
+    serviceAccount: CALLABLE_RUNTIME_SERVICE_ACCOUNT,
+    timeZone: 'America/New_York',
+    timeoutSeconds: 110,
+    secrets: liveFeedSecrets,
+  },
+  async () => {
+    await trackAllLiveDetours();
+  },
+);
 
 /** Push new service alerts on riders' saved lines (routeAlerts.ts), every five minutes. */
 export const sendRouteAlerts = onSchedule(
@@ -805,8 +827,8 @@ export const getAgencyLines = onCall<{ agencyId: AgencyId }>(protectedCallableOp
 export const getLineDetours = onCall<{ agencyId: AgencyId }>({ ...liveStatusCallableOptions, minInstances: 0, secrets: liveFeedSecrets }, async (request) => {
   await enforceCallableSecurity(request, 'getLineDetours', RATE_LIMITS.getLineDetours);
   const agencyId = requiredAgencyId(request.data?.agencyId);
-  if (!agencyConfig(agencyId).positionsFromStops) return { detours: [] };
-  await prepareAgencyStaticData(agencyId);
+  // The subway's are worked out here from its feeds; other agencies' were saved by the tracker.
+  if (agencyConfig(agencyId).positionsFromStops) await prepareAgencyStaticData(agencyId);
   return { detours: await getAgencyDetours(agencyId) };
 });
 

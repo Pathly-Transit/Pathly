@@ -671,8 +671,8 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
   // Delays on the shown direction's tracked departures, then MTA alerts, under the time cards.
   // The whole line shows no departures, so only its alerts, not one stop's delays.
   const notices = [
-    ...(today && skippedStop ? [skippedStopNotice(skippedStop, today.detour)] : []),
-    ...(today ? [detourNotice(today.detour)] : []),
+    ...(today && skippedStop ? [skippedStopNotice(skippedStop, today.detour, vehicleIcon)] : []),
+    ...(today ? [detourNotice(today.detour, vehicleIcon)] : []),
     ...routeNotices(route, wholeRoute ? [] : activePredictions, vehicleIcon)];
   // Holidays and winter weather coming up, in a pill of their own beside any alert.
   const outlook = useServiceOutlook(now, route.liveSource);

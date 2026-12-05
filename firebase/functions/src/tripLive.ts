@@ -4,6 +4,7 @@ import { agencyConfig, type AgencyId } from './gtfsAgencies';
 import { alertLabel, getLineAlerts, type LineAlert } from './gtfsAlerts';
 import { fetchRealtimeFeed } from './gtfsRealtime';
 import { getRouteStatus } from './gtfsStatus';
+import { getStoredDetours, gpsDetourMode } from './liveDetourTracker';
 import type { LiveDetour } from './liveDetours';
 import type { LegAlert, LegConnection, LegLive, TransitStep, WalkStep } from './tripPlanning';
 import { observeSelectedRun } from './tripLiveSelection';
@@ -277,30 +278,38 @@ export function orderByDisruption<T extends { id: string; arrivalTime: string; s
   return [...near, ...delayed, ...clean.filter((itinerary) => !near.includes(itinerary)), ...cancelled].slice(0, max);
 }
 
-/** A line's live detours (liveDetours.ts): only where trains are placed by their stops (the subway). */
+/** A line's live detours: the subway's from its feed (liveDetours.ts), others' from the GPS tracker (liveDetourTracker.ts). */
 async function routeDetours(ref: LiveTripRef): Promise<readonly LiveDetour[]> {
-  if (!agencyConfig(ref.agencyId).positionsFromStops) return [];
-  return (await getRouteStatus(ref.agencyId, ref.routeId)).detours ?? [];
+  if (agencyConfig(ref.agencyId).positionsFromStops) return (await getRouteStatus(ref.agencyId, ref.routeId)).detours ?? [];
+  return (await getStoredDetours(ref.agencyId)).get(ref.routeId) ?? [];
 }
 
 const stopSpan = (stops: readonly { name: string }[]) => (stops.length > 1 ? `${stops[0]!.name} to ${stops.at(-1)!.name}` : stops[0]?.name ?? '');
+/** A subway platform says its direction: "A27N" north (0), "A27S" south (1). */
+const platformDirection = (stopId: string) => (/^[A-Z0-9]{3}S$/.test(stopId) ? 1 : /^[A-Z0-9]{3}N$/.test(stopId) ? 0 : null);
 
 /**
- * The detour that leaves out one of this ride's stations, as the alert the trip shows: live trains
- * aren't calling where the rider boards, rides through or gets off. Null when none does.
+ * The detour that leaves out where this ride gets on or off, as the alert the trip shows. A ride
+ * only passing a skipped stretch still gets there (the vehicles come back to the line), so that's
+ * not one. Null when no detour does.
  */
 export function detourAffectingLeg(detours: readonly LiveDetour[], ref: LiveTripRef): LegAlert | null {
-  const direction = ref.directionId ?? (/S$/.test(ref.boardStopId) ? 1 : /N$/.test(ref.boardStopId) ? 0 : null);
-  const rideStations = [ref.boardStopId, ...(ref.stopIdsBetween ?? []), ref.alightStopId].map(stationOf);
+  const direction = ref.directionId ?? platformDirection(ref.boardStopId);
+  const ends = [ref.boardStopId, ref.alightStopId].map(stationOf);
+  const vehicles = gpsDetourMode(ref.agencyId) === 'bus' ? 'buses' : 'trains';
+  const Vehicles = vehicles === 'buses' ? 'Buses' : 'Trains';
   for (const detour of detours) {
     if (direction !== null && detour.directionId !== direction) continue;
-    const hit = detour.skipped.filter((stop) => rideStations.includes(stationOf(stop.stopId)));
+    const hit = detour.skipped.filter((stop) => ends.includes(stationOf(stop.stopId)));
     if (hit.length === 0) continue;
     const via = detour.stops.filter((stop) => stop.stopId !== detour.from && stop.stopId !== detour.to);
+    const header = via.length > 0 ? `${Vehicles} are running via ${stopSpan(via)}`
+      : detour.kind === 'skipped' ? `${Vehicles} aren't stopping at ${stopSpan(detour.skipped)}`
+        : `${Vehicles} are detouring around ${stopSpan(detour.skipped)}`;
     return {
       id: `detour-${ref.agencyId}-${ref.routeId}-${detour.directionId}`,
-      header: via.length > 0 ? `Trains are running via ${stopSpan(via)}` : 'Trains are running on a detour',
-      description: `Live trains aren't stopping at ${hit.map((stop) => stop.name).join(', ')} right now, so this ride won't go as planned.`,
+      header,
+      description: `Live ${vehicles} aren't stopping at ${hit.map((stop) => stop.name).join(' or ')} right now, so this ride won't go as planned.`,
       label: 'Detour',
       warning: true,
       upcoming: false,

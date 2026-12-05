@@ -26,6 +26,12 @@ export type LiveDetour = {
   skipped: DetourStop[];
   /** The usual track between them, which no train in this direction runs on now. */
   skippedPath: ShapePoint[];
+  /**
+   * How it was seen: 'stops', the stops live trains make (the subway's); 'gps', where vehicles
+   * drive (gpsDetours.ts), with no stops known off the line; 'skipped', stops trip updates mark
+   * skipped, on the usual track. Absent means 'stops'.
+   */
+  kind?: 'stops' | 'gps' | 'skipped';
 };
 
 type LiveTrip = { stops: readonly { stopId: string; stopName: string; lat: number; lon: number; scheduledTime: string | null }[] };

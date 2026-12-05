@@ -87,3 +87,43 @@ describe('splitAroundSkipped', () => {
     expect(splitAroundSkipped(line, [])).toEqual({ kept: [line], skipped: [] });
   });
 });
+
+describe('bus detours seen from GPS, and stops passed without calling', () => {
+  // A bus street running east, a stop every 0.005 degrees.
+  const busStops = [0, 1, 2, 3, 4].map((index) => ({ stopId: `30${index}`, name: `${index + 1} Av`, lat: 40.7, lon: -74 + index * 0.005, offsetMinutes: index * 2 }));
+  const busPath = busStops.map(({ lat, lon }) => ({ lat, lon }));
+  const end = (index: number) => ({ stopId: busStops[index]!.stopId, name: busStops[index]!.name, lat: busStops[index]!.lat, lon: busStops[index]!.lon });
+  const around: LineDetour = {
+    directionId: 0, from: '301', to: '303', kind: 'gps',
+    stops: [end(1), end(3)],
+    path: [{ lat: 40.7, lon: -73.994 }, { lat: 40.703, lon: -73.99 }, { lat: 40.7, lon: -73.986 }],
+    skipped: [end(2)],
+  };
+
+  it('drops the stop buses drive around, and draws where they went', () => {
+    const run = withDetour({ stops: busStops, path: busPath }, [around], 0)!;
+    expect(run.stops.map((stop) => stop.name)).toEqual(['1 Av', '2 Av', '4 Av', '5 Av']);
+    expect(run.detourStops).toEqual([]);
+    expect(run.path?.some((point) => point.lat === 40.703)).toBe(true);
+    expect(run.skippedPath.length).toBeGreaterThan(1);
+    const notice = detourNotice(run, 'bus');
+    expect(notice.title).toBe('Detouring around 3 Av');
+    expect(notice.detail).toContain('Live buses are leaving the route and skipping 3 Av right now.');
+    expect(skippedStopNotice(run.skippedStops[0]!, run, 'bus').title).toBe("Buses aren't stopping at 3 Av right now");
+  });
+
+  it('passes stops the feed marks skipped on the usual track: nothing drawn faint', () => {
+    const passing: LineDetour = { ...around, kind: 'skipped', path: busPath.slice(1, 4) };
+    const run = withDetour({ stops: busStops, path: busPath }, [passing], 0)!;
+    expect(run.stops.map((stop) => stop.name)).toEqual(['1 Av', '2 Av', '4 Av', '5 Av']);
+    expect(run.skippedPath).toEqual([]);
+    expect(detourNotice(run, 'rail').title).toBe('Not stopping at 3 Av');
+    expect(detourNotice(run, 'rail').detail).toBe('Live trains are passing it without stopping right now.');
+  });
+
+  it('keeps a bus stop id ending in N or S as itself, not a subway platform', () => {
+    const odd = [{ ...busStops[0]!, stopId: '12N' }, { ...busStops[1]!, stopId: '12S' }, busStops[2]!];
+    const detour: LineDetour = { ...around, from: '12S', to: null, stops: [{ ...end(1), stopId: '12S' }], skipped: [end(2)] };
+    expect(withDetour({ stops: odd }, [detour], 0)!.stops.map((stop) => stop.stopId)).toEqual(['12N', '12S']);
+  });
+});
