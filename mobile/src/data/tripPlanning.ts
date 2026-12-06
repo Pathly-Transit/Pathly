@@ -39,6 +39,11 @@ export type TransitStep = {
   path: LatLng[];
   /** The stops in between, in order. */
   stops?: TripStop[];
+  /**
+   * Where live vehicles on this line aren't stopping right now (a detour, or stops trip updates
+   * mark skipped): `stops` indexes `stops`; `from`/`to` are where the rider gets on and off.
+   */
+  skipped?: { stops?: number[]; from?: true; to?: true };
   /** The scheduled trip's GTFS trip_id (admin ID overlay). */
   tripId?: string;
   /** Selected native timetable run, including its service day and exact stop visits. */

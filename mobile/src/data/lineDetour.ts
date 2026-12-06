@@ -7,7 +7,11 @@ type LatLon = { lat: number; lon: number };
 type Run = { stops: readonly GeometryStop[]; path?: RouteGeometry['path'] };
 
 export type DetouredRun = {
-  /** The line as today's trains run it: the detour's stops in place of the ones they skip. */
+  /**
+   * The line as today's vehicles run it: the subway's detour stops in place of the ones it skips;
+   * on a bus detour or past stops not called at, the skipped ones kept and marked `skipped`, so
+   * the stop list and map show them missed.
+   */
   stops: GeometryStop[];
   path?: LatLon[];
   /** The usual stretch they skip, drawn faint under the detour. */
@@ -54,7 +58,9 @@ export function withDetour(run: Run, detours: readonly LineDetour[] | undefined,
     const anchor = start >= 0 ? run.stops[start]!.offsetMinutes : (run.stops[end]?.offsetMinutes ?? 0) - (off.length + 1) * DETOUR_STOP_MINUTES;
     const detourStops = off.map((stop, index): GeometryStop => ({ ...stop, offsetMinutes: anchor + (index + 1) * DETOUR_STOP_MINUTES }));
     const skippedStops = run.stops.slice(start + 1, end);
-    const stops = [...run.stops.slice(0, start + 1), ...detourStops, ...run.stops.slice(end)];
+    // The subway's reroute runs another line: its skipped stops aren't on today's way at all.
+    const marked = kind === 'stops' ? [] : skippedStops.map((stop): GeometryStop => ({ ...stop, skipped: true }));
+    const stops = [...run.stops.slice(0, start + 1), ...marked, ...detourStops, ...run.stops.slice(end)];
 
     const usual = run.path && run.path.length >= 2 ? run.path : null;
     if (!usual) {

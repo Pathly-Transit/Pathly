@@ -12,6 +12,7 @@ import {
   type DetourMode, type DetourState, type SkippingTrip, type VehicleReading, type Way,
 } from './gpsDetours';
 import type { LiveDetour } from './liveDetours';
+import { walkingPath } from './walkingGraph';
 
 /**
  * Every minute, each GPS agency's live feeds are read once and its vehicles followed off their
@@ -28,6 +29,22 @@ const READ_CACHE_MS = 30_000;
 const READING_MAX_AGE_MS = 5 * 60_000;
 /** Line geometry is read from storage this many routes at a time. */
 const GEOMETRY_CONCURRENCY = 16;
+
+/**
+ * A bus's way between two readings along the street graph (it's built for walking, but a bus on a
+ * city detour drives the same streets). Only a way about as long as the straight line counts: a
+ * longer one is the graph going around something a bus drove through, and a footpath shortcut
+ * can't be much shorter than the straight line.
+ */
+const MAX_SNAP_DETOUR = 1.6;
+const SNAP_SLACK_METERS = 120;
+function snapToStreets(from: { lat: number; lon: number }, to: { lat: number; lon: number }): { lat: number; lon: number }[] | null {
+  const straight = Math.hypot((to.lon - from.lon) * Math.cos((from.lat * Math.PI) / 180) * 111_320, (to.lat - from.lat) * 110_540);
+  if (straight < 30) return null;
+  const limit = straight * MAX_SNAP_DETOUR + SNAP_SLACK_METERS;
+  const walk = walkingPath(from.lat, from.lon, to.lat, to.lon, limit);
+  return walk && walk.meters <= limit ? walk.path : null;
+}
 
 const BUS_AGENCIES: readonly AgencyId[] = [...MTA_BUS_AGENCY_IDS, 'nice', 'suffolk', 'njtbus'];
 const RAIL_AGENCIES: readonly AgencyId[] = ['lirr', 'metronorth', 'njtrail', 'path'];
@@ -138,7 +155,7 @@ export async function trackAgencyDetours(agencyId: AgencyId, nowMs = Date.now())
 
   const previous = lastSaved.get(agencyId) ?? await readSaved(agencyId).catch(() => null);
   const state = stepDetourState(previous?.state ?? EMPTY_DETOUR_STATE, readings, waysOf, mode, nowMs);
-  const detours = mergeDetours(detectGpsDetours(state, waysOf, mode), skippedStopDetours(skipping, waysOf));
+  const detours = mergeDetours(detectGpsDetours(state, waysOf, mode, mode === 'bus' ? snapToStreets : undefined), skippedStopDetours(skipping, waysOf));
   const saved: Saved = { updatedAt: nowMs, state, detours: Object.fromEntries(detours) };
   await firestore().collection(COLLECTION).doc(agencyId).set({ updatedAt: nowMs, json: JSON.stringify(saved) });
   lastSaved.set(agencyId, saved);

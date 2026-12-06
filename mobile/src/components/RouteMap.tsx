@@ -28,7 +28,7 @@ import { SavedPlaceMarkers } from './SavedPlaceMarkers';
 import type { TransitMode } from './RouteBadge';
 import type { VehicleScreenPoint } from './SelectedVehicleOverlay';
 
-type GeometryStop = { stopId?: string; name: string; lat: number; lon: number; entrances?: readonly StationEntrance[] };
+type GeometryStop = { stopId?: string; name: string; lat: number; lon: number; entrances?: readonly StationEntrance[]; skipped?: true };
 
 /** Street-level scale around a focused stop or the rider. */
 const FOCUS_ZOOM = 13;
@@ -55,6 +55,8 @@ const NEAREST_ENTRANCES_ZOOM = 15;
 const ENTRANCE_MAX_ZOOM = 18;
 // The line behind the rider's stop (already travelled in this direction) is drawn faint.
 const BEHIND_LINE_ALPHA = 0.35;
+/** A stop live vehicles are passing by, against the map. */
+const SKIPPED_STOP_ALPHA = 0.4;
 // Stop dots are exactly as wide as the line, so they sit inside it like beads instead of bulging
 // out of it. Only the rider's own stop is drawn larger, so it stands out.
 const LINE_WIDTH = 8;
@@ -485,6 +487,19 @@ export function RouteMap({ centerOnUserRequest = 0, color, directionId, entrance
     if (!focused && zoom < revealZoom && stop !== selectedStop) return [];
     // Stops behind the rider's stop in this direction fade with the line behind it. Stop dots stay white in the dark theme too.
     const passed = line.focusIndex >= 0 && index < line.focusIndex;
+    // A stop live vehicles are passing by: a small faded dot, never the rider's highlighted one.
+    if (stop.skipped) {
+      return [{
+        key: String(index),
+        coordinate: toPoint(dotSpots[index] ?? stop),
+        radius: LINE_WIDTH / 2 - 1,
+        color: fadedOver('#FFFFFF', land, SKIPPED_STOP_ALPHA),
+        strokeColor: fadedOver(color, land, SKIPPED_STOP_ALPHA),
+        strokeWidth: STOP_RING,
+        sortKey: 0,
+        testID: `route-stop-skipped-${stop.name}`,
+      }];
+    }
     return [{
       key: String(index),
       coordinate: toPoint(dotSpots[index] ?? stop),

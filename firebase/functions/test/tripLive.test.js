@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { addConnections, addLiveStatus, alertAffectsLeg, detourAffectingLeg, disruptedLines, isSameTrip, legDisruption, legLiveFrom, plannedLegLive, liveTripStatus } = require('../lib/tripLive');
+const { addConnections, addLiveStatus, alertAffectsLeg, detourAffectingLeg, disruptedLines, legSkips, isSameTrip, legDisruption, legLiveFrom, plannedLegLive, liveTripStatus } = require('../lib/tripLive');
 
 const at = (minutes) => new Date(Date.UTC(2026, 9, 26, 16, 0) + minutes * 60_000).toISOString();
 const seconds = (minutes) => Math.round(Date.parse(at(minutes)) / 1000);
@@ -237,4 +237,25 @@ test('a soon ride through a detour is out, so the planner looks around its line;
   assert.equal(legDisruption(trip.steps[1]), null);
   assert.equal(trip.steps[1].alerts, undefined);
   assert.deepEqual([...disruptedLines([trip])], ['subway:F']);
+});
+
+test("a ride's skipped stops are marked, and one only passing them still goes, told which it misses", async () => {
+  const around = {
+    directionId: 0, from: 'E3', to: 'E5', kind: 'gps',
+    stops: [detourStop('E3', 'Stop 3'), detourStop('E5', 'Stop 5')],
+    path: [], skippedPath: [], skipped: [detourStop('E4', 'Stop 4')],
+  };
+  const ref = { agencyId: 'bk', routeId: 'B1', directionId: 0, boardStopId: 'E1', alightStopId: 'E7', stopIdsBetween: ['E2', 'E3', 'E4', 'E5', 'E6'] };
+  assert.deepEqual(legSkips([around], ref, 5), { stops: [2] });
+  assert.deepEqual(legSkips([around], { ...ref, alightStopId: 'E4', stopIdsBetween: ['E2', 'E3'] }, 2), { to: true });
+  assert.equal(legSkips([around], { ...ref, directionId: 1 }, 5), null);
+
+  const now = Date.parse(at(0));
+  const stop = (name) => ({ name, location: { lat: 0, lng: 0 }, time: at(15) });
+  const ride = transit(10, 30, { liveRoute: { agencyId: 'bk', routeId: 'B1' }, stops: ['Stop 2', 'Stop 3', 'Stop 4', 'Stop 5', 'Stop 6'].map(stop) });
+  const [trip] = await addLiveStatus([{ steps: [ride] }], 200, now, async () => undefined, () => ref, async () => [], async () => [around]);
+  assert.deepEqual(trip.steps[0].skipped, { stops: [2] });
+  assert.equal(legDisruption(trip.steps[0]), null);
+  assert.equal(trip.steps[0].alerts[0].header, "Buses aren't stopping at Stop 4 right now");
+  assert.equal(trip.steps[0].alerts[0].label, 'Skipping stops');
 });

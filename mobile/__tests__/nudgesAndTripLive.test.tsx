@@ -178,3 +178,14 @@ describe('live trip notes', () => {
     expect(itineraryNote(trip([leg(), leg({ live: { status: 'tracked', delaySeconds: 0 } })]))).toBeNull();
   });
 });
+
+describe('live trip notes for skipped stops', () => {
+  it('says where the rider gets on or off is skipped, or which stop on the way is', () => {
+    expect(legNotes(leg({ skipped: { from: true } }))).toEqual([{ kind: 'skips-stop', text: 'Not stopping where you get on', tone: 'danger' }]);
+    expect(legNotes(leg({ skipped: { to: true } }))[0]).toMatchObject({ text: 'Not stopping where you get off', tone: 'danger' });
+    const stops = ['1 Av', '2 Av', '3 Av'].map((name) => ({ name, location: { lat: 0, lng: 0 }, time: at(5) }));
+    expect(legNotes(leg({ stops, skipped: { stops: [2] } }))).toEqual([{ kind: 'skips-between', text: 'Skipping 3 Av on the way', tone: 'warning' }]);
+    expect(legNotes(leg({ stops, skipped: { stops: [0, 2] } }))[0]!.text).toBe('Skipping 2 stops on the way');
+    expect(itineraryNote(trip([leg({ stops, skipped: { stops: [2] } })]))).toMatchObject({ text: '62 skipping 3 Av on the way' });
+  });
+});

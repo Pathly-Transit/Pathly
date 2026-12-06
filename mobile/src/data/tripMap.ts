@@ -88,6 +88,8 @@ export type TripMapStop = {
   leg?: number;
   /** An entrance the trip itself goes in or out by (drawn bigger than the station's others). */
   chosen?: boolean;
+  /** Live vehicles aren't stopping here right now: drawn faded, and always shown. */
+  skipped?: true;
 };
 
 export type TripMapProgressStop = TripMapStop & {
@@ -332,10 +334,17 @@ export function tripMapPoints(itinerary: Itinerary | null | undefined, origin?: 
       const color = step.line.color;
       const leg = transitIndex;
       transitIndex += 1;
+      const skipped = { label: (name: string) => `${name}, skipped: not stopping here right now`, mark: { skipped: true as const } };
       stops.push(
-        { point: step.from.location, kind: 'stop', color, leg, label: `${step.from.name}, ${formatTripClock(step.from.time)}` },
-        ...(step.stops ?? []).map((stop): TripMapStop => ({ point: stop.location, kind: 'via', color, leg, label: `${stop.name}, ${formatTripClock(stop.time)}` })),
-        { point: step.to.location, kind: 'stop', color, leg, label: `${step.to.name}, ${formatTripClock(step.to.time)}` },
+        step.skipped?.from
+          ? { point: step.from.location, kind: 'stop', color, leg, label: skipped.label(step.from.name), ...skipped.mark }
+          : { point: step.from.location, kind: 'stop', color, leg, label: `${step.from.name}, ${formatTripClock(step.from.time)}` },
+        ...(step.stops ?? []).map((stop, stopIndex): TripMapStop => (step.skipped?.stops?.includes(stopIndex)
+          ? { point: stop.location, kind: 'via', color, leg, label: skipped.label(stop.name), ...skipped.mark }
+          : { point: stop.location, kind: 'via', color, leg, label: `${stop.name}, ${formatTripClock(stop.time)}` })),
+        step.skipped?.to
+          ? { point: step.to.location, kind: 'stop', color, leg, label: skipped.label(step.to.name), ...skipped.mark }
+          : { point: step.to.location, kind: 'stop', color, leg, label: `${step.to.name}, ${formatTripClock(step.to.time)}` },
       );
       // The stations' own entrances as the backend matched them (subway and PATH), else, for a subway
       // ride it didn't match, the open data's nearest station's. A transfer's two legs can share a

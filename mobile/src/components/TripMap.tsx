@@ -18,7 +18,6 @@ import { fontFamilies } from '../theme/typography';
 import { DestinationPinMarker } from './DestinationPinMarker';
 import { RiderLocationMarker } from './RiderLocationMarker';
 import { EntranceMarker } from './EntranceMarker';
-import { Icon } from './Icon';
 import { PressableScale } from './PressableScale';
 import { RouteBadge } from './RouteBadge';
 import { SavedPlaceMarkers } from './SavedPlaceMarkers';
@@ -37,6 +36,8 @@ const ALTERNATE_ALPHA = 0.4;
 // A trip line's live detour: where its trains run now, nearly full strength; the usual stretch they skip, faint.
 const DETOUR_ALPHA = 0.85;
 const DETOUR_SKIPPED_ALPHA = 0.3;
+/** A stop live vehicles are skipping: its ring this faint over the land. */
+const SKIPPED_STOP_ALPHA = 0.4;
 // Walks are plain round gray dots, wide enough to read from far out.
 const WALK_WIDTH = 6;
 /** A walk inside a station (to its platform from the entrance, or out to the exit): thin, it isn't on the street yet. */
@@ -344,7 +345,7 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
   // Stops as dots on the map itself; a subway entrance (a square with an arrow) is a marker.
   const circles = useMemo(() => stops.flatMap((stop, index): MapCircle[] => {
     if (stop.kind === 'entrance') return [];
-    if (stop.kind === 'via' && !viaShown(stop) && index !== selected) return [];
+    if (stop.kind === 'via' && !viaShown(stop) && index !== selected && !stop.skipped) return [];
     const completed = 'state' in stop && (stop as { state?: ProgressState }).state === 'completed';
     const lineColor = themedRouteColor(stop.color ?? colors.primary, isDark);
     const base = { key: String(index), coordinate: toPoint(stop.point), testID: `trip-map-${stop.kind}-${index}` };
@@ -353,6 +354,10 @@ export function TripMap({ alternateLines = NO_LINES, centerOnUserRequest = 0, de
       return [{ ...base, radius: 9, color: completed ? fadedOver(ENDPOINT_FILL, land, COMPLETED_OPACITY) : ENDPOINT_FILL, strokeColor: completed ? fadedOver(ENDPOINT_RING, land, COMPLETED_OPACITY) : ENDPOINT_RING, strokeWidth: 3, sortKey: 4 }];
     }
     const via = stop.kind === 'via';
+    if (stop.skipped && !completed) {
+      // Not stopping here right now: the dot fades to the land around it, ringed faintly in the line's color.
+      return [{ ...base, testID: `trip-map-skipped-${index}`, radius: via ? 4.5 : 7, color: land, strokeColor: fadedOver(lineColor, land, SKIPPED_STOP_ALPHA), strokeWidth: via ? 2 : 3, sortKey: via ? 2 : 3 }];
+    }
     return [{
       ...base,
       radius: via ? 4.5 : 7,

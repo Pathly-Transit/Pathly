@@ -68,6 +68,8 @@ export type TripDetailWalk = { minutes: number; distance: string; toName: string
 export type TripDetailStop = { name: string; time: string;
   /** Which of the leg's lines stop here, when not all do ("R only"). */
   lines?: string;
+  /** Live vehicles aren't stopping here right now (a detour, or trips marked to skip it). */
+  skipped?: true;
   point: { lat: number; lng: number };
   /** What the map keeps in view around it, seen from farther than a stop on its own. */
   area?: readonly { lat: number; lng: number }[] };
@@ -265,14 +267,14 @@ function WalkCard({ current = false, onShow, testID, waitMinutes, walk }: { curr
  * The left edge of a timeline row: the line in the leg's color, through the row or ending at its
  * dot. Boarding and getting off are rings; the stops in between are filled dots on the line.
  */
-function Rail({ color, dot, from = true, to = true }: { color: string; dot?: 'terminal' | 'via'; from?: boolean; to?: boolean }) {
+function Rail({ color, dot, from = true, to = true, faded = false }: { color: string; dot?: 'terminal' | 'via'; from?: boolean; to?: boolean; faded?: boolean }) {
   const styles = useThemedStyles(createStyles);
   return (
     <View style={styles.rail}>
       {from ? <View style={[styles.railLine, styles.railTop, { backgroundColor: color }]} /> : null}
       {to ? <View style={[styles.railLine, styles.railBottom, { backgroundColor: color }]} /> : null}
       {dot === 'terminal' ? <View style={[styles.segmentDot, { borderColor: color }]} /> : null}
-      {dot === 'via' ? <View style={[styles.viaDot, { backgroundColor: color }]} /> : null}
+      {dot === 'via' ? <View style={[styles.viaDot, faded ? styles.viaDotSkipped : { backgroundColor: color }, faded ? { borderColor: color } : null]} /> : null}
     </View>
   );
 }
@@ -518,10 +520,14 @@ function shade(color: string, base: string, amount: number): string {
 const CURRENT_BORDER_WIDTH = 4;
 
 /** "4 stops"; nothing when unknown, or for a ride of one stop. */
-function stopCountLabel({ stopCount }: Pick<TripDetailLeg, 'stopCount'>): string {
+/** A delay shows in the times themselves; a ride that won't come, or stops it won't make, is called out. */
+const shownNote = (note: { tone: string; kind: string }) => note.tone === 'danger' || note.kind === 'skips-between';
+
+function stopCountLabel({ stopCount, stops }: Pick<TripDetailLeg, 'stopCount' | 'stops'>): string {
   // A ride of one stop (a ferry across) says nothing: there's nothing in between to count.
   if (!stopCount || stopCount <= 1) return '';
-  return `${stopCount} stops`;
+  const skipped = stops?.filter((stop) => stop.skipped).length ?? 0;
+  return skipped > 0 ? `${stopCount} stops, ${skipped} skipped` : `${stopCount} stops`;
 }
 
 export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, current = null, endStopPicker, hurry = null, interactiveMap = false, isFavorite, locationSelected, map: tripMap, mapPanel, model, onAction, onBack, onCenterOnLocation, onFocusStop, onRefresh, onSelectDeparture, onToggleFavorite, rootTestID, showFavorite = true, showServiceAlerts = true, testPrefix, tone = 'planned' }: SharedTripDetailViewProps) {
@@ -533,7 +539,7 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
   const [fareOpen, setFareOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [confirmingEnd, setConfirmingEnd] = useState(false);
-  // Legs whose stops in between are shown, by index.
+  // Legs whose stops in between the rider opened (or, for one skipping stops, closed), by index.
   const [expandedLegs, setExpandedLegs] = useState<ReadonlySet<number>>(new Set());
   // Legs whose full departure list is open, by index.
   const [allDeparturesLegs, setAllDeparturesLegs] = useState<ReadonlySet<number>>(new Set());
@@ -754,7 +760,8 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
       <View style={styles.steps}>
         {model.legs.map((leg, index) => {
           const riding = current?.part === 'ride' && current.legIndex === index;
-          const expanded = expandedLegs.has(index);
+          // A ride with stops it's skipping starts open, so they show without a tap; pressing flips it either way.
+          const expanded = expandedLegs.has(index) !== (leg.stops?.some((stop) => stop.skipped) ?? false);
           const allDepartures = allDeparturesLegs.has(index);
           const stops = leg.stops && leg.stops.length > 0 && leg.stopCount ? leg.stops : null;
           const quick = leg.quickDepartures ?? leg.departures?.slice(0, 3) ?? [];
@@ -815,9 +822,9 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                   </View>
                 </PressableScale>
                 {/* Only a ride that won't come as planned (cancelled, skipping the stop). */}
-                {leg.notes && leg.notes.some((note) => note.tone === 'danger') ? (
+                {leg.notes && leg.notes.some(shownNote) ? (
                   <View style={styles.legNotes} testID={`${testPrefix}-notes-${index}`}>
-                    {leg.notes.filter((note) => note.tone === 'danger').map((note) => <TripNotePill key={note.kind} note={note} testID={`${testPrefix}-note-${index}-${note.kind}`} />)}
+                    {leg.notes.filter(shownNote).map((note) => <TripNotePill key={note.kind} note={note} testID={`${testPrefix}-note-${index}-${note.kind}`} />)}
                   </View>
                 ) : null}
                 {leg.alerts && leg.alerts.length > 0 ? (
@@ -930,18 +937,20 @@ export function SharedTripDetailView({ actionLabel, backLabel, beforeSteps, curr
                             <PressableScale
                               key={`${stop.name}-${stopIndex}`}
                               accessibilityHint="Shows this stop on the map"
-                              accessibilityLabel={`${stop.name}, ${stop.time}${stop.lines ? `, ${stop.lines}` : ''}`}
+                              accessibilityLabel={stop.skipped ? `${stop.name}, skipped: live vehicles aren't stopping here right now` : `${stop.name}, ${stop.time}${stop.lines ? `, ${stop.lines}` : ''}`}
                               accessibilityRole="button"
                               disabled={!onFocusStop}
                               onPress={() => showEntrance?.(stop)}
                               style={styles.timelineRow}
                               testID={`${testPrefix}-stop-${index}-${stopIndex}`}
                             >
-                              <Rail color={tint(leg.color)} dot="via" />
+                              <Rail color={tint(leg.color)} dot="via" faded={stop.skipped === true} />
                               <View style={styles.viaRow}>
-                                <Text numberOfLines={1} style={styles.viaName}>{stop.name}</Text>
-                                {stop.lines ? <View style={[styles.viaLines, { backgroundColor: withAlpha(tint(leg.color), 0.16) }]}><Text style={styles.viaLinesText}>{stop.lines}</Text></View> : null}
-                                <FadeSwap swapKey={stop.time}><Text style={styles.viaTime}>{stop.time}</Text></FadeSwap>
+                                <Text numberOfLines={1} style={[styles.viaName, stop.skipped && styles.viaNameSkipped]}>{stop.name}</Text>
+                                {stop.lines && !stop.skipped ? <View style={[styles.viaLines, { backgroundColor: withAlpha(tint(leg.color), 0.16) }]}><Text style={styles.viaLinesText}>{stop.lines}</Text></View> : null}
+                                {stop.skipped
+                                  ? <Text style={styles.viaSkipped} testID={`${testPrefix}-stop-skipped-${index}-${stopIndex}`}>Skipped</Text>
+                                  : <FadeSwap swapKey={stop.time}><Text style={styles.viaTime}>{stop.time}</Text></FadeSwap>}
                               </View>
                             </PressableScale>
                           ))}
@@ -1167,6 +1176,9 @@ const createStyles = (colors: Palette) => StyleSheet.create({
   viaDot: { zIndex: 1, width: 10, height: 10, borderRadius: 5 },
   viaName: { flex: 1, color: colors.ink, ...typography.body, fontSize: 14 },
   viaTime: { color: colors.mutedInk, ...typography.metadata, fontVariant: ['tabular-nums'] },
+  viaDotSkipped: { borderWidth: 2, backgroundColor: colors.surface, opacity: 0.5 },
+  viaNameSkipped: { color: colors.mutedInk, textDecorationLine: 'line-through' },
+  viaSkipped: { color: colors.red, ...typography.metadata, fontFamily: fontFamilies.bold },
   mapPanel: { position: 'absolute', right: MAP_PANEL_INSET, left: MAP_PANEL_INSET, zIndex: 2 },
   topBar: { flexDirection: 'row', justifyContent: 'space-between', paddingTop: 8, paddingHorizontal: 14 }, mapActions: { gap: 10 },
   goButton: { minWidth: 104, height: 60, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 18, borderWidth: 3, borderColor: colors.blueSoft, borderRadius: 30, backgroundColor: colors.primary, shadowColor: colors.shadow, shadowOffset: { width: 0, height: 5 }, shadowOpacity: 0.28, shadowRadius: 10, elevation: 9 }, endTripAction: { borderColor: '#992D38', backgroundColor: colors.red }, goButtonPressed: { opacity: 0.88, transform: [{ scale: 0.97 }] }, goButtonText: { color: colors.onPrimary, fontFamily: fontFamilies.extraBold, fontSize: 18 },

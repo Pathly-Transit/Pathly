@@ -5,7 +5,7 @@ import { formatTripClock, lineInText, type Itinerary, type TransitStep } from '.
  * notes for the trip screens: live times, and a cancelled trip or skipped stop. Connections into
  * the leg, tight or likely missed, get no note.
  */
-export type TripLegNoteKind = 'live' | 'late' | 'cancelled' | 'skips-stop';
+export type TripLegNoteKind = 'live' | 'late' | 'cancelled' | 'skips-stop' | 'skips-between';
 export type TripLegNote = { kind: TripLegNoteKind; text: string; tone: 'live' | 'warning' | 'danger' };
 
 /** Within this of the plan, a live leg reads as on time. */
@@ -20,8 +20,16 @@ export function legNotes(step: TransitStep): TripLegNote[] {
   const live = step.live;
   if (live?.status === 'cancelled') {
     notes.push({ kind: 'cancelled', text: 'Cancelled', tone: 'danger' });
-  } else if (live?.status === 'skips-stop') {
-    notes.push({ kind: 'skips-stop', text: 'Skipping your stop', tone: 'danger' });
+  } else if (live?.status === 'skips-stop' || step.skipped?.from || step.skipped?.to) {
+    // Its own trip says so, or the line's live vehicles are all skipping it (a detour).
+    const which = step.skipped?.from && !step.skipped.to ? 'Not stopping where you get on' : step.skipped?.to && !step.skipped.from ? 'Not stopping where you get off' : 'Skipping your stop';
+    notes.push({ kind: 'skips-stop', text: live?.status === 'skips-stop' ? 'Skipping your stop' : which, tone: 'danger' });
+  } else if (step.skipped?.stops?.length) {
+    const count = step.skipped.stops.length;
+    notes.push({ kind: 'skips-between', text: `Skipping ${count === 1 ? (step.stops?.[step.skipped.stops[0]!]?.name ?? '1 stop') : `${count} stops`} on the way`, tone: 'warning' });
+  }
+  if (live?.status === 'cancelled' || live?.status === 'skips-stop') {
+    // Said above.
   } else if (live?.status === 'tracked') {
     const delay = live.delaySeconds ?? 0;
     const atArrival = live.delayAt === 'arrival';
@@ -49,6 +57,7 @@ export function itineraryNote(itinerary: Itinerary): TripLegNote | null {
   const text = {
     cancelled: `${line} is cancelled`,
     'skips-stop': `${line} is skipping your stop`,
+    'skips-between': `${line} ${note.text.charAt(0).toLowerCase()}${note.text.slice(1)}`,
     late: `${line} running ${minutesText(delay)} late`,
     live: Math.abs(delay) < ON_TIME_SECONDS ? `${line} on time` : `${line} ${minutesText(delay)} early`,
   }[note.kind];

@@ -289,6 +289,27 @@ const stopSpan = (stops: readonly { name: string }[]) => (stops.length > 1 ? `${
 const platformDirection = (stopId: string) => (/^[A-Z0-9]{3}S$/.test(stopId) ? 1 : /^[A-Z0-9]{3}N$/.test(stopId) ? 0 : null);
 
 /**
+ * Which of this ride's stops live vehicles are skipping, by the detours of its line in its direction:
+ * where it boards and gets off, and the stops between (`stopCount` of them, matched to the ride's
+ * stop ids when there are as many). Null when it skips none.
+ */
+export function legSkips(detours: readonly LiveDetour[], ref: LiveTripRef, stopCount: number): NonNullable<TransitStep['skipped']> | null {
+  const direction = ref.directionId ?? platformDirection(ref.boardStopId);
+  const skipped = new Set(detours.filter((detour) => direction === null || detour.directionId === direction)
+    .flatMap((detour) => detour.skipped.map((stop) => stationOf(stop.stopId))));
+  if (skipped.size === 0) return null;
+  const between = ref.stopIdsBetween && ref.stopIdsBetween.length === stopCount
+    ? ref.stopIdsBetween.flatMap((stopId, index) => (skipped.has(stationOf(stopId)) ? [index] : []))
+    : [];
+  const marks = {
+    ...(between.length > 0 ? { stops: between } : {}),
+    ...(skipped.has(stationOf(ref.boardStopId)) ? { from: true as const } : {}),
+    ...(skipped.has(stationOf(ref.alightStopId)) ? { to: true as const } : {}),
+  };
+  return Object.keys(marks).length > 0 ? marks : null;
+}
+
+/**
  * The detour that leaves out where this ride gets on or off, as the alert the trip shows. A ride
  * only passing a skipped stretch still gets there (the vehicles come back to the line), so that's
  * not one. Null when no detour does.
@@ -373,10 +394,26 @@ export async function addLiveStatus<T extends { steps: { kind: string }[] }>(
       const detours = await Promise.race([detoursFor(ref).catch(() => []), deadline]);
       if (detours === 'timeout' || detours.length === 0) return;
       for (const step of soonSteps) {
-        const alert = detourAffectingLeg(detours, refFor(step) ?? ref);
-        if (!alert) continue;
-        alertDisruptions.set(step, 'out');
-        detourAlerts.set(step, alert);
+        const stepRef = refFor(step) ?? ref;
+        const marks = legSkips(detours, stepRef, step.stops?.length ?? 0);
+        if (marks) step.skipped = marks;
+        const alert = detourAffectingLeg(detours, stepRef);
+        if (alert) {
+          alertDisruptions.set(step, 'out');
+          detourAlerts.set(step, alert);
+        } else if (marks?.stops) {
+          // Only passing them: the ride still gets there, but the rider sees which stops are missed.
+          const names = marks.stops.map((index) => step.stops?.[index]?.name).filter((name): name is string => !!name);
+          const vehicles = gpsDetourMode(stepRef.agencyId) === 'bus' ? 'Buses' : 'Trains';
+          detourAlerts.set(step, {
+            id: `skips-${stepRef.agencyId}-${stepRef.routeId}`,
+            header: `${vehicles} aren't stopping at ${names.join(', ')} right now`,
+            description: "This ride still gets you where you're going.",
+            label: 'Skipping stops',
+            warning: false,
+            upcoming: false,
+          });
+        }
       }
     }),
     ...[...lines.values()].map(async ({ ref, steps }) => {

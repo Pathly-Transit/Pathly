@@ -209,8 +209,14 @@ function fit(run: OffRun, ways: readonly Way[]): Fitted | null {
 
 const toDetourStop = ({ lat, lon, name, stopId }: RouteGeometryStop): DetourStop => ({ stopId, name, lat, lon });
 
-/** The detours each line's runs show, by route. */
-export function detectGpsDetours(state: DetourState, waysOf: (routeId: string) => readonly Way[], mode: DetourMode): Map<string, LiveDetour[]> {
+/** The way along streets between two readings, or null to join them straight. */
+export type StreetSnap = (from: ShapePoint, to: ShapePoint) => ShapePoint[] | null;
+
+/**
+ * The detours each line's runs show, by route. `snap` puts a bus's track on the streets between
+ * its readings (a minute apart, a straight line between them cuts across blocks).
+ */
+export function detectGpsDetours(state: DetourState, waysOf: (routeId: string) => readonly Way[], mode: DetourMode, snap?: StreetSnap): Map<string, LiveDetour[]> {
   const limits = DETOUR_LIMITS[mode];
   const byRoute = new Map<string, Fitted[]>();
   // Only runs from vehicles seen leaving their line: a bus off route from its first reading may be coming from the depot.
@@ -232,7 +238,7 @@ export function detectGpsDetours(state: DetourState, waysOf: (routeId: string) =
         const vehicles = new Set(stretch.map((each) => each.run.vehicleId)).size;
         const lone = best.run.points.length >= limits.singleMinReadings && trackMeters(best.run.points) >= limits.singleMinMeters;
         if (vehicles < 2 && !lone) continue;
-        detours.push(detourFrom(best, way));
+        detours.push(detourFrom(best, way, snap));
       }
     }
     if (detours.length > 0) found.set(routeId, detours.slice(0, MAX_DETOURS_PER_ROUTE));
@@ -256,7 +262,18 @@ function sameStretches(fitted: readonly Fitted[], slack: number): Fitted[][] {
   return groups.map((group) => group.members);
 }
 
-function detourFrom(fitted: Fitted, way: Way): LiveDetour {
+/** A track through `points`, each step along the streets where `snap` finds a way. */
+function onStreets(points: readonly ShapePoint[], snap: StreetSnap | undefined): ShapePoint[] {
+  if (!snap) return [...points];
+  const track: ShapePoint[] = [points[0]!];
+  for (let index = 1; index < points.length; index += 1) {
+    const piece = snap(points[index - 1]!, points[index]!);
+    track.push(...(piece && piece.length >= 2 ? piece.slice(1) : [points[index]!]));
+  }
+  return track;
+}
+
+function detourFrom(fitted: Fitted, way: Way, snap?: StreetSnap): LiveDetour {
   const stopAlong = way.stops.map((stop) => locate(way.path, stop).along);
   // The last stop before it was off the line (it was served) and the first after: one it was off
   // the line beside is skipped.
@@ -276,7 +293,7 @@ function detourFrom(fitted: Fitted, way: Way): LiveDetour {
     to: to?.stopId ?? null,
     // No stops are known off the line (temporary stops aren't published): just its ends.
     stops: [...(from ? [toDetourStop(from)] : []), ...(to ? [toDetourStop(to)] : [])],
-    path: [leave, ...fitted.run.points, back].map(rounded),
+    path: onStreets([leave, ...fitted.run.points, back].map(rounded), snap).map(rounded),
     skipped,
     skippedPath: slicePath(way.path, fitted.start, fitted.end),
     kind: 'gps',

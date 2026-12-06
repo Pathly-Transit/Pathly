@@ -40,7 +40,8 @@ export function departureRun(geometry: RouteGeometry, stopId: string | undefined
   const way = patterns.reduce((best, candidate) => (score(candidate) > score(best) ? candidate : best));
   const { boardIndex, pattern } = way;
   const board = pattern.stops[boardIndex]!;
-  const ahead = pattern.stops.slice(boardIndex + 1).filter((stop) => stopMinutes[stop.stopId] !== undefined);
+  // A stop live vehicles skip has no time, but stays: the rider sees it's missed.
+  const ahead = pattern.stops.slice(boardIndex + 1).filter((stop) => stopMinutes[stop.stopId] !== undefined || stop.skipped);
   // A stop its way doesn't list goes among the listed ones by when it's reached.
   for (const id of calls) {
     if (ahead.some((stop) => stop.stopId === id)) continue;

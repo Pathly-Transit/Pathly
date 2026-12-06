@@ -229,6 +229,7 @@ function stopRows(step: TransitStep): TripDetailStop[] {
     const own = apart.get(index);
     const makers = own ? byLineName([step, ...others.filter((other) => !stopsApart(step, [other]).some((each) => each.index === index))]) : [];
     return { name: stop.name, time: formatTripClock(stop.time), point: stop.location,
+      ...(step.skipped?.stops?.includes(index) ? { skipped: true as const } : {}),
       ...(own ? { lines: own.only ? `${lineBadge(step)} only` : makers.map(lineBadge).join(' and ') } : {}) };
   });
 }
@@ -259,8 +260,8 @@ export function toTripDetailModel(itinerary: Itinerary, origin: string, destinat
       ? (Date.parse(step.from.time) - Date.parse(previous.to.time)) / 1000 - (pendingWalk?.durationSeconds ?? 0)
       : undefined;
     const options = departures[legs.length] ?? [];
-    // A delay shows in the times themselves; only a ride that won't come is called out.
-    const notes = legNotes(step).filter((note) => note.tone === 'danger');
+    // A delay shows in the times themselves; a ride that won't come, or stops it won't make, is called out.
+    const notes = legNotes(step).filter((note) => note.tone === 'danger' || note.kind === 'skips-between');
     legs.push({
       agency: step.agency.name,
       ...departureFields(options, step, primary),

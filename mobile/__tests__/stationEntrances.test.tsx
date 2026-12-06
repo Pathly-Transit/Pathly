@@ -190,3 +190,29 @@ describe('an entrance whose street is known', () => {
     expect(parseEntrances([{ ...at, kind: 'stair' }, { ...at, kind: 'stair', street: 7 }])!.map(({ street }) => street)).toEqual(['Broadway & W 34th St, NE corner', undefined]);
   });
 });
+
+describe('stops live buses are skipping', () => {
+  const via = (name: string, lat: number) => ({ name, location: { lat, lng: -73.985 }, time: time(14) });
+  const bus = ride(board, alight, 10, { mode: 'bus', stopCount: 4, stops: [via('1 Av', 40.752), via('2 Av', 40.754), via('3 Av', 40.756)], skipped: { stops: [1] } });
+  const itinerary: Itinerary = { id: 'bus', departureTime: time(0), arrivalTime: time(30), durationSeconds: 1800, transfers: 0, steps: [bus] };
+
+  it('are marked Skipped in Trip Details, counted, and called out on the ride', () => {
+    const model = toTripDetailModel(itinerary, 'Home', 'Office', false, '#2457C5');
+    expect(model.legs[0]?.stops?.map((stop) => stop.skipped ?? false)).toEqual([false, true, false]);
+    expect(model.legs[0]?.notes).toEqual([expect.objectContaining({ kind: 'skips-between', text: 'Skipping 2 Av on the way' })]);
+    const screen = render(
+      <AppSettingsProvider initialReducedMotion={true}>
+        <SharedTripDetailView actionLabel="Start" backLabel="Back" isFavorite={false} map={<></>} model={model} onAction={jest.fn()} onBack={jest.fn()} onToggleFavorite={jest.fn()} rootTestID="search-trip" testPrefix="search-trip" />
+      </AppSettingsProvider>,
+    );
+    expect(screen.getByText('4 stops, 1 skipped')).toBeTruthy();
+    expect(screen.getByTestId('search-trip-note-0-skips-between')).toBeTruthy();
+    expect(screen.getByTestId('search-trip-stop-skipped-0-1')).toBeTruthy();
+    expect(screen.getByLabelText("2 Av, skipped: live vehicles aren't stopping here right now")).toBeTruthy();
+  });
+
+  it('show on the trip map, including where the rider gets on', () => {
+    const { stops } = tripMapPoints({ ...itinerary, steps: [{ ...bus, skipped: { stops: [1], from: true } }] });
+    expect(stops.filter((stop) => stop.skipped).map((stop) => stop.label)).toEqual(['A, skipped: not stopping here right now', '2 Av, skipped: not stopping here right now'].map((label, index) => (index === 0 ? label.replace('A', bus.from.name) : label)));
+  });
+});

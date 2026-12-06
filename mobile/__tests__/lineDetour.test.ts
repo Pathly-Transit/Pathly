@@ -1,5 +1,6 @@
 import { detourGeometry, detourNotice, skippedRiderStop, skippedStopNotice, withDetour } from '../src/data/lineDetour';
 import { splitAroundSkipped } from '../src/data/lineDetours';
+import { departureRun } from '../src/data/lineRuns';
 import type { LineDetour } from '../src/data/transitLive';
 
 // The F southbound in Brooklyn, running due south; the A heads east from Jay St.
@@ -100,9 +101,9 @@ describe('bus detours seen from GPS, and stops passed without calling', () => {
     skipped: [end(2)],
   };
 
-  it('drops the stop buses drive around, and draws where they went', () => {
+  it('marks the stop buses drive around as skipped, and draws where they went', () => {
     const run = withDetour({ stops: busStops, path: busPath }, [around], 0)!;
-    expect(run.stops.map((stop) => stop.name)).toEqual(['1 Av', '2 Av', '4 Av', '5 Av']);
+    expect(run.stops.map((stop) => `${stop.name}${stop.skipped ? ' (skipped)' : ''}`)).toEqual(['1 Av', '2 Av', '3 Av (skipped)', '4 Av', '5 Av']);
     expect(run.detourStops).toEqual([]);
     expect(run.path?.some((point) => point.lat === 40.703)).toBe(true);
     expect(run.skippedPath.length).toBeGreaterThan(1);
@@ -115,7 +116,8 @@ describe('bus detours seen from GPS, and stops passed without calling', () => {
   it('passes stops the feed marks skipped on the usual track: nothing drawn faint', () => {
     const passing: LineDetour = { ...around, kind: 'skipped', path: busPath.slice(1, 4) };
     const run = withDetour({ stops: busStops, path: busPath }, [passing], 0)!;
-    expect(run.stops.map((stop) => stop.name)).toEqual(['1 Av', '2 Av', '4 Av', '5 Av']);
+    expect(run.stops.filter((stop) => stop.skipped).map((stop) => stop.name)).toEqual(['3 Av']);
+    expect(run.stops).toHaveLength(5);
     expect(run.skippedPath).toEqual([]);
     expect(detourNotice(run, 'rail').title).toBe('Not stopping at 3 Av');
     expect(detourNotice(run, 'rail').detail).toBe('Live trains are passing it without stopping right now.');
@@ -124,6 +126,14 @@ describe('bus detours seen from GPS, and stops passed without calling', () => {
   it('keeps a bus stop id ending in N or S as itself, not a subway platform', () => {
     const odd = [{ ...busStops[0]!, stopId: '12N' }, { ...busStops[1]!, stopId: '12S' }, busStops[2]!];
     const detour: LineDetour = { ...around, from: '12S', to: null, stops: [{ ...end(1), stopId: '12S' }], skipped: [end(2)] };
-    expect(withDetour({ stops: odd }, [detour], 0)!.stops.map((stop) => stop.stopId)).toEqual(['12N', '12S']);
+    expect(withDetour({ stops: odd }, [detour], 0)!.stops.map((stop) => stop.stopId)).toEqual(['12N', '12S', '302']);
+  });
+});
+
+describe("skipped stops in a departure's run", () => {
+  it("stay in the stops after the rider's, though no live time reaches them", () => {
+    const stops = [0, 1, 2, 3].map((index) => ({ stopId: `s${index}`, name: `S${index}`, lat: 40.7, lon: -74 + index / 100, offsetMinutes: index * 2, ...(index === 2 ? { skipped: true as const } : {}) }));
+    const run = departureRun({ headsign: 'East', stops }, 's0', 'S0', { s1: 3, s3: 9 });
+    expect(run.stops.map((stop) => stop.stopId)).toEqual(['s0', 's1', 's2', 's3']);
   });
 });

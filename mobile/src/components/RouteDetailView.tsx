@@ -127,7 +127,8 @@ function predictionsEmptyMessage(route: RouteDetail): string | null {
   return 'No upcoming departures right now.';
 }
 
-type LiveStop = { name: string; time: string; stopId?: string; lat?: number; lon?: number };
+/** `skipped`: live vehicles aren't stopping there now (a detour, or the feed says so). */
+type LiveStop = { name: string; time: string; stopId?: string; lat?: number; lon?: number; skipped?: boolean };
 type LiveStopsResult =
   | { status: 'ready'; stops: readonly LiveStop[] }
   | { status: 'loading' }
@@ -185,7 +186,7 @@ function liveStopsFor(
   const minutesTo = (index: number) => (index < anchorIndex ? stops[index]!.offsetMinutes - anchorOffset : ahead[index - anchorIndex]!);
   return {
     status: 'ready',
-    stops: stops.map((stop, index) => ({ name: stop.name, stopId: stop.stopId, lat: stop.lat, lon: stop.lon, time: formatClockTime(anchor + minutesTo(index)) })).slice(wholeRoute ? 0 : anchorIndex),
+    stops: stops.map((stop, index) => ({ name: stop.name, stopId: stop.stopId, lat: stop.lat, lon: stop.lon, time: formatClockTime(anchor + minutesTo(index)), ...(stop.skipped ? { skipped: true } : {}) })).slice(wholeRoute ? 0 : anchorIndex),
   };
 }
 
@@ -685,7 +686,8 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
   const guideRequest = (capturedAt: number): RideGuideRequest | null => {
     if (wholeRoute || skippedStop || !route.liveSource || geometryStatus.status !== 'loaded' || activePredictions.length === 0) return null;
     const { boardIndex, path, stops } = shownRun!;
-    const rideStops = stops.slice(boardIndex);
+    // GO calls out each stop coming up: not ones the vehicles are passing by.
+    const rideStops = stops.slice(boardIndex).filter((stop) => !stop.skipped);
     if (rideStops.length < 2) return null;
     const walk = walkPath ? walkingMinutes(walkPath) : null;
     return {
@@ -1134,7 +1136,9 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
                 <PressableScale
                   key={`${stop.stopId ?? stop.name}-${index}`}
                   accessibilityHint={at ? 'Opens departures from this stop' : canOpen ? 'Shows the lines to change to here' : undefined}
-                  accessibilityLabel={listsWholeLine
+                  accessibilityLabel={stop.skipped
+                    ? `${stop.name}, skipped: live ${vehicleIcon === 'bus' ? 'buses' : vehicleIcon === 'ferry' ? 'boats' : 'trains'} aren't stopping here right now${transferLabel}`
+                    : listsWholeLine
                     ? `${stop.name}${stepFree === null ? '' : stepFree ? ', wheelchair accessible' : ', not wheelchair accessible'}${transferLabel}`
                     : `${stop.name}, ${stepFree === null ? '' : stepFree ? 'wheelchair accessible, ' : 'not wheelchair accessible, '}${isNearestMatch ? 'nearest to you, ' : ''}${isFirst ? 'departs' : 'arrives'} ${stop.time}${transferLabel}`}
                   accessibilityRole={canOpen ? 'button' : undefined}
@@ -1144,11 +1148,12 @@ export function RouteDetailView({ activeRide, alerts, exploreFrom, initialDirect
                   style={styles.stopRow}
                   testID={`stop-row-${index}`}
                 >
-                  <View style={styles.timelineRail}>{!isFirst ? <View style={[styles.rail, styles.railTop, { backgroundColor: routeColor }]} /> : null}<View style={[styles.stopDot, { borderColor: routeColor }, isHighlighted && styles.stopDotHighlighted]} testID={isHighlighted ? `stop-dot-highlighted-${index}` : undefined} />{!isLast ? <View style={[styles.rail, styles.railBottom, { backgroundColor: routeColor }]} /> : null}</View>
+                  <View style={styles.timelineRail}>{!isFirst ? <View style={[styles.rail, styles.railTop, { backgroundColor: routeColor }]} /> : null}<View style={[styles.stopDot, { borderColor: routeColor }, isHighlighted && styles.stopDotHighlighted, stop.skipped && styles.stopDotSkipped]} testID={stop.skipped ? `stop-dot-skipped-${index}` : isHighlighted ? `stop-dot-highlighted-${index}` : undefined} />{!isLast ? <View style={[styles.rail, styles.railBottom, { backgroundColor: routeColor }]} /> : null}</View>
                   {/* One divider spans the name and the time, not just the name. */}
                   <View style={styles.stopBody} testID={`stop-row-body-${stop.name}`}>
-                    <View style={styles.stopCopy}>{isFirst ? walkNote : null}<View style={styles.stopNameRow}><Text style={styles.stopName}>{stop.name}</Text>{stepFree !== null ? <StepFreeBadge accessible={stepFree} testID={`stop-${stepFree ? 'accessible' : 'not-accessible'}-${index}`} /> : null}</View>{debug.overlays.ids && stop.stopId ? <Text selectable={true} style={styles.debugNote} testID={`stop-debug-id-${stop.stopId}`}>{`stop ${stop.stopId}`}</Text> : null}{transfers.length > 0 ? <TransferChips stopName={stop.name} transfers={transfers} /> : null}</View>
-                    {listsWholeLine ? null : <Text style={styles.stopTime}>{stop.time}</Text>}
+                    <View style={styles.stopCopy}>{isFirst ? walkNote : null}<View style={styles.stopNameRow}><Text style={[styles.stopName, stop.skipped && styles.stopNameSkipped]}>{stop.name}</Text>{stepFree !== null ? <StepFreeBadge accessible={stepFree} testID={`stop-${stepFree ? 'accessible' : 'not-accessible'}-${index}`} /> : null}</View>{debug.overlays.ids && stop.stopId ? <Text selectable={true} style={styles.debugNote} testID={`stop-debug-id-${stop.stopId}`}>{`stop ${stop.stopId}`}</Text> : null}{transfers.length > 0 ? <TransferChips stopName={stop.name} transfers={transfers} /> : null}</View>
+                    {/* Where its time would be, so a missed stop reads at a glance, even on the whole line. */}
+                    {stop.skipped ? <Text style={styles.stopSkipped} testID={`stop-skipped-${index}`}>Skipped</Text> : listsWholeLine ? null : <Text style={styles.stopTime}>{stop.time}</Text>}
                   </View>
                 </PressableScale>
               );
@@ -1620,4 +1625,13 @@ const createStyles = (colors: Palette) => StyleSheet.create({
     fontFamily: fontFamilies.regular,
     fontSize: 15,
   },
+  // A stop live vehicles are passing by: faded and struck through, "Skipped" where its time goes.
+  stopNameSkipped: { color: colors.mutedInk, textDecorationLine: 'line-through' },
+  stopSkipped: {
+    paddingLeft: 10,
+    color: colors.red,
+    fontFamily: fontFamilies.extraBold,
+    fontSize: 15,
+  },
+  stopDotSkipped: { opacity: 0.45, backgroundColor: colors.surfaceMuted },
 });

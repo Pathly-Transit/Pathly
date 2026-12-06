@@ -111,3 +111,20 @@ test('skipped stops inside a GPS detour are that detour', () => {
   assert.equal(merged.get('B1').length, 1);
   assert.equal(merged.get('B1')[0].kind, 'gps');
 });
+
+test('a bus detour is drawn along the streets between readings where a way is found', () => {
+  const state = run([...aroundTheBlock('bus-1', 0), ...aroundTheBlock('bus-2', 8)]);
+  const corners = [];
+  const snap = (from, to) => {
+    // Round the corner: north first, then east, as a street grid would.
+    const corner = { lat: to.lat, lon: from.lon };
+    corners.push(corner);
+    return [from, corner, to];
+  };
+  const [detour] = detectGpsDetours(state, waysOf, 'bus', snap).get('B1');
+  const plain = detectGpsDetours(state, waysOf, 'bus').get('B1')[0];
+  assert.ok(detour.path.length > plain.path.length);
+  assert.ok(corners.every((corner) => detour.path.some((point) => Math.abs(point.lat - corner.lat) < 1e-5 && Math.abs(point.lon - corner.lon) < 1e-5)));
+  // No way found: joined straight.
+  assert.deepEqual(detectGpsDetours(state, waysOf, 'bus', () => null).get('B1')[0].path, plain.path);
+});
